@@ -4,12 +4,22 @@
 minimumReleaseAge: 20160
 # Exceptions, each an exact version, taken knowingly before its two weeks,
 # go under `minimumReleaseAgeExclude:` with the date each may come out.
+# cross-spawn 7.1.2 (published 2026-11-29): every 7.x release that fixes
+# Dependabot alerts #12, #14, and #15 is younger than two weeks, and 7.1.2
+# mends a regression of 7.1.1. Remove the line after 2026-12-13.
+minimumReleaseAgeExclude:
+  - cross-spawn@7.1.2
 
-# Versions forced on what depends on them: minimatch before 11.0.1 has a
-# denial of service through glob parts (GHSA-g3hv-75wg-m249, Dependabot
-# alert #9); ESLint's config arrays ask for 10.
+# Versions forced on what depends on them, all through ESLint:
+# - minimatch before 11.0.9 has a denial of service through glob parts
+#   (GHSA-g3hv-75wg-m249), quadratic compile time for long wildcard patterns
+#   (GHSA-cf2h-pxjq-68xw), and an escape() that matches more or less than its
+#   input (GHSA-c859-jr93-m5j4); ESLint's config arrays ask for 10.
+# - cross-spawn before 7.1.1 lets arguments inject commands on Windows
+#   (GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f).
 overrides:
-  "minimatch@>=7.0.0 <11.0.1": 11.0.1
+  "minimatch@>=7.0.0 <11.0.9": 11.0.9
+  "cross-spawn@>=7.0.0 <7.1.2": 7.1.2
 
 # pdf.js's optional canvas is a native module for Node; the browser draws
 # on its own canvas (#528), so it is never installed.
