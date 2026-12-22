@@ -6,7 +6,7 @@ use std::fs;
 use std::io::Cursor;
 use std::path::PathBuf;
 
-use cad_document::Drawing;
+use cad_document::{Drawing, Entity, SplineEntity};
 use cad_dwg::Version;
 
 mod common;
@@ -187,8 +187,31 @@ fn through_acadrust(drawing: &Drawing, version: Version) -> Result<Drawing, Stri
         .write_to_vec()
         .map_err(|e| format!("acadrust cannot write it back: {e}"))?;
     cad_dxf::import(&dxf)
-        .map(|import| import.drawing)
+        .map(|import| by_fit_points(import.drawing))
         .map_err(|e| format!("acadrust's DXF is refused: {e}"))
+}
+
+/// Every spline that has fit points, as the spline through them. A DWG
+/// spline is by its fit points or by its control points (§20.4.40), so one
+/// that comes back with fit points was written by them alone; the control
+/// points and knots beside them are acadrust's own interpolation, which its
+/// DXF writer adds since 0.6.9, not something read from our file.
+fn by_fit_points(mut drawing: Drawing) -> Drawing {
+    let through: Vec<_> = drawing
+        .entities()
+        .filter_map(|(id, entity)| match entity {
+            Entity::Spline(spline) if !spline.fit.is_empty() => {
+                Some((id, SplineEntity::through(&spline.fit)?))
+            }
+            _ => None,
+        })
+        .collect();
+    let mut tx = drawing.transaction();
+    for (id, spline) in through {
+        tx.replace(id, Entity::Spline(spline)).unwrap();
+    }
+    tx.commit();
+    drawing
 }
 
 /// The independent reader reads every fixture's DWG, and the DXF it
@@ -236,7 +259,6 @@ fn acadrust_reads_our_output_with_nothing_lost() {
 #[test]
 fn a_spline_through_points_keeps_them_and_one_with_control_data_of_its_own_is_reported() {
     use cad_core::Point2;
-    use cad_document::{Drawing, Entity, SplineEntity};
     let points = [
         Point2::new(0.0, 0.0),
         Point2::new(10.0, 5.0),
