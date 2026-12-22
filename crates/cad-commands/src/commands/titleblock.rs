@@ -81,6 +81,12 @@ impl TitleBlockCommand {
         }
     }
 
+    /// Drawing units to a millimetre of the object drawn on the sheet: on
+    /// a layout's paper, where the sheet is drawn in millimetres, 1.
+    fn real_unit_per_mm(&self) -> f64 {
+        if self.on_paper { 1.0 } else { self.unit_per_mm }
+    }
+
     fn fields(&self) -> Fields {
         Fields {
             scale: format!("1:{}", display(self.ratio)),
@@ -101,7 +107,14 @@ impl TitleBlockCommand {
             &[LAYER],
             made,
             GROUP,
-            description(self.paper, self.landscape, &fields, at, self.scale()),
+            description(
+                self.paper,
+                self.landscape,
+                &fields,
+                at,
+                self.scale(),
+                self.real_unit_per_mm(),
+            ),
         ) {
             Ok((_, name)) => ctx.message(format!(
                 "{} {} sheet drawn as {name}, at {}.",

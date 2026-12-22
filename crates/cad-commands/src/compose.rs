@@ -511,7 +511,7 @@ pub fn compose(
                     view.id
                 ));
             }
-            Some(r) if r.is_finite() && r > 0.0 => r * unit,
+            Some(r) if r.is_finite() && r > 0.0 => sheet.frame.magnification(r),
             Some(_) => {
                 return Err(format!(
                     "View {}'s scale must be greater than zero.",
@@ -635,9 +635,9 @@ pub fn compose(
             continue;
         };
         let parent_k = if let Some(parent) = views.iter().find(|v| v.id == cut.of) {
-            parent.ratio.map_or(1.0, |r| r * unit)
+            parent.ratio.map_or(1.0, |r| sheet.frame.magnification(r))
         } else if let Some(parent) = placed_before.iter().find(|v| v.id == cut.of) {
-            parent.ratio.map_or(1.0, |r| r * unit)
+            parent.ratio.map_or(1.0, |r| sheet.frame.magnification(r))
         } else {
             return Err(format!(
                 "Section {letter}'s cut is across view {}, which is not on the sheet.",

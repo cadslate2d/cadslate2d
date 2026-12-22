@@ -1143,7 +1143,7 @@ fn dimensions_on_nothing(drawing: &Drawing) -> Vec<String> {
         };
         // Real lengths, as the view's own numbers give them: a view at a
         // scale of its own is drawn `k` times them (#352).
-        let k = view.ratio.map_or(1.0, |r| r * unit);
+        let k = view.ratio.map_or(1.0, |r| sheet.frame.magnification(r));
         for entity in &entities {
             let Entity::Dimension(dimension) = entity else {
                 continue;

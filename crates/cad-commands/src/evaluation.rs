@@ -307,11 +307,11 @@ impl SheetWanted {
         // 3. Dimensions: each size reads its value; 4. print scale: drawn
         // at its view's factor, on a sheet at its scale.
         if let Some(n) = self.scale
-            && (sheet.frame.units_per_mm - n).abs() > 1e-9
+            && (sheet.frame.scale() - n).abs() > 1e-9
         {
             return Ok(Some(format!(
                 "print scale: the sheet is 1:{}, not 1:{n}",
-                sheet.frame.units_per_mm
+                sheet.frame.scale()
             )));
         }
         let tables = drawing.tables();
@@ -335,7 +335,7 @@ impl SheetWanted {
             };
             let k = view_of(id)
                 .and_then(|v| v.ratio)
-                .map_or(1.0, |r| r * sheet.frame.units_per_mm);
+                .map_or(1.0, |r| sheet.frame.magnification(r));
             if (drawn - wanted * k).abs() > 0.01 * k.max(1.0) {
                 return Ok(Some(format!(
                     "print scale: {wanted} is drawn {drawn}, not {} on its view's scale",

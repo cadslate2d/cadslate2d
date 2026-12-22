@@ -505,7 +505,7 @@ impl Session {
             .into_iter()
             .find(|v| v.id == view)
             .ok_or_else(|| refused(format!("There is no view {view} on the sheet.")))?;
-        let k = record.ratio.map_or(1.0, |r| r * sheet.frame.units_per_mm);
+        let k = record.ratio.map_or(1.0, |r| sheet.frame.magnification(r));
         Ok(record.origin + (point - Point2::ORIGIN) * (scale * k))
     }
 

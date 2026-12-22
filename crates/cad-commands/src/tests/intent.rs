@@ -1166,6 +1166,68 @@ fn a_detail_view_by_intent_is_drawn_at_its_ratio() {
     assert!(shown.unwrap().starts_with("10.00"));
 }
 
+/// A detail at its own scale is that scale in any unit: a 2:1 detail on
+/// a 1:3 sheet is drawn six times true size in centimetres and inches as
+/// in millimetres. It was enlarged by the drawing units to the paper
+/// millimetre instead, right only in millimetres: a print check at 1:1 on
+/// a 1:5 sheet in centimetres came out 5 mm long rather than 50.
+#[test]
+fn a_detail_view_is_at_its_ratio_in_any_unit() {
+    for (unit, length, mm_per_unit) in [("mm", 10.0, 1.0), ("cm", 1.0, 10.0), ("in", 0.5, 25.4)] {
+        let mut h = Harness::new();
+        h.enter_all(&["UNITS", unit]);
+        let operations = format!(
+            r#"
+        {{"op": "title_block", "paper": "A3", "scale": 3, "title": "SHAFT", "projection": "third", "at": [0, 0]}},
+        {{"op": "view", "id": "detail", "title": "DETAIL A", "placed": "free", "scale": "2:1", "operations": [
+            {{"op": "line", "points": [[0, 0], [{length}, 0]]}},
+            {{"op": "dim_linear", "from": [0, 0], "to": [{length}, 0], "at": [{half}, -{half}]}}]}}
+    "#,
+            half = length / 2.0
+        );
+        h.session
+            .run_intent(&document(&operations))
+            .unwrap_or_else(|e| panic!("{unit}: {e:?}: {:?}", h.log()));
+        let drawing = h.session.drawing();
+        let sheet = crate::compose::sheet_of(drawing).unwrap();
+        assert!((sheet.frame.scale() - 3.0).abs() < 1e-9, "{unit}");
+        let members = drawing
+            .groups()
+            .iter()
+            .find(|(_, g)| g.name == "VIEW-detail")
+            .map(|(_, g)| g.members.clone())
+            .unwrap();
+        let line = members
+            .iter()
+            .find_map(|id| match drawing.entity(*id) {
+                Some(Entity::Line(l)) => Some(l.start.distance_to(l.end)),
+                _ => None,
+            })
+            .unwrap();
+        assert!((line - 6.0 * length).abs() < 1e-9, "{unit}: {line}");
+        // On paper, twice its true length in millimetres.
+        let mm = length * mm_per_unit;
+        assert!(
+            (line / sheet.frame.units_per_mm - 2.0 * mm).abs() < 1e-9,
+            "{unit}: {} mm on paper",
+            line / sheet.frame.units_per_mm
+        );
+        let shown = drawing
+            .entities()
+            .find_map(|(_, e)| match e {
+                Entity::Dimension(d) => {
+                    Some(d.layout(drawing.tables().dim_style(d.style)).text.content)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert!(
+            shown.starts_with(&format!("{length:.2}")),
+            "{unit}: {shown}"
+        );
+    }
+}
+
 /// A section by intent (#353): its cut in the front view's own
 /// coordinates, marked there once both are placed, the section titled.
 #[test]

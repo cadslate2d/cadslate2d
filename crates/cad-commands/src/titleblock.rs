@@ -55,19 +55,30 @@ fn rectangle(a: Point2, b: Point2) -> Vec<Point2> {
 
 /// A sheet a title block drew, read back from its group's description:
 /// the area inside its border and the block in its corner, in drawing
-/// units, its projection, and how many drawing units a paper millimetre is
-/// (ADR-0041).
+/// units, its projection, how many drawing units a paper millimetre is
+/// (ADR-0041), and how many a millimetre of the object drawn is.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SheetFrame {
     pub border: Aabb,
     pub block: Aabb,
     pub first_angle: bool,
     pub units_per_mm: f64,
+    /// Drawing units to a millimetre of the object: 1 in a drawing in
+    /// millimetres, 0.1 in one in centimetres. 1 on a layout's paper, and
+    /// for a sheet drawn before it was recorded.
+    pub units_per_real_mm: f64,
 }
 
 impl SheetFrame {
     /// The frame of a title block drawn with these, `at` its lower left.
-    pub fn of(paper: Paper, landscape: bool, at: Point2, scale: f64, first_angle: bool) -> Self {
+    pub fn of(
+        paper: Paper,
+        landscape: bool,
+        at: Point2,
+        scale: f64,
+        units_per_real_mm: f64,
+        first_angle: bool,
+    ) -> Self {
         let (w, h) = sheet(paper, landscape);
         let place = |x: f64, y: f64| at + Vec2::new(x * scale, y * scale);
         Self {
@@ -78,6 +89,7 @@ impl SheetFrame {
             ),
             first_angle,
             units_per_mm: scale,
+            units_per_real_mm,
         }
     }
 
@@ -93,8 +105,24 @@ impl SheetFrame {
             value["landscape"].as_bool()?,
             at,
             value["units_per_mm"].as_f64()?,
+            value["units_per_real_mm"].as_f64().unwrap_or(1.0),
             value["projection"].as_str()? == "first",
         ))
+    }
+
+    /// The sheet's scale, real to paper: 5 for a sheet at 1:5, in any unit.
+    pub fn scale(&self) -> f64 {
+        self.units_per_mm / self.units_per_real_mm
+    }
+
+    /// How many times a view drawn true size is enlarged to stand at its
+    /// own scale `ratio`, paper to real, on this sheet: `ratio` times the
+    /// sheet's 1:N, whatever the drawing's unit. Not `ratio` times
+    /// [`units_per_mm`](Self::units_per_mm), which holds only where a
+    /// drawing unit is a millimetre: in centimetres a print check at 1:1
+    /// came out a tenth of its size.
+    pub fn magnification(&self, ratio: f64) -> f64 {
+        ratio * self.scale()
     }
 }
 
@@ -243,13 +271,16 @@ fn symbol(
     out
 }
 
-/// What a title block's group says of it, as JSON.
+/// What a title block's group says of it, as JSON: drawn `scale` drawing
+/// units to the paper millimetre, in a drawing of `units_per_real_mm` to
+/// the millimetre.
 pub fn description(
     paper: Paper,
     landscape: bool,
     fields: &Fields,
     at: Point2,
     scale: f64,
+    units_per_real_mm: f64,
 ) -> String {
     json!({
         "paper": paper.name(),
@@ -263,6 +294,7 @@ pub fn description(
         "projection": if fields.first_angle { "first" } else { "third" },
         "at": [at.x, at.y],
         "units_per_mm": scale,
+        "units_per_real_mm": units_per_real_mm,
     })
     .to_string()
 }
@@ -399,5 +431,33 @@ mod tests {
                 .unwrap();
             assert!(title.height < TITLE * scale && title.height > 1.0 * scale);
         }
+    }
+
+    /// The frame reads back the drawing's unit with the sheet's scale: a
+    /// 1:5 sheet in centimetres is 0.5 units to the paper millimetre and
+    /// still 1:5, and a view at 1:1 on it is five times what it draws. A
+    /// sheet described before the unit was recorded reads as millimetres,
+    /// as it was composed.
+    #[test]
+    fn the_frame_knows_its_scale_in_any_unit() {
+        let fields = Fields::default();
+        let cm = description(Paper::A4, true, &fields, Point2::ORIGIN, 0.5, 0.1);
+        let frame = SheetFrame::read(&cm).unwrap();
+        assert!((frame.units_per_mm - 0.5).abs() < 1e-12);
+        assert!((frame.scale() - 5.0).abs() < 1e-12);
+        assert!((frame.magnification(1.0) - 5.0).abs() < 1e-12);
+        assert!((frame.magnification(0.5) - 2.5).abs() < 1e-12);
+        let mut before: serde_json::Value = serde_json::from_str(&description(
+            Paper::A4,
+            true,
+            &fields,
+            Point2::ORIGIN,
+            5.0,
+            1.0,
+        ))
+        .unwrap();
+        before.as_object_mut().unwrap().remove("units_per_real_mm");
+        let frame = SheetFrame::read(&before.to_string()).unwrap();
+        assert!((frame.scale() - 5.0).abs() < 1e-12);
     }
 }
