@@ -17,6 +17,7 @@ import {
   REGION_PAPER_WORD,
   WORDS_PER_REGION,
 } from "./engine";
+import { encodePng } from "../app/pictures";
 import { loadEngineForTests } from "./test-support";
 
 /** The drawing as DXF text, as the autosave and a DXF save read it. */
@@ -598,6 +599,48 @@ describe("paper space", () => {
 // #254: a proposal through the engine: shown, the drawing untouched, then
 // accepted as one undo.
 describe("proposals", () => {
+  // #529: the overlay brings the picture of a proposal's underlay, which no
+  // scene has yet; Accept puts it in the scene, and one undo takes all of it.
+  test("an underlay's picture is the overlay's until Accept, then the scene's", async () => {
+    const cad = engine();
+    const bytes = await encodePng(new Uint8ClampedArray(8 * 4 * 4).fill(90), 8, 4);
+    const overlay = () =>
+      cad.readOverlay((frame) => ({
+        images: frame.images?.length ?? 0,
+        source: Array.from(frame.imageSources ?? []),
+        bytes: frame.imageSources ? frame.imageBytes?.(frame.imageSources[0] ?? 0) : undefined,
+      }));
+    expect(overlay()).toEqual({ images: 0, source: [], bytes: undefined });
+    cad.propose(
+      JSON.stringify({
+        version: 27,
+        operations: [
+          { op: "circle", center: [40, 20], radius: 5 },
+          {
+            op: "underlay",
+            marks: [
+              { pixel: [0, 4], point: [0, 0] },
+              { pixel: [8, 4], point: [80, 0] },
+            ],
+          },
+        ],
+      }),
+      { name: "plan.png", bytes },
+    );
+    expect(cad.proposalSummary()).toMatchObject({ added: 2, underlay: true });
+    const shown = overlay();
+    expect(shown.images).toBe(6);
+    expect(shown.source.slice(3, 5)).toEqual([8, 4]);
+    expect(shown.bytes).toEqual(bytes);
+    expect(cad.readScene((frame) => frame.images?.length)).toBe(0);
+
+    cad.acceptProposal();
+    expect(overlay().images).toBe(0);
+    expect(cad.readScene((frame) => frame.images?.length)).toBe(6);
+    enter(cad, "U");
+    expect(cad.readScene((frame) => [frame.images?.length, frame.arcs.length])).toEqual([0, 0]);
+  });
+
   test("propose, summarise, accept, and undo as one step", () => {
     const engine = new CadEngine();
     engine.resize(800, 600);

@@ -9,6 +9,8 @@
 use std::fmt;
 
 use cad_core::{EntityId, LengthUnit, Point2, Vec2};
+use cad_document::ImageDef;
+use cad_geometry::Transform;
 use cad_intent::{Answer, Compiled, Intent, Pick, Step, Targets};
 
 use cad_input::InputKind;
@@ -126,6 +128,53 @@ fn paper_of(paper: cad_intent::PaperSize) -> crate::settings::Paper {
 struct Place<'a> {
     offset: Vec2,
     staging: &'a [(String, Vec2)],
+    /// What the operation's commands before this one made (#529).
+    made: &'a [EntityId],
+    /// The picture the request came with.
+    picture: Option<&'a ImageDef>,
+}
+
+/// `intent` run on an empty drawing in `unit` (a suffix, `mm`), as the AI
+/// service's checks read an answer: its review, its comparison with what it
+/// revises, its requirements. The request's picture is not there and none
+/// of them is about it, so an underlay is left out rather than stop the
+/// run, which would leave the whole answer unchecked (#529).
+pub(crate) fn run_on_empty(
+    intent: &Intent,
+    unit: Option<&str>,
+) -> Result<(Session, Vec<Ran>), RunError> {
+    let mut session = Session::new();
+    session.resize(800.0, 600.0);
+    if let Some(unit) = unit {
+        session.submit_text("UNITS");
+        session.submit_text(unit);
+    }
+    let mut drawn = intent.clone();
+    drawn
+        .operations
+        .retain(|op| !matches!(op, cad_intent::Operation::Underlay { .. }));
+    let ran = session.run_intent(&drawn)?;
+    Ok((session, ran))
+}
+
+/// How `picture` lies with each mark's pixel on its point, the move, turn,
+/// and scale ALIGN makes of two pairs of points (ADR-0042 §7): its lower
+/// left corner, its width, and its turn in degrees. `None` where the marks
+/// give no direction.
+fn underlaid(picture: &ImageDef, marks: [(Point2, Point2); 2]) -> Option<(Point2, f64, f64)> {
+    // The picture one drawing unit a pixel, its lower left corner at the
+    // origin: its pixels are counted down from the top.
+    let (width, height) = (f64::from(picture.width), f64::from(picture.height));
+    let [(p, a), (q, b)] =
+        marks.map(|(pixel, point)| (Point2::new(pixel.x, height - pixel.y), point));
+    let laid = Transform::aligning(p, q, a, b, true)?;
+    let corner = laid.apply(Point2::ORIGIN);
+    let across = laid.apply(Point2::new(width, 0.0)) - corner;
+    Some((
+        corner,
+        across.length(),
+        crate::command::angle_degrees(across),
+    ))
 }
 
 impl Session {
@@ -133,6 +182,16 @@ impl Session {
     /// that cannot run. What ran is reported with its log; what stopped it
     /// is typed. The document's units are converted to the drawing's.
     pub fn run_intent(&mut self, intent: &Intent) -> Result<Vec<Ran>, RunError> {
+        self.run_intent_with(intent, None)
+    }
+
+    /// [`run_intent`](Self::run_intent) for a request that came with
+    /// `picture` (#529), which an `underlay` lays under the drawing.
+    pub fn run_intent_with(
+        &mut self,
+        intent: &Intent,
+        picture: Option<&ImageDef>,
+    ) -> Result<Vec<Ran>, RunError> {
         let scale = unit_scale(
             intent.units.map(cad_intent::Unit::length_unit),
             self.drawing().unit(),
@@ -201,7 +260,12 @@ impl Session {
                 .intersects(&held)
                 .then(|| Vec2::new(held.max().x + SHEET_GAP * per_mm - corner.x, 0.0))
         };
+        // What the operation being run has made so far, by its index.
+        let mut made_by: (usize, Vec<EntityId>) = (0, Vec::new());
         for compiled in compiled_all {
+            if made_by.0 != compiled.operation {
+                made_by = (compiled.operation, Vec::new());
+            }
             let moved = (compiled.view.is_none() && compiled.command == "TITLEBLOCK")
                 .then(|| intent.operations.get(compiled.operation).and_then(beside))
                 .flatten();
@@ -213,6 +277,8 @@ impl Session {
             let place = Place {
                 offset,
                 staging: &staging,
+                made: &made_by.1,
+                picture,
             };
             let done = match self.run_compiled(&compiled, scale, &views, &place) {
                 Ok(done) => done,
@@ -239,6 +305,7 @@ impl Session {
                 Err(error) => return Err(error),
             };
             let mut done = done;
+            made_by.1.extend(&done.made);
             if moved.is_some() {
                 done.log.push(
                     "The sheet is drawn to the right of what the drawing held, clear of it."
@@ -284,10 +351,12 @@ impl Session {
         // setting — leaves the selection as it was, so "the selection"
         // after it is still what the one before made (#358).
         let selected_before: Vec<EntityId> = self.selection().iter().collect();
-        let acts_on_objects = compiled
-            .steps
-            .iter()
-            .any(|step| matches!(step, Step::Select(_) | Step::SelectView(_) | Step::Pick(_)));
+        let acts_on_objects = compiled.steps.iter().any(|step| {
+            matches!(
+                step,
+                Step::Select(_) | Step::SelectView(_) | Step::SelectMade | Step::Pick(_)
+            )
+        });
         let result = self.run_steps(compiled, scale, views, place);
         // The command's own words for what it refused: the last line it
         // wrote that is a sentence, not the echo of a prompt and answer.
@@ -393,6 +462,11 @@ impl Session {
                 steps.next();
                 made
             }
+            Some(Step::SelectMade) => {
+                self.select_only(place.made);
+                steps.next();
+                self.selection().iter().collect()
+            }
             _ => {
                 self.clear_selection();
                 Vec::new()
@@ -418,6 +492,34 @@ impl Session {
                         return Err(RunError::NothingSelected { operation });
                     }
                     self.select_only(&made);
+                }
+                Step::SelectMade => {
+                    self.select_only(place.made);
+                }
+                Step::Underlay(marks) => {
+                    // The command asked the host for a file as it started:
+                    // the request's picture is what it gets, or nothing.
+                    self.take_host_request();
+                    let refused = |reason: &str| RunError::Refused {
+                        operation,
+                        command,
+                        reason: reason.to_owned(),
+                    };
+                    let picture = place.picture.ok_or_else(|| {
+                        refused("The request came with no picture to lay under the drawing.")
+                    })?;
+                    let marks = marks.map(|mark| {
+                        (
+                            Point2::new(mark.pixel[0], mark.pixel[1]),
+                            drawn(Point2::new(mark.point[0], mark.point[1])),
+                        )
+                    });
+                    let (corner, width, degrees) = underlaid(picture, marks)
+                        .ok_or_else(|| refused("The marks do not say how the picture lies."))?;
+                    self.hand_picture(picture.clone());
+                    self.submit_text(&format_answer(&Answer::Point(corner), 1.0));
+                    self.submit_text(&number(width));
+                    self.submit_text(&number(degrees));
                 }
                 Step::Select(Targets::Selection(_)) if self.selection().is_empty() => {
                     if before.is_empty() {

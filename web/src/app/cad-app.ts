@@ -714,18 +714,13 @@ export class CadApp {
    * browser cannot read gives up too, and the log says why.
    */
   async #attachPicture(): Promise<void> {
-    const file = await this.#host.files.open(PICTURE_ACCEPT);
     const giveUp = () => {
       this.loop.invalidate(this.engine.key(KeyAction.Escape));
       this.ui.refresh(this.engine);
     };
-    if (!file) return giveUp();
-    const side = pictureSideWithin(this.settings.getSnapshot().pictureSide);
     let picture: MadePicture | undefined;
     try {
-      picture = isPdf(file.bytes)
-        ? await this.#pagePicture(file.name, file.bytes, side)
-        : await makePicture(file, this.#host.pictures, side);
+      picture = await this.pickPicture();
     } catch (error) {
       giveUp();
       throw error;
@@ -733,6 +728,21 @@ export class CadApp {
     if (!picture) return giveUp();
     this.loop.invalidate(this.engine.attachPicture(picture.bytes, picture.name));
     this.ui.refresh(this.engine);
+  }
+
+  /**
+   * A picture the user picks — or a page of a PDF — made as the host makes
+   * every one (ADR-0042 §3), at most the longest side the settings say and
+   * `most`: for an image command, or for a request to the AI (#529). None
+   * when they pick none; rejects when the browser cannot read it.
+   */
+  async pickPicture(most = PICTURE_SIDE_MAX): Promise<MadePicture | undefined> {
+    const file = await this.#host.files.open(PICTURE_ACCEPT);
+    if (!file) return undefined;
+    const side = Math.min(most, pictureSideWithin(this.settings.getSnapshot().pictureSide));
+    return isPdf(file.bytes)
+      ? this.#pagePicture(file.name, file.bytes, side)
+      : makePicture(file, this.#host.pictures, side);
   }
 
   /**
@@ -755,6 +765,8 @@ export class CadApp {
 
   /** The page the user picks of `pdf`, in the page dialog; none when they cancel. */
   #choosePage(pdf: PdfDocument, name: string): Promise<number | undefined> {
+    // One dialog: a choice still open, a command's or a request's, gives up.
+    this.#endPageChoice(undefined);
     return new Promise((answer) => {
       this.#pageChoice = { pdf, name, answer };
       this.ui.setPdfPages({ name, pages: pdf.pages, page: 1, thumbnail: undefined });
@@ -895,11 +907,11 @@ export class CadApp {
   /**
    * Proposes an intent document the AI service returned (ADR-0037, #254):
    * run against a copy of the drawing, shown by the overlay, the drawing
-   * untouched until Accept.
+   * untouched until Accept. `picture` is the one its request went with (#529).
    */
-  propose(intent: string): void {
+  propose(intent: string, picture?: MadePicture): void {
     if (this.#failed) return;
-    this.loop.invalidate(this.engine.propose(intent));
+    this.loop.invalidate(this.engine.propose(intent, picture));
   }
 
   /** Applies the proposal as one undo step. */

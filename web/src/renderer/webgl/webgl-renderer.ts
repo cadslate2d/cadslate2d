@@ -324,6 +324,10 @@ export class WebGlRenderer implements FrameSink {
   updateOverlay(frame: FrameBuffers): void {
     this.stats.bufferReallocations += this.#resources.overlay.upload(frame, false);
     this.stats.overlayUploads += 1;
+    // After the upload: reading a picture's bytes may detach the frame's views.
+    if (frame.imageSources && frame.imageBytes) {
+      this.#resources.textures.update(frame.imageSources, frame.imageBytes);
+    }
   }
 
   draw(
@@ -369,7 +373,17 @@ export class WebGlRenderer implements FrameSink {
         // The overlay: its batches under the one transform, in no order
         // but its own.
         gl.disable(gl.DEPTH_TEST);
-        for (const [pipeline, layer, kind] of kinds) {
+        // A picture being placed or proposed, faint, beneath the rest: a
+        // proposal's hatches lie over its underlay (#529).
+        if (include(StyleRole.Preview)) {
+          this.#drawImages(
+            layers.images,
+            transform,
+            [[0, layers.images.count]],
+            PREVIEW_IMAGE_ALPHA,
+          );
+        }
+        for (const [pipeline, layer] of kinds) {
           this.#usePipeline(pipeline);
           this.stats.drawCalls += layer.draw(
             pipeline.uniforms,
@@ -378,15 +392,6 @@ export class WebGlRenderer implements FrameSink {
             this.#devicePixelRatio,
             include,
           );
-          // A picture being placed or proposed, faint, over the fills.
-          if (kind === DirtyKind.Triangles && include(StyleRole.Preview)) {
-            this.#drawImages(
-              layers.images,
-              transform,
-              [[0, layers.images.count]],
-              PREVIEW_IMAGE_ALPHA,
-            );
-          }
         }
         continue;
       }

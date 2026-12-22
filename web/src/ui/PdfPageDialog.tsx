@@ -77,7 +77,7 @@ export function PdfPageDialog({ app }: { app: CadApp }) {
         </div>
       </div>
       <p className="settings__note">
-        The page becomes a picture under the drawing; its lines are not made into objects.
+        The page is taken as a picture: its lines are not made into objects.
       </p>
       <div className="warning__actions">
         <button type="button" className="text-editor__button" onClick={() => app.cancelPdfPage()}>

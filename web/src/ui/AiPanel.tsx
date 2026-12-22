@@ -12,7 +12,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import type { AiAssistant, AiSnapshot } from "../app/ai-assistant";
+import type { AiAssistant, AiSnapshot, ShownPicture } from "../app/ai-assistant";
 import { PROMPT_LIMIT, promptLength, type Trail } from "../app/ai-client";
 
 /** How many selected objects the consent lists before "and N more". */
@@ -101,6 +101,22 @@ function Copy({ assistant, text }: { assistant: AiAssistant; text: string }) {
     >
       {copied ? "Copied" : "Copy"}
     </button>
+  );
+}
+
+/** A request's picture (#529): small, with its name and its size. */
+function Picture({ picture, children }: { picture: ShownPicture; children?: ReactNode }) {
+  return (
+    <figure className="ai__picture" data-testid="ai-picture">
+      <img className="ai__thumbnail" src={picture.url} alt={picture.name} />
+      <figcaption className="ai__picture-name">
+        {picture.name}
+        <span className="ai__picture-size">
+          {picture.width} × {picture.height} pixels
+        </span>
+      </figcaption>
+      {children}
+    </figure>
   );
 }
 
@@ -381,6 +397,8 @@ function Conversation({
   const [draft, setDraft] = useState("");
   const asked = snapshot.turns.filter((turn) => turn.role === "you").map((turn) => turn.text);
   const atLimit = snapshot.allowance?.remaining === 0;
+  /** Nothing can be asked now: an answer or a consent is awaited, or the month's actions are used. */
+  const waiting = snapshot.busy || snapshot.consent !== undefined || atLimit;
   // The newest of the exchange stays in view as it grows.
   const scroll = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -394,6 +412,7 @@ function Conversation({
   const turn = (each: AiSnapshot["turns"][number], index: number) => (
     <li key={index} className={`ai__turn ai__turn--${each.role}`} data-role={each.role}>
       <span className="ai__turn-text">{each.text}</span>
+      {each.picture && <Picture picture={each.picture} />}
       {each.role !== "notice" && <Copy assistant={assistant} text={each.text} />}
     </li>
   );
@@ -442,6 +461,13 @@ function Conversation({
                     <li key={index}>{step}</li>
                   ))}
                 </ol>
+              )}
+              {snapshot.proposal.underlay && (
+                <p className="ai__note" data-testid="ai-underlay">
+                  The picture is placed roughly, under the drawing. After Accept, <code>ALIGN</code>{" "}
+                  sets it exactly: pick the picture, two points on it and where each belongs, and
+                  answer Yes to scale it.
+                </p>
               )}
               {snapshot.proposal.revised && (
                 <div className="ai__changed" data-testid="ai-changed">
@@ -505,69 +531,7 @@ function Conversation({
           )}
         </div>
 
-        {snapshot.consent && (
-          <section
-            className="ai__consent"
-            aria-label="Send drawing context?"
-            data-testid="ai-consent"
-          >
-            <p className="ai__note">
-              Send these with your request, so the AI can act on them? They are used for this
-              request only, and not kept.
-            </p>
-            <ul className="ai__context">
-              {snapshot.consent.context.objects.slice(0, LISTED).map((object) => (
-                <li key={object.id}>
-                  <strong>{object.kind}</strong> {object.geometry}
-                  {object.layer ? ` · layer ${object.layer}` : ""}
-                </li>
-              ))}
-              {snapshot.consent.context.objects.length > LISTED && (
-                <li>and {snapshot.consent.context.objects.length - LISTED} more</li>
-              )}
-              {snapshot.consent.context.leftOut > 0 && (
-                <li>{snapshot.consent.context.leftOut} more selected are left out</li>
-              )}
-              {snapshot.consent.context.parameters.map((parameter) => (
-                <li key={parameter}>
-                  <strong>parameter</strong> {parameter}
-                </li>
-              ))}
-              {snapshot.consent.context.groups.map((group) => (
-                <li key={group.name}>
-                  <strong>group {group.name}</strong> {group.members} objects
-                  {group.description ? ` · ${group.description}` : ""}
-                </li>
-              ))}
-              <li>
-                <strong>layers</strong> {snapshot.consent.context.layers.join(", ")}
-              </li>
-            </ul>
-            <div className="ai__actions">
-              <button
-                type="button"
-                className="ai__button ai__button--primary"
-                onClick={() => void assistant.sendWithContext()}
-              >
-                Send with these
-              </button>
-              <button
-                type="button"
-                className="ai__button"
-                onClick={() => void assistant.sendWithout()}
-              >
-                Send without
-              </button>
-              <button
-                type="button"
-                className="ai__button"
-                onClick={() => assistant.cancelConsent()}
-              >
-                Cancel
-              </button>
-            </div>
-          </section>
-        )}
+        {snapshot.consent && <Consent assistant={assistant} consent={snapshot.consent} />}
 
         <Problem assistant={assistant} snapshot={snapshot} pricingUrl={pricingUrl} />
         {atLimit && !snapshot.error && snapshot.allowance && (
@@ -586,6 +550,21 @@ function Conversation({
       </div>
       <div className="ai__footer">
         <form className="ai__ask" onSubmit={submit}>
+          {snapshot.attachment && !snapshot.consent && (
+            <div data-testid="ai-attachment">
+              <Picture picture={snapshot.attachment}>
+                <button
+                  type="button"
+                  className="ai__button ai__button--quiet"
+                  aria-label={`Remove ${snapshot.attachment.name}`}
+                  disabled={waiting}
+                  onClick={() => assistant.detach()}
+                >
+                  ✕
+                </button>
+              </Picture>
+            </div>
+          )}
           <label className="ai__label" htmlFor="ai-prompt">
             {snapshot.revising !== undefined
               ? "How should it change?"
@@ -597,7 +576,7 @@ function Conversation({
             className="ai__input ai__prompt"
             rows={3}
             value={text}
-            disabled={snapshot.busy || snapshot.consent !== undefined || atLimit}
+            disabled={waiting}
             placeholder="A 120 × 80 plate with a hole of Ø10 at each corner"
             aria-describedby="ai-prompt-count"
             onChange={(event) => setText(event.target.value)}
@@ -628,15 +607,115 @@ function Conversation({
             <button
               type="submit"
               className="ai__button ai__button--primary"
-              disabled={snapshot.busy || snapshot.consent !== undefined || atLimit || !text.trim()}
+              disabled={waiting || !text.trim()}
             >
               Ask
+            </button>
+            <button
+              type="button"
+              className="ai__button"
+              title="A photograph, a scan, or a page of a PDF for the AI to draw from"
+              disabled={waiting}
+              onClick={() => void assistant.attach()}
+            >
+              Attach picture…
             </button>
             <PromptCount text={text} limit={snapshot.allowance?.promptLimit ?? PROMPT_LIMIT} />
           </div>
         </form>
       </div>
     </>
+  );
+}
+
+/**
+ * What would go with a request, for the user to agree to before anything is
+ * sent (ADR-0037, #260): the selection's context, the picture attached
+ * (#529), or both.
+ */
+function Consent({
+  assistant,
+  consent,
+}: {
+  assistant: AiAssistant;
+  consent: NonNullable<AiSnapshot["consent"]>;
+}) {
+  const { context, picture } = consent;
+  const selection = context.objects.length > 0;
+  return (
+    <section
+      className="ai__consent"
+      aria-label={selection ? "Send drawing context?" : "Send the picture?"}
+      data-testid="ai-consent"
+    >
+      {selection && (
+        <>
+          <p className="ai__note">
+            Send these with your request, so the AI can act on them? They are used for this request
+            only, and not kept.
+          </p>
+          <ul className="ai__context">
+            {context.objects.slice(0, LISTED).map((object) => (
+              <li key={object.id}>
+                <strong>{object.kind}</strong> {object.geometry}
+                {object.layer ? ` · layer ${object.layer}` : ""}
+              </li>
+            ))}
+            {context.objects.length > LISTED && <li>and {context.objects.length - LISTED} more</li>}
+            {context.leftOut > 0 && <li>{context.leftOut} more selected are left out</li>}
+            {context.parameters.map((parameter) => (
+              <li key={parameter}>
+                <strong>parameter</strong> {parameter}
+              </li>
+            ))}
+            {context.groups.map((group) => (
+              <li key={group.name}>
+                <strong>group {group.name}</strong> {group.members} objects
+                {group.description ? ` · ${group.description}` : ""}
+              </li>
+            ))}
+            <li>
+              <strong>layers</strong> {context.layers.join(", ")}
+            </li>
+          </ul>
+        </>
+      )}
+      {/* Last, beside the buttons: in a short panel what scrolls away is the list. */}
+      {picture && (
+        <>
+          <Picture picture={picture} />
+          <p className="ai__note">
+            This image will be sent to the AI provider with this request, and not stored by the
+            service.
+          </p>
+        </>
+      )}
+      <div className="ai__actions">
+        {selection && (
+          <button
+            type="button"
+            className="ai__button ai__button--primary"
+            onClick={() => void assistant.sendWithContext()}
+          >
+            Send with these
+          </button>
+        )}
+        <button
+          type="button"
+          className={`ai__button${selection ? "" : " ai__button--primary"}`}
+          onClick={() => void assistant.sendWithout()}
+        >
+          {!picture
+            ? "Send without"
+            : selection
+              ? "Send only the picture"
+              : "Send with the picture"}
+        </button>
+        <button type="button" className="ai__button" onClick={() => assistant.cancelConsent()}>
+          Cancel
+        </button>
+      </div>
+    </section>
   );
 }
 

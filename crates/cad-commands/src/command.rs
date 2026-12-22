@@ -8,7 +8,7 @@
 use std::fmt::Debug;
 
 use cad_core::{Aabb, EntityId, Point2, Vec2, View};
-use cad_document::{Drawing, Entity, LayoutId, TransactionBuilder};
+use cad_document::{Drawing, Entity, ImageDef, ImageDefId, LayoutId, TransactionBuilder};
 use cad_input::{CommandAliases, ExpectedInput, Keyword};
 
 use crate::commands::{Clipboard, Isolation};
@@ -235,6 +235,13 @@ pub trait Command: Debug {
     /// only the command's own state, never the document; the default does
     /// nothing.
     fn pointer_moved(&mut self, _at: Point2) {}
+
+    /// The picture this command is placing, while the drawing does not hold
+    /// it: what its preview's image shows, by the definition the preview
+    /// gives it (#529).
+    fn picture_in_hand(&self) -> Option<(ImageDefId, &ImageDef)> {
+        None
+    }
 
     /// Describes what picking the hovered object would do, for commands that
     /// ask for an object. Like [`Command::preview`], it is transient: the

@@ -2,7 +2,7 @@
 // which pictures stay lossless, and the PNG the host writes — read back by
 // the browser's own inflate, its filters undone, the pixels as given.
 import { describe, expect, test } from "vitest";
-import { encodePng, isLossless, madeSize } from "./pictures";
+import { base64, encodePng, isLossless, madeSize } from "./pictures";
 
 /** A PNG's chunks, by type: the data of each, IDATs joined. */
 function chunks(png: Uint8Array): Map<string, Uint8Array> {
@@ -53,6 +53,12 @@ function unfiltered(data: Uint8Array, rowLength: number, channels: number): Uint
 }
 
 describe("pictures", () => {
+  test("base64 is the standard's, over more bytes than a call takes at once", () => {
+    const bytes = Uint8Array.from({ length: 100_001 }, (_, i) => (i * 7) % 256);
+    expect(base64(bytes)).toBe(Buffer.from(bytes).toString("base64"));
+    expect(base64(new Uint8Array())).toBe("");
+  });
+
   test("a picture is made at most the side on its long side, never enlarged", () => {
     expect(madeSize(4000, 3000, 2048)).toEqual([2048, 1536]);
     expect(madeSize(1000, 5000, 2048)).toEqual([410, 2048]);

@@ -236,13 +236,7 @@ pub fn check_document(
     requirements: &[Requirement],
     unit: Option<&str>,
 ) -> Option<Vec<Outcome>> {
-    let mut session = crate::Session::new();
-    session.resize(800.0, 600.0);
-    if let Some(unit) = unit {
-        session.submit_text("UNITS");
-        session.submit_text(unit);
-    }
-    session.run_intent(intent).ok()?;
+    let (session, _) = crate::intent::run_on_empty(intent, unit).ok()?;
     let drawing = session.drawing();
     sheet_of(drawing)?;
     let factor = match (intent.units, drawing.unit()) {

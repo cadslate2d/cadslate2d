@@ -7,6 +7,7 @@ import {
   type AssistantHost,
   type SessionStore,
 } from "./ai-assistant";
+import type { MadePicture } from "./pictures";
 import { AiError, type AiAnswer, type AiClient, type AiRequest, type Allowance } from "./ai-client";
 
 const allowance = (remaining: number): Allowance => ({
@@ -109,8 +110,16 @@ class FakeHost implements AssistantHost {
   unit() {
     return "mm";
   }
-  propose(intent: string) {
+  /** The picture handed over with each document proposed (#529). */
+  pictures: (MadePicture | undefined)[] = [];
+  propose(intent: string, picture?: MadePicture) {
     this.proposed.push(intent);
+    this.pictures.push(picture);
+  }
+  picks: MadePicture | Error | undefined;
+  async pickPicture() {
+    if (this.picks instanceof Error) throw this.picks;
+    return this.picks;
   }
   acceptProposal() {
     this.accepted += 1;
@@ -136,6 +145,7 @@ class FakeHost implements AssistantHost {
       changed: 0,
       removed: 0,
       operations: ["CIRCLE"],
+      underlay: false,
       ...(this.stopped ? { error: this.stopped } : {}),
     };
   }
@@ -819,5 +829,171 @@ describe("options (#10)", () => {
     assistant.accept();
     expect(host.accepted).toBe(0);
     expect(client.explained).toEqual([]);
+  });
+});
+
+describe("a picture with a request (#529)", () => {
+  const PLAN: MadePicture = {
+    name: "plan.png",
+    bytes: new Uint8Array([1, 2, 3]),
+    mediaType: "image/png",
+    width: 40,
+    height: 30,
+  };
+  const SHOWN = { name: "plan.png", width: 40, height: 30, url: "data:image/png;base64,AQID" };
+  const IMAGE = { media_type: "image/png", width: 40, height: 30, data: "AQID" };
+
+  async function attached() {
+    const all = await signedIn();
+    all.host.picks = PLAN;
+    await all.assistant.attach();
+    return all;
+  }
+
+  test("is sent only after consent, with that request and no other", async () => {
+    const { assistant, client, host } = await attached();
+    expect(assistant.getSnapshot().attachment).toEqual(SHOWN);
+
+    // Nothing is selected, and still the user is asked before anything goes.
+    await assistant.ask("trace this");
+    expect(client.asked).toEqual([]);
+    expect(assistant.getSnapshot().consent).toMatchObject({
+      prompt: "trace this",
+      picture: SHOWN,
+    });
+    // What the consent shows cannot be changed under it.
+    assistant.detach();
+    host.picks = { ...PLAN, name: "other.png" };
+    await assistant.attach();
+    expect(assistant.getSnapshot().attachment).toEqual(SHOWN);
+
+    await assistant.sendWithout();
+    expect(client.asked).toHaveLength(1);
+    expect(client.asked[0]?.request.image).toEqual(IMAGE);
+    expect(client.asked[0]?.request.context).toBeUndefined();
+    // The proposal gets the picture for its underlay; the panel shows it with the request.
+    expect(host.pictures).toEqual([PLAN]);
+    expect(assistant.getSnapshot().turns[0]).toEqual({
+      role: "you",
+      text: "trace this",
+      picture: SHOWN,
+    });
+
+    // Dropped: the next request goes alone, unasked, its history without it.
+    expect(assistant.getSnapshot().attachment).toBeUndefined();
+    await assistant.ask("a circle");
+    expect(assistant.getSnapshot().consent).toBeUndefined();
+    expect(client.asked).toHaveLength(2);
+    expect(client.asked[1]?.request.image).toBeUndefined();
+    expect(JSON.stringify(client.asked[1]?.request)).not.toContain("AQID");
+    expect(host.pictures[1]).toBeUndefined();
+  });
+
+  test("a cancelled consent sends nothing and keeps it; it can be taken off", async () => {
+    const { assistant, client } = await attached();
+    await assistant.ask("trace this");
+    assistant.cancelConsent();
+    expect(client.asked).toEqual([]);
+    expect(assistant.getSnapshot().attachment).toEqual(SHOWN);
+    assistant.detach();
+    expect(assistant.getSnapshot().attachment).toBeUndefined();
+    await assistant.ask("a circle");
+    expect(client.asked[0]?.request.image).toBeUndefined();
+  });
+
+  test("goes with the selection's context, or without it", async () => {
+    const { assistant, client, host } = await attached();
+    host.context = {
+      layers: ["0"],
+      objects: [{ id: 4, kind: "Line", geometry: "from 0,0 to 1,0" }],
+      parameters: [],
+      leftOut: 0,
+      groups: [],
+    };
+    await assistant.ask("trace this");
+    await assistant.sendWithContext();
+    expect(client.asked[0]?.request).toMatchObject({
+      image: IMAGE,
+      context: { layers: ["0"], objects: [{ id: 4 }] },
+    });
+    await assistant.attach();
+    await assistant.ask("trace this");
+    await assistant.sendWithout();
+    expect(client.asked[1]?.request.image).toEqual(IMAGE);
+    expect(client.asked[1]?.request.context).toBeUndefined();
+  });
+
+  test("a request refused or lost leaves it attached, to ask again with", async () => {
+    const { assistant, client } = await attached();
+    client.answer = new AiError(
+      "plan",
+      "Sending an image with a request is part of Pro.",
+      undefined,
+      { plan: "pro", feature: "images" },
+    );
+    await assistant.ask("trace this");
+    await assistant.sendWithout();
+    expect(assistant.getSnapshot()).toMatchObject({
+      attachment: SHOWN,
+      error: { kind: "plan", needs: { plan: "pro", feature: "images" } },
+    });
+  });
+
+  test("a revision keeps the picture of the request it revises, without sending it again", async () => {
+    const { assistant, client, host } = await attached();
+    await assistant.ask("trace this");
+    await assistant.sendWithout();
+    assistant.revise();
+    await assistant.ask("thicker walls");
+    expect(client.asked[1]?.request.image).toBeUndefined();
+    expect(client.asked[1]?.request.previous).toEqual({ prompt: "trace this", intent: CIRCLE });
+    expect(host.pictures).toEqual([PLAN, PLAN]);
+  });
+
+  test("each option of a request is proposed over its picture", async () => {
+    const { assistant, client, host } = await attached();
+    client.answer = {
+      request: 1,
+      reply: "Two ways.",
+      intent: CIRCLE,
+      alternatives: [CIRCLE],
+      allowance: allowance(99),
+    };
+    await assistant.ask("trace this");
+    await assistant.sendWithout();
+    assistant.showOption(1);
+    expect(host.pictures).toEqual([PLAN, PLAN]);
+  });
+
+  test("none picked attaches none; one that cannot be read, or is too large, says why", async () => {
+    const { assistant, host } = await signedIn();
+    await assistant.attach();
+    expect(assistant.getSnapshot().attachment).toBeUndefined();
+    expect(assistant.getSnapshot().error).toBeUndefined();
+    host.picks = new Error("the browser cannot read it as a picture");
+    await assistant.attach();
+    expect(assistant.getSnapshot().error).toEqual({
+      kind: "invalid",
+      message: "The picture could not be attached: the browser cannot read it as a picture.",
+    });
+    host.picks = { ...PLAN, bytes: new Uint8Array(8 * 1024 * 1024 + 1) };
+    await assistant.attach();
+    expect(assistant.getSnapshot().attachment).toBeUndefined();
+    expect(assistant.getSnapshot().error?.message).toContain("over 8 MB");
+  });
+
+  test("signing out drops it, and one picked for the account before lands nowhere", async () => {
+    const { assistant } = await attached();
+    await assistant.signOut();
+    expect(assistant.getSnapshot().attachment).toBeUndefined();
+
+    const again = await signedIn();
+    let settle!: (picture: MadePicture) => void;
+    again.host.pickPicture = () => new Promise((resolve) => (settle = resolve));
+    const picking = again.assistant.attach();
+    await again.assistant.signOut();
+    settle(PLAN);
+    await picking;
+    expect(again.assistant.getSnapshot().attachment).toBeUndefined();
   });
 });

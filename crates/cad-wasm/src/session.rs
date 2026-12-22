@@ -137,6 +137,8 @@ struct ProposalSummaryDto {
     changed: u32,
     removed: u32,
     operations: Vec<String>,
+    /// Whether it lays the request's picture under the drawing (#529).
+    underlay: bool,
     error: Option<String>,
 }
 
@@ -599,15 +601,30 @@ impl CadSession {
     /// Runs an intent document — the JSON a model wrote (ADR-0037, #254) —
     /// against a copy of the drawing and keeps it as the proposal, which
     /// the overlay then shows. The drawing is untouched. A document that
-    /// is not valid is refused in the log, and no proposal is kept.
-    pub fn propose(&mut self, intent: &str) -> u32 {
-        let dirty = match cad_intent::parse(intent) {
-            Ok(intent) => self.session.propose(intent),
-            Err(error) => {
+    /// is not valid is refused in the log, and no proposal is kept. With a
+    /// request that came with a picture (#529), its bytes — a JPEG or an
+    /// opaque PNG, as for `attach_picture` — and its file's name: what an
+    /// `underlay` lays under the drawing.
+    pub fn propose(
+        &mut self,
+        intent: &str,
+        picture: Option<Vec<u8>>,
+        picture_name: Option<String>,
+    ) -> u32 {
+        let picture = picture
+            .map(|bytes| {
+                cad_document::ImageDef::from_file(&picture_name.unwrap_or_default(), bytes)
+            })
+            .transpose()
+            .map_err(|error| error.explain());
+        let read = cad_intent::parse(intent).map_err(|error| format!("{error}."));
+        let dirty = match read.and_then(|intent| Ok((intent, picture?))) {
+            Ok((intent, picture)) => self.session.propose_with(intent, picture),
+            Err(why) => {
                 self.session.reject_proposal()
                     | self
                         .session
-                        .notify(format!("The proposal is not valid: {error}."))
+                        .notify(format!("The proposal is not valid: {why}"))
             }
         };
         self.report(dirty)
@@ -666,6 +683,7 @@ impl CadSession {
                 changed: summary.changed as u32,
                 removed: summary.removed as u32,
                 operations: summary.operations,
+                underlay: summary.underlay,
                 error: summary.error,
             }
         });
@@ -1005,17 +1023,17 @@ impl CadSession {
         u32_view(self.scene().image_styles())
     }
 
-    /// The drawing's pictures (ADR-0042 §2): `definition, digest_low,
-    /// digest_high, width, height, format` per picture — format 0 PNG, 1
-    /// JPEG. The adapter keeps a texture per digest and asks for the bytes
-    /// of a picture it does not have, once. Read it when the scene changes.
-    /// Owned.
+    /// The pictures the scene and the overlay show (ADR-0042 §2): the
+    /// drawing's, a proposal's, and the one a command is placing (#529).
+    /// `definition, digest_low, digest_high, width, height, format` per
+    /// picture — format 0 PNG, 1 JPEG. The adapter keeps a texture per
+    /// digest and asks for the bytes of a picture it does not have, once.
+    /// Read it when the scene changes, and with an overlay that has
+    /// images. Owned.
     pub fn image_sources(&self) -> Uint32Array {
         let words: Vec<u32> = self
             .session
-            .drawing()
-            .image_defs()
-            .iter()
+            .pictures()
             .flat_map(|(id, def)| {
                 [
                     id.raw(),
@@ -1033,12 +1051,14 @@ impl CadSession {
     /// The encoded bytes of picture `definition`, to decode once and keep
     /// as a texture; empty when there is none. Owned.
     pub fn image_bytes(&self, definition: u32) -> Uint8Array {
-        let drawing = self.session.drawing();
         let id = cad_document::ImageDefId::from_raw(definition);
-        drawing.image_defs().get(id).map_or_else(
-            || Uint8Array::new_with_length(0),
-            |def| Uint8Array::from(&def.bytes[..]),
-        )
+        self.session
+            .pictures()
+            .find(|(at, _)| *at == id)
+            .map_or_else(
+                || Uint8Array::new_with_length(0),
+                |(_, def)| Uint8Array::from(&def.bytes[..]),
+            )
     }
 
     /// Which committed instances changed since this was last called
@@ -1317,6 +1337,8 @@ SE",
                 {"op": "circle", "center": [0, 0], "radius": 5},
                 {"op": "line", "points": [[0, 0], [10, 0]]}
             ]}"#,
+            None,
+            None,
         );
         assert_eq!(cad.session.drawing().revision(), revision);
         assert_eq!(
@@ -1328,7 +1350,11 @@ SE",
         cad.submit_text("U");
         assert!(cad.session.drawing().is_empty());
 
-        cad.propose(r#"{"version": 1, "operations": [{"op": "circle"}]}"#);
+        cad.propose(
+            r#"{"version": 1, "operations": [{"op": "circle"}]}"#,
+            None,
+            None,
+        );
         assert!(cad.session.proposal().is_none());
         let log = cad.session.log_since(0);
         assert!(

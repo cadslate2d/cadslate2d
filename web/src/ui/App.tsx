@@ -29,7 +29,7 @@ import { ShortcutMenu } from "./ShortcutMenu";
 import { AiPanel } from "./AiPanel";
 import { Divider, sizeStyle, usePanelSizes, WidthHandle, type DockedPanel } from "./PanelSizes";
 import { AiAssistant, browserSessionStore } from "../app/ai-assistant";
-import { httpAiClient } from "../app/ai-client";
+import { httpAiClient, REQUEST_IMAGE_SIDE } from "../app/ai-client";
 import { AI_SERVICE_URL } from "../app/ai-service";
 import { StatusBar } from "./StatusBar";
 import { TextEditor } from "./TextEditor";
@@ -50,7 +50,8 @@ function assistantFor(app: CadApp): AiAssistant {
     {
       aiContext: () => app.engine.aiContext(),
       unit: () => app.engine.uiState().unit,
-      propose: (intent) => app.propose(intent),
+      propose: (intent, picture) => app.propose(intent, picture),
+      pickPicture: () => app.pickPicture(REQUEST_IMAGE_SIDE),
       acceptProposal: () => app.acceptProposal(),
       rejectProposal: () => app.rejectProposal(),
       proposalSummary: () => app.engine.proposalSummary(),

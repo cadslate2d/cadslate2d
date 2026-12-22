@@ -76,7 +76,8 @@ describe("WASM API surface", () => {
       "pointer_up",
       // #254: the proposal as the panel shows it, whole, in one call.
       "proposal_summary",
-      // #254: an intent document run against a copy and kept as the proposal, in one call.
+      // #254: an intent document run against a copy and kept as the proposal, in one
+      // call, with the picture its request went with (#529).
       "propose",
       // #254: the proposal dropped, in one call.
       "reject_proposal",

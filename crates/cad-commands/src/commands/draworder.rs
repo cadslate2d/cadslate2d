@@ -24,6 +24,8 @@ const BACK: Keyword = Keyword::new("Back");
 const PLACEMENTS: [Keyword; 4] = [ABOVE, UNDER, FRONT, BACK];
 
 /// Puts `chosen` at `placement` in one transaction, and says what moved.
+/// Objects already there are committed where they are, which changes
+/// nothing and is no refusal (#434).
 fn reorder(
     ctx: &mut CommandContext<'_>,
     chosen: &HashSet<EntityId>,
@@ -35,10 +37,16 @@ fn reorder(
         .map(|(id, record)| (id, record.order))
         .collect();
     let moved = reordered(&all, chosen, placement);
+    let mut transaction = ctx.transaction();
     if moved.is_empty() {
+        for (id, order) in all.iter().filter(|(id, _)| chosen.contains(id)) {
+            transaction
+                .set_order(*id, *order)
+                .expect("a live entity, reordered once");
+        }
+        transaction.commit();
         return 0;
     }
-    let mut transaction = ctx.transaction();
     for (id, order) in &moved {
         transaction
             .set_order(*id, *order)

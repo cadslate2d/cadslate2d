@@ -90,16 +90,31 @@ export async function makePagePicture(
     return {
       name: pageFileName(fileName, page, pdf.pages),
       bytes: await encodePng(decoded.pixels(width, height), width, height),
+      mediaType: "image/png",
+      width,
+      height,
     };
   } finally {
     decoded.close();
   }
 }
 
-/** A picture made for the engine: its file's name and its bytes, a JPEG or an opaque PNG. */
+/** A picture made for the engine: its file's name, its bytes, a JPEG or an opaque PNG, and its size in pixels. */
 export interface MadePicture {
   readonly name: string;
   readonly bytes: Uint8Array;
+  readonly mediaType: "image/png" | "image/jpeg";
+  readonly width: number;
+  readonly height: number;
+}
+
+/** `bytes` in standard base64, a piece at a time: a call takes only so many arguments. */
+export function base64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let at = 0; at < bytes.length; at += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+  }
+  return btoa(binary);
 }
 
 /** Whether `bytes` are a lossless picture — a PNG, a GIF, a BMP — which is kept lossless. */
@@ -127,10 +142,12 @@ export async function makePicture(
   const decoded = await decoder.decode(file.bytes);
   try {
     const [width, height] = madeSize(decoded.width, decoded.height, side);
-    const bytes = isLossless(file.bytes)
+    const lossless = isLossless(file.bytes);
+    const bytes = lossless
       ? await encodePng(decoded.pixels(width, height), width, height)
       : await decoded.jpeg(width, height);
-    return { name: file.name, bytes };
+    const mediaType = lossless ? "image/png" : "image/jpeg";
+    return { name: file.name, bytes, mediaType, width, height };
   } finally {
     decoded.close();
   }

@@ -31,7 +31,7 @@ pub mod testing;
 
 /// The version of the document this crate writes and reads. Bumped when
 /// the schema changes.
-pub const VERSION: u32 = 26;
+pub const VERSION: u32 = 27;
 
 /// The versions this crate reads: each a subset of the next, so a
 /// document of an earlier one is read as it was meant. Version 2 added
@@ -53,9 +53,11 @@ pub const VERSION: u32 = 26;
 /// version 24 a view's `scale` as written, "1:20" (#358), version 25 a
 /// stair's `id`, shared by every view of one stair, its cut `across` the
 /// flights, and `walls` with their thickness and openings (#358), version
-/// 26 a principal view `looking` `from_front` (#358).
-pub const READS: [u32; 26] = [
+/// 26 a principal view `looking` `from_front` (#358), version 27
+/// `underlay` (#529, ADR-0042).
+pub const READS: [u32; 27] = [
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
+    27,
 ];
 
 /// A point, `[x, y]`, in the document's units.
@@ -338,6 +340,18 @@ pub struct WallsSpec {
     pub door_layer: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_layer: Option<String>,
+}
+
+/// A pixel of the request's picture and the point of the drawing it shows
+/// (#529).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct UnderlayMark {
+    /// `[x, y]` in the picture's pixels, from its top left corner, y down.
+    pub pixel: Point,
+    /// The point of the drawing that pixel shows.
+    pub point: Point,
 }
 
 /// A stair's kind (#331).
@@ -1080,6 +1094,18 @@ pub enum Operation {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         window_layer: Option<String>,
     },
+    /// The picture that came with the request, laid under everything the
+    /// drawing holds (#529, ADR-0042): placed by two `marks`, two of its
+    /// pixels far apart — opposite corners of what was drawn — each with
+    /// the drawing point it shows; moved, turned, and scaled so that each
+    /// pixel falls on its point, and faded `fade` percent toward the
+    /// background. Only where the request came with a picture, and not in a
+    /// view.
+    Underlay {
+        marks: [UnderlayMark; 2],
+        #[serde(default = "default_fade")]
+        fade: u8,
+    },
 }
 
 /// A floor plan's brief (ADR-0039 §1), in metres: what `FLOORPLAN` reads.
@@ -1319,6 +1345,11 @@ fn default_one() -> f64 {
     1.0
 }
 
+/// Half faded: the drawing stands out over the picture it was made from.
+fn default_fade() -> u8 {
+    50
+}
+
 fn default_full_turn() -> f64 {
     360.0
 }
@@ -1389,6 +1420,7 @@ impl Operation {
             Self::BuildingSection { .. } => "building_section",
             Self::PartViews { .. } => "part_views",
             Self::TitleBlock { .. } => "title_block",
+            Self::Underlay { .. } => "underlay",
         }
     }
 }

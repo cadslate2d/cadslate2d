@@ -558,15 +558,7 @@ fn review_unstated(
     unit: Option<&str>,
     stated: &crate::stated::Stated,
 ) -> Option<Vec<String>> {
-    let run = |intent: &cad_intent::Intent| {
-        let mut session = crate::Session::new();
-        session.resize(800.0, 600.0);
-        if let Some(unit) = unit {
-            session.submit_text("UNITS");
-            session.submit_text(unit);
-        }
-        session.run_intent(intent).map(|ran| (session, ran))
-    };
+    let run = |intent: &cad_intent::Intent| crate::intent::run_on_empty(intent, unit);
     match run(intent) {
         // A hatch passed over is still the model's to put right (#358).
         Ok((session, ran)) => {

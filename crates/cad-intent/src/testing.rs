@@ -887,6 +887,15 @@ fn part() -> impl Strategy<Value = Operation> {
                     }
                 }
             ),
+        (corners(), corners(), 0u8..=100).prop_map(|((p, q), (a, b), fade)| {
+            Operation::Underlay {
+                marks: [
+                    crate::UnderlayMark { pixel: p, point: a },
+                    crate::UnderlayMark { pixel: q, point: b },
+                ],
+                fade,
+            }
+        }),
     ]
 }
 

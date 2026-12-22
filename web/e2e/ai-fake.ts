@@ -8,6 +8,8 @@
 // gates and Stripe's pages (ADR-0002, #9) — so the panel's tests need nothing
 // that is not in this repository.
 import { readdirSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { inflateSync } from "node:zlib";
 import type { Page, Route } from "@playwright/test";
 
 export const AI_SERVICE = "https://ai-service.e2e.invalid";
@@ -68,6 +70,52 @@ export interface Interpreted {
     groups?: { name: string; description: string; members: number }[];
   };
   previous?: { prompt: string; intent: unknown };
+  /** The picture that went with it, in base64 (#529). */
+  image?: { media_type: string; width: number; height: number; data: string };
+}
+
+/**
+ * A PNG's picture as a digest: of its size and its pixels, not its bytes,
+ * which each browser's deflate writes its own way. The PNG is one the host
+ * wrote — 8-bit, grey or colour, not interlaced.
+ */
+export function pictureDigest(png: Buffer): string {
+  const width = png.readUInt32BE(16);
+  const height = png.readUInt32BE(20);
+  const channels = png[25] === 0 ? 1 : 3;
+  const parts: Buffer[] = [];
+  for (let at = 8; at < png.length; at += 12 + png.readUInt32BE(at)) {
+    if (png.toString("latin1", at + 4, at + 8) === "IDAT") {
+      parts.push(png.subarray(at + 8, at + 8 + png.readUInt32BE(at)));
+    }
+  }
+  const data = inflateSync(Buffer.concat(parts));
+  const row = width * channels;
+  const out = Buffer.alloc(row * height);
+  const near = (y: number, x: number) => (y < 0 || x < 0 ? 0 : (out[y * row + x] ?? 0));
+  for (let y = 0; y < height; y += 1) {
+    const filter = data[y * (row + 1)] ?? 0;
+    for (let x = 0; x < row; x += 1) {
+      const left = near(y, x - channels);
+      const up = near(y - 1, x);
+      const corner = x < channels ? 0 : near(y - 1, x - channels);
+      const p = left + up - corner;
+      const [toLeft, toUp, toCorner] = [p - left, p - up, p - corner].map(Math.abs) as [
+        number,
+        number,
+        number,
+      ];
+      const paeth = toLeft <= toUp && toLeft <= toCorner ? left : toUp <= toCorner ? up : corner;
+      const guess = [0, left, up, (left + up) >> 1, paeth][filter] ?? 0;
+      out[y * row + x] = ((data[y * (row + 1) + 1 + x] ?? 0) + guess) & 0xff;
+    }
+  }
+  return createHash("sha256").update(`${width}x${height}x${channels}:`).update(out).digest("hex");
+}
+
+/** What a request is answered by: its prompt, and the picture it went with, if one did. */
+export function answerKey(prompt: string, digest?: string): string {
+  return digest === undefined ? prompt : `${prompt}\n${digest}`;
 }
 
 /** What the stand-in holds; tests read and steer it. */
@@ -80,9 +128,10 @@ export class FakeAiService {
   /** Every interpret request, as the service received it. */
   readonly interpreted: Interpreted[] = [];
   /**
-   * Answers that take the place of the recorded ones, by prompt: for a
-   * visual baseline, whose picture must not change each time the model
-   * words a reply differently.
+   * Answers that take the place of the recorded ones, by prompt — by
+   * `answerKey`, for a request with a picture (#529), which no recording
+   * answers: for a visual baseline, whose picture must not change each time
+   * the model words a reply differently.
    */
   readonly answers = new Map<string, Answer>();
   readonly outcomes: [number, string][] = [];
@@ -272,6 +321,13 @@ export class FakeAiService {
           needs: { plan: "pro", feature: "revisions" },
         });
       }
+      const image = body["image"] as Interpreted["image"];
+      if (image && !pro) {
+        return reply(403, {
+          error: "Sending an image with a request is part of Pro.",
+          needs: { plan: "pro", feature: "images" },
+        });
+      }
       const allowance = this.#allowance(account);
       if (allowance.remaining === 0) {
         return reply(429, {
@@ -281,7 +337,9 @@ export class FakeAiService {
       }
       this.interpreted.push(body as unknown as Interpreted);
       const prompt = String(body["prompt"]);
-      const answer = this.answers.get(prompt) ?? recorded.get(prompt);
+      const answer = image
+        ? this.answers.get(answerKey(prompt, pictureDigest(Buffer.from(image.data, "base64"))))
+        : (this.answers.get(prompt) ?? recorded.get(prompt));
       if (!answer) return reply(503, { error: "The AI is not available right now." });
       const operations = (answer.intent as { operations?: { op: string }[] } | null)?.operations;
       if (!pro && operations?.some((operation) => operation.op === "floor_plan")) {

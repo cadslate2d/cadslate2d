@@ -2,8 +2,8 @@
 // emailed link, asking, the consent for drawing context, the proposal's
 // Accept, Revise, and Reject, and every state where the AI cannot answer.
 //
-// It holds the exchange as text and the session token, nothing of the
-// drawing: the proposal lives in the engine's session, the context is read
+// It holds the exchange as text, the picture a request goes with (#529), and
+// the session token, nothing of the drawing: the proposal lives in the engine's session, the context is read
 // from the engine when the user is asked about it and dropped after.
 
 import type { AiContext, ProposalSummary } from "../cad/engine";
@@ -16,15 +16,21 @@ import {
   type Allowance,
   type Billing,
   type PlanNeed,
+  type RequestImage,
   type Trail,
+  REQUEST_IMAGE_BYTES,
 } from "./ai-client";
+import { base64, type MadePicture } from "./pictures";
 
 /** What the assistant needs of the app. */
 export interface AssistantHost {
   aiContext(): AiContext;
   /** The drawing's unit suffix, or empty. */
   unit(): string;
-  propose(intent: string): void;
+  /** Proposes a document; `picture` is the one its request went with, for its underlay (#529). */
+  propose(intent: string, picture?: MadePicture): void;
+  /** A picture the user picks for a request, within what the service takes; none when they pick none. */
+  pickPicture(): Promise<MadePicture | undefined>;
   acceptProposal(): void;
   rejectProposal(): void;
   proposalSummary(): ProposalSummary | undefined;
@@ -47,9 +53,20 @@ export type AiStatus =
   | "link-sent"
   | "signed-in";
 
+/** A picture that goes with a request, as the panel shows it (#529). */
+export interface ShownPicture {
+  readonly name: string;
+  readonly width: number;
+  readonly height: number;
+  /** It as a data URL, for its thumbnail. */
+  readonly url: string;
+}
+
 export interface Turn {
   readonly role: "you" | "ai" | "notice";
   readonly text: string;
+  /** The picture that went with the request. */
+  readonly picture?: ShownPicture;
 }
 
 export interface AiSnapshot {
@@ -60,8 +77,14 @@ export interface AiSnapshot {
   readonly billing?: Billing;
   readonly turns: readonly Turn[];
   readonly busy: boolean;
-  /** A request waiting for the user to send its context or not. */
-  readonly consent?: { readonly prompt: string; readonly context: AiContext };
+  /** The picture attached to the next request (#529). */
+  readonly attachment?: ShownPicture;
+  /** A request waiting for the user to send its context, its picture, or neither. */
+  readonly consent?: {
+    readonly prompt: string;
+    readonly context: AiContext;
+    readonly picture?: ShownPicture;
+  };
   /** The proposal on the canvas, and the service's record of it. */
   readonly proposal?: ProposalSummary & {
     readonly request: number;
@@ -90,6 +113,23 @@ export interface AiSnapshot {
     readonly message: string;
     /** For a feature the plan does not hold: the plan it needs. */
     readonly needs?: PlanNeed;
+  };
+}
+
+/** A picture attached: as the engine takes it, as the service does, and as the panel shows it. */
+interface Attachment {
+  readonly picture: MadePicture;
+  readonly image: RequestImage;
+  readonly shown: ShownPicture;
+}
+
+function attachmentOf(picture: MadePicture): Attachment {
+  const { name, mediaType, width, height } = picture;
+  const data = base64(picture.bytes);
+  return {
+    picture,
+    image: { media_type: mediaType, width, height, data },
+    shown: { name, width, height, url: `data:${mediaType};base64,${data}` },
   };
 }
 
@@ -134,8 +174,12 @@ export class AiAssistant {
   #snapshot: AiSnapshot;
   readonly #listeners = new Set<() => void>();
   #kept: Kept | undefined;
-  /** The request and document of the proposal on the canvas, for a revision. */
-  #proposed: { prompt: string; intent: unknown } | undefined;
+  /** The request and document of the proposal on the canvas, and the picture it went with, for a revision. */
+  #proposed: { prompt: string; intent: unknown; picture?: MadePicture } | undefined;
+  /** The picture attached to the next request (#529): kept here only until it is answered. */
+  #attachment: Attachment | undefined;
+  /** The picture the consent shows: what is sent is what was shown. */
+  #consented: Attachment | undefined;
   /** Every option of the request on the canvas: its document and the others (#10). */
   #options: readonly unknown[] = [];
   /** The conversation so far, oldest first, sent with each request; with the request each answered. */
@@ -328,48 +372,111 @@ export class AiAssistant {
   }
 
   /**
-   * Asks: with objects selected, the user is shown what would be sent with
-   * the request and decides; with none, the request goes alone.
+   * Attaches a picture the user picks to the next request (#529), in place
+   * of one attached before. Nothing is sent until the user agrees to it.
+   */
+  async attach(): Promise<void> {
+    const asker = this.#kept;
+    if (!asker || this.#snapshot.status !== "signed-in") return;
+    if (this.#snapshot.busy || this.#snapshot.consent) return;
+    this.#set({ error: undefined });
+    let refused: string;
+    try {
+      const picture = await this.host.pickPicture();
+      if (!picture || !this.#current(asker)) return;
+      if (picture.bytes.length <= REQUEST_IMAGE_BYTES) {
+        this.#attach(attachmentOf(picture));
+        return;
+      }
+      refused = "it is over 8 MB; attach it as a JPEG, or lower the picture size in the settings";
+    } catch (error) {
+      if (!this.#current(asker)) return;
+      refused = (error instanceof Error ? error.message : String(error)).replace(/\.+$/, "");
+    }
+    this.#set({
+      error: { kind: "invalid", message: `The picture could not be attached: ${refused}.` },
+    });
+  }
+
+  /** Takes the attached picture off the next request. */
+  detach(): void {
+    if (this.#snapshot.consent) return;
+    this.#attach(undefined);
+  }
+
+  #attach(attachment: Attachment | undefined): void {
+    this.#attachment = attachment;
+    this.#set({ attachment: attachment?.shown });
+  }
+
+  /**
+   * Asks: with objects selected or a picture attached, the user is shown
+   * what would be sent with the request and decides; with neither, the
+   * request goes alone.
    */
   async ask(prompt: string): Promise<void> {
     const text = prompt.trim();
     if (!text || this.#snapshot.busy || this.#snapshot.status !== "signed-in") return;
     const context = this.host.aiContext();
-    if (context.objects.length > 0) {
-      this.#set({ consent: { prompt: text, context }, error: undefined });
+    const attachment = this.#attachment;
+    if (context.objects.length > 0 || attachment) {
+      this.#consented = attachment;
+      this.#set({
+        consent: { prompt: text, context, ...(attachment ? { picture: attachment.shown } : {}) },
+        error: undefined,
+      });
       return;
     }
-    await this.#send(text, undefined);
+    await this.#send(text, undefined, undefined);
   }
 
-  /** The user agreed to send the context with the waiting request. */
+  /** The consent on screen, answered: taken off it, with the picture it showed. */
+  #answered(): Attachment | undefined {
+    const attachment = this.#consented;
+    this.#consented = undefined;
+    this.#set({ consent: undefined });
+    return attachment;
+  }
+
+  /** The user agreed to send the context, and the picture if there is one, with the waiting request. */
   async sendWithContext(): Promise<void> {
     const consent = this.#snapshot.consent;
     if (!consent) return;
-    this.#set({ consent: undefined });
+    const attachment = this.#answered();
     const { layers, objects, parameters, groups } = consent.context;
-    await this.#send(consent.prompt, {
-      layers,
-      objects,
-      ...(parameters.length > 0 ? { parameters } : {}),
-      ...(groups.length > 0 ? { groups } : {}),
-    });
+    await this.#send(
+      consent.prompt,
+      {
+        layers,
+        objects,
+        ...(parameters.length > 0 ? { parameters } : {}),
+        ...(groups.length > 0 ? { groups } : {}),
+      },
+      attachment,
+    );
   }
 
-  /** The user declined: the request goes without the context. */
+  /**
+   * The request goes without the drawing's context, but with the picture
+   * the consent showed: a request that should go without it is cancelled,
+   * and the picture taken off.
+   */
   async sendWithout(): Promise<void> {
     const consent = this.#snapshot.consent;
     if (!consent) return;
-    this.#set({ consent: undefined });
-    await this.#send(consent.prompt, undefined);
+    await this.#send(consent.prompt, undefined, this.#answered());
   }
 
-  /** Neither: the request is dropped. */
+  /** Neither: the request is dropped, and an attached picture waits for the next. */
   cancelConsent(): void {
-    this.#set({ consent: undefined });
+    this.#answered();
   }
 
-  async #send(prompt: string, context: AiRequest["context"]): Promise<void> {
+  async #send(
+    prompt: string,
+    context: AiRequest["context"],
+    attachment: Attachment | undefined,
+  ): Promise<void> {
     if (!this.client || !this.#kept) return;
     // A revision goes with the proposal it refines, which the answer replaces.
     const revised = this.#snapshot.revising !== undefined ? this.#proposed : undefined;
@@ -377,8 +484,16 @@ export class AiAssistant {
     this.#set({
       busy: true,
       error: undefined,
-      turns: [...this.#snapshot.turns, { role: "you", text: prompt }],
+      turns: [
+        ...this.#snapshot.turns,
+        { role: "you", text: prompt, ...(attachment ? { picture: attachment.shown } : {}) },
+      ],
     });
+    // The picture goes with this request and no other.
+    if (attachment && this.#attachment === attachment) this.#attach(undefined);
+    // What the answer's underlay shows: this request's picture, or that of
+    // the request it revises.
+    const picture = attachment?.picture ?? revised?.picture;
     // The account the request is asked in: an answer that comes back after
     // it was signed out of, or deleted, is no one's (#408).
     const asker = this.#kept;
@@ -387,7 +502,8 @@ export class AiAssistant {
         prompt,
         ...(unit ? { unit } : {}),
         ...(context ? { context } : {}),
-        ...(revised ? { previous: revised } : {}),
+        ...(attachment ? { image: attachment.image } : {}),
+        ...(revised ? { previous: { prompt: revised.prompt, intent: revised.intent } } : {}),
         ...(this.#history.length > 0 ? { history: this.#recent() } : {}),
       });
       if (!this.#current(asker)) {
@@ -421,9 +537,9 @@ export class AiAssistant {
         // Options: the first on the canvas, the others a step away. One
         // the engine stops says why where it is shown.
         this.#set({ turns, busy: false, allowance: answer.allowance, revising: undefined });
-        this.#show(prompt, answer.request, 0, answer.more);
+        this.#show(prompt, answer.request, 0, picture, answer.more);
       } else if (answer.intent) {
-        this.host.propose(JSON.stringify(answer.intent));
+        this.host.propose(JSON.stringify(answer.intent), picture);
         const summary = this.host.proposalSummary();
         if (summary?.error && newerThanThisPage(summary.error)) {
           // The service answers in an intent version this page predates: no
@@ -453,7 +569,7 @@ export class AiAssistant {
           await this.#explain(answer.request, summary.error);
           return;
         }
-        this.#proposed = { prompt, intent: answer.intent };
+        this.#proposed = { prompt, intent: answer.intent, ...(picture ? { picture } : {}) };
         this.#set({
           turns,
           busy: false,
@@ -487,6 +603,8 @@ export class AiAssistant {
         this.#set({ busy: false });
         return;
       }
+      // Not answered: the picture is there to ask again with.
+      if (attachment && !this.#attachment) this.#attach(attachment);
       this.#fail(error);
     }
   }
@@ -496,13 +614,14 @@ export class AiAssistant {
     prompt: string,
     request: number,
     index: number,
+    picture: MadePicture | undefined,
     more?: { readonly count: number; readonly needs: PlanNeed },
   ): void {
     const intent = this.#options[index];
     if (this.#snapshot.proposal) this.host.rejectProposal();
-    this.host.propose(JSON.stringify(intent));
+    this.host.propose(JSON.stringify(intent), picture);
     const summary = this.host.proposalSummary();
-    this.#proposed = { prompt, intent };
+    this.#proposed = { prompt, intent, ...(picture ? { picture } : {}) };
     this.#remember(request, { intent });
     // Another option of the same request is shown where the first was.
     const shown = this.#snapshot.proposal;
@@ -525,7 +644,8 @@ export class AiAssistant {
     const proposal = this.#snapshot.proposal;
     if (!proposal || proposal.options < 2 || !this.#proposed) return;
     const index = (proposal.option + step + proposal.options) % proposal.options;
-    this.#show(this.#proposed.prompt, proposal.request, index, proposal.more);
+    const { prompt, picture } = this.#proposed;
+    this.#show(prompt, proposal.request, index, picture, proposal.more);
   }
 
   /** Asks the AI why the engine stopped the proposal of `request`. */
@@ -671,7 +791,14 @@ export class AiAssistant {
     if (this.#snapshot.proposal) this.host.rejectProposal();
     this.#proposed = undefined;
     this.#options = [];
-    this.#set({ proposal: undefined, revising: undefined, consent: undefined });
+    this.#attachment = undefined;
+    this.#consented = undefined;
+    this.#set({
+      proposal: undefined,
+      revising: undefined,
+      consent: undefined,
+      attachment: undefined,
+    });
   }
 }
 

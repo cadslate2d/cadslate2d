@@ -1840,3 +1840,202 @@ fn a_composed_sheet_is_laid_out_with_a_viewport_at_its_scale() {
     h.enter("SHEETLAYOUT");
     assert_eq!(h.log().last().unwrap(), "H-03 is a layout already.");
 }
+
+// ── The request's picture, laid under the drawing (#529, ADR-0042 §7) ──
+
+/// 16 × 12 pixels.
+const QUARTERS: &[u8] = include_bytes!("../../../../test-data/images/quarters.png");
+
+fn sketch() -> cad_document::ImageDef {
+    cad_document::ImageDef::from_file("my sketch.png", QUARTERS.to_vec()).unwrap()
+}
+
+/// The drawing's one image, and its tier of the drawing order.
+fn underlaid(h: &Harness) -> (cad_document::ImageEntity, i16) {
+    let mut found = h
+        .session
+        .drawing()
+        .records()
+        .filter_map(|(_, record)| match &*record.entity {
+            Entity::Image(image) => Some((image.clone(), record.order)),
+            _ => None,
+        });
+    let image = found.next().expect("an image");
+    assert!(found.next().is_none(), "one image");
+    image
+}
+
+/// Where `image` shows its pixel `x`, `y`, counted from its top left.
+fn shown_at(image: &cad_document::ImageEntity, x: f64, y: f64) -> Point2 {
+    image.insertion + image.u * x + image.v * (f64::from(image.pixels[1]) - y)
+}
+
+#[test]
+fn an_underlay_lays_each_marks_pixel_on_its_point_beneath_the_drawing() {
+    // Upright; turned and off the picture's corners; turned past half way.
+    for marks in [
+        [([0.0, 12.0], [10.0, 20.0]), ([16.0, 0.0], [170.0, 140.0])],
+        [([2.0, 3.0], [-40.0, 7.5]), ([13.0, 9.5], [33.0, 90.0])],
+        [([1.0, 1.0], [500.0, 0.0]), ([15.0, 1.0], [0.0, -3.0])],
+    ] {
+        let [(p, a), (q, b)] = marks;
+        let mut h = Harness::new();
+        // Given first, before what it goes beneath: a hatch, which an image
+        // of its own tier would cover.
+        let intent = document(&format!(
+            r#"{{"op": "underlay", "marks": [{{"pixel": {p:?}, "point": {a:?}}}, {{"pixel": {q:?}, "point": {b:?}}}], "fade": 40}},
+               {{"op": "rectangle", "corner": [0, 0], "opposite": [100, 50]}},
+               {{"op": "hatch", "targets": "selection"}}"#
+        ));
+        let ran = h
+            .session
+            .run_intent_with(&intent, Some(&sketch()))
+            .unwrap_or_else(|e| panic!("{marks:?}: {e}: {:?}", h.log()));
+        assert_eq!(h.prompt(), "Command:");
+        assert_eq!(h.session.take_host_request(), None, "no file is asked for");
+        let (image, order) = underlaid(&h);
+        for (pixel, point) in marks {
+            let at = shown_at(&image, pixel[0], pixel[1]);
+            let point = Point2::new(point[0], point[1]);
+            assert!(
+                at.distance_to(point) < 1e-9,
+                "{marks:?}: {at:?} for {point:?}"
+            );
+        }
+        assert!(
+            (image.u.length() - image.v.length()).abs() < 1e-9,
+            "square pixels"
+        );
+        assert!(image.u.dot(image.v).abs() < 1e-9);
+        assert_eq!(image.fade, 40);
+        let def = h.session.drawing().image_defs().get(image.def).unwrap();
+        assert_eq!(def.name, "my sketch");
+        let others = h
+            .session
+            .drawing()
+            .records()
+            .filter(|(_, r)| !matches!(&*r.entity, Entity::Image(_)))
+            .map(|(_, r)| r.order)
+            .collect::<Vec<_>>();
+        assert_eq!(others.len(), 2);
+        assert!(others.iter().all(|o| *o > order), "{others:?} over {order}");
+        assert_eq!(
+            ran.iter().map(|r| r.command).collect::<Vec<_>>(),
+            [
+                "RECTANG",
+                "HATCH",
+                "IMAGEATTACH",
+                "IMAGEADJUST",
+                "DRAWORDER"
+            ]
+        );
+    }
+}
+
+/// Its points are in the document's unit as every point is; alone in the
+/// drawing, unfaded, there is nothing to fade and nothing to go beneath,
+/// and it is laid all the same.
+#[test]
+fn an_underlay_alone_is_laid_in_the_documents_units() {
+    let mut h = Harness::new();
+    h.enter_all(&["UNITS", "mm"]);
+    let intent = parse(&format!(
+        r#"{{"version": {VERSION}, "units": "m", "operations": [{{"op": "underlay", "marks": [
+            {{"pixel": [0, 12], "point": [0, 0]}}, {{"pixel": [16, 12], "point": [8, 0]}}], "fade": 0}}]}}"#
+    ))
+    .unwrap();
+    h.session
+        .run_intent_with(&intent, Some(&sketch()))
+        .unwrap_or_else(|e| panic!("{e}: {:?}", h.log()));
+    let (image, _) = underlaid(&h);
+    assert!((image.across().length() - 8000.0).abs() < 1e-6);
+    assert_eq!(image.fade, 0);
+}
+
+#[test]
+fn an_underlay_without_a_picture_or_with_marks_that_coincide_is_refused() {
+    let underlay = |p: &str, a: &str, q: &str, b: &str, rest: &str| {
+        format!(
+            r#"{{"op": "underlay", "marks": [{{"pixel": {p}, "point": {a}}}, {{"pixel": {q}, "point": {b}}}]{rest}}}"#
+        )
+    };
+    let good = underlay("[0, 0]", "[0, 0]", "[16, 12]", "[10, 9]", "");
+    // Half faded unless it says otherwise.
+    let mut h = Harness::new();
+    h.session
+        .run_intent_with(&document(&good), Some(&sketch()))
+        .unwrap();
+    assert_eq!(underlaid(&h).0.fade, 50);
+
+    let mut h = Harness::new();
+    let error = h.session.run_intent(&document(&good)).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "operation 0: IMAGEATTACH refused: The request came with no picture to lay under the drawing"
+    );
+    assert_eq!(h.prompt(), "Command:");
+    assert!(h.session.drawing().is_empty());
+    assert_eq!(h.session.take_host_request(), None);
+
+    let refused = |operations: &str| {
+        parse(&format!(
+            r#"{{"version": {VERSION}, "operations": [{operations}]}}"#
+        ))
+        .unwrap_err()
+        .to_string()
+    };
+    for coincident in [
+        underlay("[4, 4]", "[0, 0]", "[4, 4]", "[10, 9]", ""),
+        underlay("[0, 0]", "[5, 5]", "[16, 12]", "[5, 5]", ""),
+    ] {
+        assert_eq!(
+            refused(&coincident),
+            "operation 0 (underlay): marks repeats a point that must differ"
+        );
+    }
+    assert_eq!(
+        refused(&underlay(
+            "[0, 0]",
+            "[0, 0]",
+            "[16, 12]",
+            "[10, 9]",
+            r#", "fade": 101"#
+        )),
+        "operation 0 (underlay): fade takes at most 100"
+    );
+    let in_view = format!(
+        r#"{{"op": "view", "id": "front", "placed": "principal", "operations": [{good}]}}"#
+    );
+    assert!(refused(&in_view).contains("`underlay` are placed on the sheet itself"));
+}
+
+/// The service reviews, compares, and checks an answer on an empty drawing
+/// without the picture: an underlay does not leave the answer unchecked.
+#[test]
+fn an_answer_with_an_underlay_is_still_reviewed_compared_and_checked() {
+    let sheet = |radius: f64, underlay: bool| {
+        let mut operations = format!(
+            r#"{{"op": "title_block", "paper": "A4", "title": "PLATE", "at": [0, 0]}},
+               {{"op": "view", "id": "front", "title": "FRONT", "placed": "principal", "operations": [
+                 {{"op": "circle", "center": [0, 0], "radius": {radius}}}]}}"#
+        );
+        if underlay {
+            operations = format!(
+                r#"{{"op": "underlay", "marks": [{{"pixel": [0, 0], "point": [0, 0]}}, {{"pixel": [16, 12], "point": [10, 9]}}]}}, {operations}"#
+            );
+        }
+        document(&operations)
+    };
+    let plain = crate::review::review_document(&sheet(20.0, false), Some("mm"));
+    assert!(plain.is_some());
+    assert_eq!(
+        crate::review::review_document(&sheet(20.0, true), Some("mm")),
+        plain
+    );
+    let changes = |underlay: bool| {
+        crate::compare::compare(&sheet(20.0, false), &sheet(30.0, underlay), Some("mm"))
+    };
+    assert!(changes(false).is_some_and(|c| !c.is_empty()));
+    assert_eq!(changes(true), changes(false));
+    assert!(crate::requirements::check_document(&sheet(20.0, true), &[], Some("mm")).is_some());
+}

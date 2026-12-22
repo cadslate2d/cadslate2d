@@ -3110,6 +3110,36 @@
             "walls"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The picture that came with the request, laid under everything the\ndrawing holds (#529, ADR-0042): placed by two `marks`, two of its\npixels far apart — opposite corners of what was drawn — each with\nthe drawing point it shows; moved, turned, and scaled so that each\npixel falls on its point, and faded `fade` percent toward the\nbackground. Only where the request came with a picture, and not in a\nview.",
+          "properties": {
+            "fade": {
+              "default": 50,
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "marks": {
+              "items": {
+                "$ref": "#/$defs/UnderlayMark"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "op": {
+              "const": "underlay",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "marks"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -3514,6 +3544,51 @@
         }
       ],
       "description": "Which existing objects an operation acts on: the current selection —\nwhat the user had selected, or what the previous operation made — or\nobjects by the IDs the context gave out."
+    },
+    "UnderlayMark": {
+      "additionalProperties": false,
+      "description": "A pixel of the request's picture and the point of the drawing it shows\n(#529).",
+      "properties": {
+        "pixel": {
+          "description": "`[x, y]` in the picture's pixels, from its top left corner, y down.",
+          "items": {
+            "anyOf": [
+              {
+                "format": "double",
+                "type": "number"
+              },
+              {
+                "$ref": "#/$defs/DatumRef"
+              }
+            ]
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "point": {
+          "description": "The point of the drawing that pixel shows.",
+          "items": {
+            "anyOf": [
+              {
+                "format": "double",
+                "type": "number"
+              },
+              {
+                "$ref": "#/$defs/DatumRef"
+              }
+            ]
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        }
+      },
+      "required": [
+        "pixel",
+        "point"
+      ],
+      "type": "object"
     },
     "Unit": {
       "description": "A length unit the numbers are given in.",

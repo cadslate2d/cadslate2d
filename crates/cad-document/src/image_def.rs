@@ -98,6 +98,13 @@ pub struct ImageDef {
 }
 
 impl ImageDef {
+    /// The definition the bytes of the file `file_name` make, named after
+    /// it: `picture` when its name is none a table takes.
+    pub fn from_file(file_name: &str, bytes: impl Into<Arc<[u8]>>) -> Result<Self, ImageDefError> {
+        let name = crate::names::name_from_file(file_name).unwrap_or_else(|| "picture".to_owned());
+        Self::new(name, bytes)
+    }
+
     /// The definition `bytes` make, called `name`: its format and size read
     /// from its header, refused unless it is a picture the host makes.
     pub fn new(

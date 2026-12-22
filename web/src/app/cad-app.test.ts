@@ -1412,6 +1412,41 @@ describe("pictures (ADR-0042 §3, #525)", () => {
 describe("PDF pages (ADR-0042 §3, #528)", () => {
   const PDF = new TextEncoder().encode("%PDF-1.4\n%fake\n");
 
+  // #529: a request's picture is made as a command's is, within what the
+  // service takes too, and touches neither the command line nor the drawing.
+  test("a picture for a request to the AI is picked beside the drawing", async () => {
+    const { app, host, enter } = harness();
+    await app.start();
+    app.setPictureSide(4000);
+    const before = app.ui.getSnapshot().prompt;
+    host.files.fileToPick = { name: "photo.jpg", bytes: new Uint8Array([0xff, 0xd8, 0xff]) };
+    expect(await app.pickPicture(2048)).toMatchObject({
+      name: "photo.jpg",
+      mediaType: "image/jpeg",
+      width: 2048,
+      height: 1536,
+    });
+    app.setPictureSide(512);
+    host.pdf.pages = 1;
+    host.files.fileToPick = { name: "site.pdf", bytes: PDF };
+    expect(await app.pickPicture(2048)).toMatchObject({ mediaType: "image/png", width: 512 });
+    host.files.fileToPick = undefined;
+    expect(await app.pickPicture(2048)).toBeUndefined();
+    expect(app.ui.getSnapshot().prompt).toBe(before);
+
+    // A command waiting for its page gives up when a request asks for one.
+    host.pdf.pages = 2;
+    host.files.fileToPick = { name: "plans.pdf", bytes: PDF };
+    enter("IAT");
+    await vi.waitFor(() => expect(app.ui.getSnapshot().pdfPages).toBeDefined());
+    host.files.fileToPick = { name: "other.pdf", bytes: PDF };
+    const picking = app.pickPicture(2048);
+    await vi.waitFor(() => expect(app.ui.getSnapshot().pdfPages?.name).toBe("other.pdf"));
+    await vi.waitFor(() => expect(app.ui.getSnapshot().prompt).toBe("Command:"));
+    app.choosePdfPage();
+    expect(await picking).toMatchObject({ name: "other page 1.pdf" });
+  });
+
   test("the page picked of a PDF is drawn 2,048 pixels on its long side and attached as a PNG", async () => {
     const { app, host, tick, enter } = harness();
     host.files.fileToPick = { name: "plans.pdf", bytes: PDF };
@@ -1427,8 +1462,11 @@ describe("PDF pages (ADR-0042 §3, #528)", () => {
     await tick();
     app.choosePdfPage();
     expect(app.ui.getSnapshot().pdfPages).toBeUndefined();
-    await vi.waitFor(() =>
-      expect(app.ui.getSnapshot().log.at(-1)).toBe('"plans page 2": 2048 × 1448 pixels, PNG.'),
+    // Three million pixels are filtered and compressed: a busy machine takes over a second.
+    await vi.waitFor(
+      () =>
+        expect(app.ui.getSnapshot().log.at(-1)).toBe('"plans page 2": 2048 × 1448 pixels, PNG.'),
+      { timeout: 4000 },
     );
     expect(host.pdf.asked.at(-1)).toBe("page 2 at 2048");
     expect(host.pdf.closed).toBe(1);

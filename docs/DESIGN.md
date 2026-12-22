@@ -2297,7 +2297,7 @@ Default:
 - local persistence;
 - no drawing-content telemetry.
 
-> **Amended (2026-10-21, [ADR-0037](adr/0037-ai-input-method.md)):** the default stays. A request to the AI service sends the prompt; it sends drawing context — the selection summary, the layers, what the request names — only when the request needs it and only after the user has confirmed that request, shown what would go. Nothing is sent in the background. What the service keeps of a request is bounded and documented in its repository, and drawing geometry is never stored there.
+> **Amended (2026-10-21, [ADR-0037](adr/0037-ai-input-method.md)):** the default stays. A request to the AI service sends the prompt; it sends drawing context — the selection summary, the layers, what the request names — only when the request needs it and only after the user has confirmed that request, shown what would go. A picture the user attaches to a request ([ADR-0042](adr/0042-drawings-from-images.md) §7) goes on the same terms: with that request only, after the user has seen it and agreed. Nothing is sent in the background. What the service keeps of a request is bounded and documented in its repository, and drawing geometry is never stored there.
 
 ## Security
 

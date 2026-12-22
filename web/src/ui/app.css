@@ -1418,11 +1418,11 @@ body {
 .ai__ask-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: var(--space-2);
 }
 
 .ai__count {
+  margin-left: auto;
   color: var(--color-text-faint);
   font-size: var(--font-size-xs);
   font-variant-numeric: tabular-nums;
@@ -1676,6 +1676,35 @@ body {
 .ai__changed {
   padding-top: var(--space-2);
   border-top: 1px solid var(--color-border);
+}
+
+.ai__picture {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.ai__thumbnail {
+  max-width: 96px;
+  max-height: 72px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+}
+
+.ai__picture-name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+  white-space: normal;
+}
+
+.ai__picture-size {
+  display: block;
+  color: var(--color-text-faint);
+  font-size: var(--font-size-xs);
 }
 
 .ai__steps,

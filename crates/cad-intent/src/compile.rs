@@ -6,7 +6,7 @@ use cad_core::Point2;
 
 use crate::{
     Color, Intent, Measure, Operation, Orientation, PaperSize, Pick, Projection, Relation,
-    RoofKind, Side, StairKind, StairView, Targets, iso_point, point,
+    RoofKind, Side, StairKind, StairView, Targets, UnderlayMark, iso_point, point,
 };
 
 /// One answer to a prompt. Lengths and points are in the document's
@@ -61,6 +61,14 @@ pub enum Step {
     /// Make what the operations of the view `id` made the selection (#351):
     /// before the command starts when it is the first step.
     SelectView(String),
+    /// Make what this operation's commands have made so far the selection,
+    /// for the next of them to act on (#529).
+    SelectMade,
+    /// Answer `IMAGEATTACH` whole (#529): the request's picture in place of
+    /// a file the host would pick, then the corner, the width, and the
+    /// rotation that lay each mark's pixel on its point — worked out by the
+    /// engine, which knows the picture's size.
+    Underlay([UnderlayMark; 2]),
 }
 
 /// An operation compiled: the command to start, then the steps.
@@ -78,8 +86,13 @@ pub struct Compiled {
 }
 
 /// The commands the catalogue compiles to: the allowlist. No file, host,
-/// or settings command is among them.
-pub const COMMANDS: [&str; 57] = [
+/// or settings command is among them — `IMAGEATTACH` asks the host for a
+/// picture when a user runs it, and here is only ever answered with the one
+/// the request came with ([`Step::Underlay`]).
+pub const COMMANDS: [&str; 60] = [
+    "IMAGEATTACH",
+    "IMAGEADJUST",
+    "DRAWORDER",
     "CENTERVIEWS",
     "SHEETLAYOUT",
     "DIMCONTINUE",
@@ -143,11 +156,19 @@ pub const COMMANDS: [&str; 57] = [
 pub fn compile(intent: &Intent) -> Vec<Compiled> {
     let operations = &intent.operations;
     let mut out = Vec::new();
+    // Laid last, whatever its place in the document: beneath what the rest
+    // draws, out of the way of the views being placed, and never what the
+    // next operation's "selection" is.
+    let mut underlays = Vec::new();
     let mut index = 0;
     while index < operations.len() {
         if !matches!(operations[index], Operation::View { .. }) {
+            let to = match operations[index] {
+                Operation::Underlay { .. } => &mut underlays,
+                _ => &mut out,
+            };
             for (command, steps) in commands_of(&operations[index], intent.units) {
-                out.push(Compiled {
+                to.push(Compiled {
                     operation: index,
                     op: operations[index].name(),
                     command,
@@ -220,11 +241,13 @@ pub fn compile(intent: &Intent) -> Vec<Compiled> {
             view: None,
         });
     }
+    out.append(&mut underlays);
     out
 }
 
 /// The commands an operation runs: one, but a chain of dimensions — its
-/// first dimension, then DIMCONTINUE for the rest (#355).
+/// first dimension, then DIMCONTINUE for the rest (#355) — and an underlay:
+/// the picture attached, faded, and sent beneath the rest (#529).
 fn commands_of(
     operation: &Operation,
     units: Option<crate::Unit>,
@@ -239,6 +262,16 @@ fn commands_of(
             .iter()
             .map(|[a, b]| ("LINE", vec![at(*a), at(*b), enter()]))
             .collect();
+    }
+    if let Operation::Underlay { marks, fade } = operation {
+        return vec![
+            ("IMAGEATTACH", vec![Step::Underlay(*marks)]),
+            (
+                "IMAGEADJUST",
+                vec![Step::SelectMade, answer(Answer::Number(f64::from(*fade)))],
+            ),
+            ("DRAWORDER", vec![Step::SelectMade, keyword("Back")]),
+        ];
     }
     let Operation::DimChain { points, side } = operation else {
         return vec![steps_of(operation, units)];
@@ -432,6 +465,7 @@ fn steps_of(operation: &Operation, units: Option<crate::Unit>) -> (&'static str,
         // Compiled by `commands_of`: two commands, or none.
         Operation::DimChain { .. } => ("DIMLINEAR", Vec::new()),
         Operation::Datum { .. } => ("LINE", Vec::new()),
+        Operation::Underlay { .. } => ("IMAGEATTACH", Vec::new()),
         Operation::Notes {
             lines,
             width,

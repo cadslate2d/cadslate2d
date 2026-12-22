@@ -19,6 +19,13 @@ fn answers(steps: &[Step]) -> Vec<String> {
             Step::Select(Targets::Ids(ids)) => format!("select:{ids:?}"),
             Step::Pick(Pick { id, near }) => format!("pick:{id}:{near:?}"),
             Step::SelectView(id) => format!("view:{id}"),
+            Step::SelectMade => "select:made".to_string(),
+            Step::Underlay([a, b]) => {
+                format!(
+                    "underlay:{:?}->{:?},{:?}->{:?}",
+                    a.pixel, a.point, b.pixel, b.point
+                )
+            }
             Step::Answer { answer, when } => {
                 let text = match answer {
                     Answer::Point(p) => format!("{},{}", p.x, p.y),
@@ -585,9 +592,9 @@ fn what_is_refused_says_where_and_why() {
         IntentError::Json { .. }
     ));
     assert!(matches!(
-        parse(r#"{"version": 27, "operations": []}"#).unwrap_err(),
+        parse(r#"{"version": 28, "operations": []}"#).unwrap_err(),
         IntentError::Version {
-            found: 27,
+            found: 28,
             expected: VERSION
         }
     ));
@@ -631,7 +638,7 @@ fn what_is_refused_says_where_and_why() {
 fn the_schema_is_the_recorded_one_or_the_version_is_bumped() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../test-data/intent/schema-v26.json"
+        "/../../test-data/intent/schema-v27.json"
     );
     let generated = serde_json::to_string_pretty(&schema()).unwrap() + "\n";
     if std::env::var_os("UPDATE_SNAPSHOTS").is_some() {
@@ -643,7 +650,7 @@ fn the_schema_is_the_recorded_one_or_the_version_is_bumped() {
         "the schema changed: bump cad_intent::VERSION, re-record with UPDATE_SNAPSHOTS=1, and name the file after the new version"
     );
     assert!(generated.contains(r#""version""#));
-    assert_eq!(VERSION, 26);
+    assert_eq!(VERSION, 27);
 }
 
 /// #367: a chain with fewer than two points to dimension, compiled
@@ -688,6 +695,8 @@ proptest! {
                 cad_intent::Operation::DimChain { points, .. } if cad_intent::chain(points).1.len() > 2 => 2,
                 cad_intent::Operation::Datum { .. } => 0,
                 cad_intent::Operation::Segments { segments } => segments.len(),
+                // Attached, faded, sent beneath the rest.
+                cad_intent::Operation::Underlay { .. } => 3,
                 _ => 1,
             };
             match operation {
@@ -717,6 +726,11 @@ proptest! {
         prop_assert_eq!(compiled.len(), wanted);
         let mut last = 0;
         for c in &compiled {
+            // An underlay is laid after everything, wherever it is given.
+            if c.op == "underlay" {
+                prop_assert!(["IMAGEATTACH", "IMAGEADJUST", "DRAWORDER"].contains(&c.command));
+                continue;
+            }
             // VIEWFRAME is its run's first view's, CENTERVIEWS the title
             // block's, and asks nothing.
             prop_assert!(
@@ -753,7 +767,7 @@ fn the_selection_word_and_an_intent_serialise_as_the_document_says() {
     };
     assert_eq!(
         serde_json::to_string(&intent).unwrap(),
-        r#"{"version":26,"operations":[{"op":"move","targets":"selection","displacement":[1.0,2.0]}]}"#
+        r#"{"version":27,"operations":[{"op":"move","targets":"selection","displacement":[1.0,2.0]}]}"#
     );
 }
 
@@ -793,4 +807,34 @@ fn the_principal_view_may_say_it_looks_from_the_front() {
         ),
         other => panic!("{other:?}"),
     }
+}
+
+/// #529: an underlay is attached, faded, and sent beneath the rest, after
+/// everything else the document does, wherever it is given.
+#[test]
+fn an_underlay_is_laid_after_everything_else() {
+    let intent = parse(&document(
+        r#"{"op": "underlay", "marks": [{"pixel": [3, 40], "point": [0, 0]}, {"pixel": [90, 5], "point": [120, 80]}]},
+           {"op": "circle", "center": [0, 0], "radius": 5},
+           {"op": "move", "targets": "selection", "displacement": [1, 0]}"#,
+    ))
+    .unwrap();
+    let compiled = compile(&intent);
+    let commands: Vec<_> = compiled.iter().map(|c| (c.operation, c.command)).collect();
+    assert_eq!(
+        commands,
+        [
+            (1, "CIRCLE"),
+            (2, "MOVE"),
+            (0, "IMAGEATTACH"),
+            (0, "IMAGEADJUST"),
+            (0, "DRAWORDER")
+        ]
+    );
+    assert_eq!(
+        answers(&compiled[2].steps),
+        ["underlay:[3.0, 40.0]->[0.0, 0.0],[90.0, 5.0]->[120.0, 80.0]"]
+    );
+    assert_eq!(answers(&compiled[3].steps), ["select:made", "50"]);
+    assert_eq!(answers(&compiled[4].steps), ["select:made", "Back"]);
 }

@@ -150,13 +150,7 @@ fn rounded(text: &str) -> String {
 
 /// `intent` run on an empty drawing in `unit`, as the review runs it.
 fn drawn(intent: &Intent, unit: Option<&str>) -> Option<crate::Session> {
-    let mut session = crate::Session::new();
-    session.resize(800.0, 600.0);
-    if let Some(unit) = unit {
-        session.submit_text("UNITS");
-        session.submit_text(unit);
-    }
-    session.run_intent(intent).ok()?;
+    let (session, _) = crate::intent::run_on_empty(intent, unit).ok()?;
     Some(session)
 }
 

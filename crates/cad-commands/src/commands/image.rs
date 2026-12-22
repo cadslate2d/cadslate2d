@@ -21,8 +21,8 @@ use cad_input::{ExpectedInput, InputKind, Keyword};
 use super::modify::{NOTHING_SELECTED, SELECT_OBJECTS, counted, selection_expected};
 use crate::{Command, CommandContext, CommandInput, HostRequest, OverlayItem, Prompt, Step};
 
-/// What the preview of a picture not yet in the drawing shows: no
-/// definition the adapter has, so the frame filled in grey.
+/// What the preview of a picture not yet in the drawing shows: a
+/// definition no drawing has, which `picture_in_hand` gives the picture.
 const NOT_YET: ImageDefId = ImageDefId::from_raw(u32::MAX);
 
 /// "1,200 × 800 pixels".
@@ -216,6 +216,11 @@ impl Command for ImageAttachCommand {
         if let Some(image) = laid(self.shown, picture, insertion, width, degrees) {
             out.push(OverlayItem::PreviewEntity(Entity::Image(image)));
         }
+    }
+
+    fn picture_in_hand(&self) -> Option<(ImageDefId, &ImageDef)> {
+        let picture = self.picture.as_ref()?;
+        (self.shown == NOT_YET).then_some((NOT_YET, picture))
     }
 
     fn base_point(&self) -> Option<Point2> {

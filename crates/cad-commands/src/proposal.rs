@@ -5,8 +5,8 @@
 //! then, as transient edits never touch the document.
 
 use cad_core::EntityId;
-use cad_document::{Entity, Revision};
-use cad_intent::Intent;
+use cad_document::{Entity, ImageDef, ImageDefId, Revision};
+use cad_intent::{Intent, Operation};
 
 use crate::intent::{Ran, RunError};
 use crate::{Dirty, OverlayItem, Session};
@@ -16,6 +16,12 @@ use crate::{Dirty, OverlayItem, Session};
 #[derive(Clone, Debug, PartialEq)]
 pub struct Proposal {
     pub intent: Intent,
+    /// The picture its request came with (#529): Accept lays it as the
+    /// proposal did.
+    pub picture: Option<ImageDef>,
+    /// The pictures it adds to the drawing, by the definition its images
+    /// show them by: the overlay draws them before the drawing holds them.
+    pub pictures: Vec<(ImageDefId, ImageDef)>,
     /// Objects the intent makes, as they would be.
     pub added: Vec<(EntityId, Entity)>,
     /// Objects it changes: as they are, and as they would be.
@@ -59,6 +65,9 @@ pub struct ProposalSummary {
     pub removed: usize,
     /// One line per operation: its command, and what the log said.
     pub operations: Vec<String>,
+    /// Whether it lays the request's picture under the drawing, which is
+    /// only roughly placed (ADR-0042 §7).
+    pub underlay: bool,
     /// What stopped the run, if anything.
     pub error: Option<String>,
 }
@@ -114,6 +123,11 @@ impl Proposal {
             changed: self.changed.len(),
             removed: self.removed.len(),
             operations,
+            underlay: self
+                .intent
+                .operations
+                .iter()
+                .any(|op| matches!(op, Operation::Underlay { .. })),
             error: self.outcome.as_ref().err().map(ToString::to_string),
         }
     }
@@ -157,8 +171,14 @@ impl Session {
     /// the proposal, replacing any before it. The drawing and its revision
     /// are untouched; the overlay shows what would change.
     pub fn propose(&mut self, intent: Intent) -> Dirty {
+        self.propose_with(intent, None)
+    }
+
+    /// [`propose`](Self::propose) for a request that came with `picture`,
+    /// which an `underlay` lays under the drawing (#529).
+    pub fn propose_with(&mut self, intent: Intent, picture: Option<ImageDef>) -> Dirty {
         let mut scratch = self.scratch();
-        let outcome = scratch.run_intent(&intent);
+        let outcome = scratch.run_intent_with(&intent, picture.as_ref());
         let before = self.drawing();
         let after = scratch.drawing();
         let mut added = Vec::new();
@@ -175,6 +195,12 @@ impl Session {
             .iter()
             .map(|(_, l)| l.name.clone())
             .filter(|name| before.layouts().find(name).is_none())
+            .collect();
+        let pictures: Vec<(ImageDefId, ImageDef)> = after
+            .image_defs()
+            .iter()
+            .filter(|(id, _)| before.image_defs().get(*id).is_none())
+            .map(|(id, def)| (id, def.clone()))
             .collect();
         for (id, entity) in after.entities().filter(|(id, _)| here(after, *id)) {
             match before.entity(id) {
@@ -210,6 +236,8 @@ impl Session {
         let context = self.run_context();
         self.set_proposal(Some(Proposal {
             intent,
+            picture,
+            pictures,
             added,
             changed,
             removed,
@@ -262,7 +290,7 @@ impl Session {
         // With the view, selection, aids, and settings it was shown with:
         // a pick is the same click, "the selection" the same objects.
         let outcome = self.with_run_context(&proposal.context, |session| {
-            session.run_intent(&proposal.intent)
+            session.run_intent_with(&proposal.intent, proposal.picture.as_ref())
         });
         // Run again on the same drawing, the intent does what it showed. A
         // stop it did not show is not committed in part: the group is taken

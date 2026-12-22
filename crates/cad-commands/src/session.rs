@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, HashSet};
 use cad_core::tolerance::{LinearTolerance, ParametricTolerance};
 use cad_core::{Aabb, EntityId, LengthUnit, PixelTolerance, Point2, ScreenPoint, View};
 use cad_document::{
-    Color, Drawing, Entity, FOREGROUND_INDEX, Layout, LayoutId, Paint, Revision, ViewportEntity,
-    index_paint,
+    Color, Drawing, Entity, FOREGROUND_INDEX, ImageDef, ImageDefId, Layout, LayoutId, Paint,
+    Revision, ViewportEntity, index_paint,
 };
 use cad_geometry::SelectionShape;
 use cad_input::{ExpectedInput, Input, InputKind, Keyword};
@@ -1547,14 +1547,35 @@ impl Session {
         if self.active.is_none() {
             return Dirty::NONE;
         }
-        let name = cad_document::name_from_file(file_name).unwrap_or_else(|| "picture".to_owned());
-        match cad_document::ImageDef::new(name, bytes) {
+        match ImageDef::from_file(file_name, bytes) {
             Ok(picture) => self.feed(CommandInput::Picture(picture)) | Dirty::UI,
             Err(error) => {
                 self.log.push(error.explain());
                 self.cancel_active()
             }
         }
+    }
+
+    /// `picture` to the command waiting for one, in place of the host's
+    /// (#529).
+    pub(crate) fn hand_picture(&mut self, picture: ImageDef) -> Dirty {
+        self.feed(CommandInput::Picture(picture)) | Dirty::UI
+    }
+
+    /// Every picture an image on screen may show: the drawing's, and those
+    /// it does not hold yet — a proposal's, and the one in hand of a command
+    /// placing it (#529).
+    pub fn pictures(&self) -> impl Iterator<Item = (ImageDefId, &ImageDef)> {
+        let proposed = self.proposal().into_iter().flat_map(|p| &p.pictures);
+        let in_hand = self
+            .active
+            .as_ref()
+            .and_then(|a| a.command.picture_in_hand());
+        self.drawing
+            .image_defs()
+            .iter()
+            .chain(proposed.map(|(id, def)| (*id, def)))
+            .chain(in_hand)
     }
 
     /// The drawing `WBLOCK` made and its file name, once (#222).

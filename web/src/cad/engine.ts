@@ -118,6 +118,8 @@ export interface ProposalSummary {
   readonly changed: number;
   readonly removed: number;
   readonly operations: readonly string[];
+  /** Whether it lays the request's picture under the drawing (#529), roughly placed. */
+  readonly underlay: boolean;
   readonly error?: string;
 }
 
@@ -367,8 +369,9 @@ export interface FrameBuffers {
   readonly imageBatches?: Uint32Array;
   /**
    * The drawing's pictures: `definition, digest_low, digest_high, width,
-   * height, format` per picture. Only the committed scene has them. An
-   * owned copy.
+   * height, format` per picture. The committed scene has them, and an
+   * overlay that draws a picture: one in hand, or a proposal's, is in no
+   * scene yet (#529). An owned copy.
    */
   readonly imageSources?: Uint32Array;
   /** The encoded bytes of a picture, to decode once. An owned copy. */
@@ -747,10 +750,12 @@ export class CadEngine {
   /**
    * Runs an intent document (ADR-0037) against a copy of the drawing and
    * keeps it as the proposal the overlay shows (#254). The drawing is
-   * untouched; an invalid document is refused in the log.
+   * untouched; an invalid document is refused in the log. `picture` is the
+   * one that went with the request, for the document's underlay (#529): the
+   * proposal keeps it until Accept.
    */
-  propose(intent: string): number {
-    return this.#session.propose(intent);
+  propose(intent: string, picture?: { readonly name: string; readonly bytes: Uint8Array }): number {
+    return this.#session.propose(intent, picture?.bytes, picture?.name);
   }
 
   /** Applies the proposal as one undo step (#254). */
@@ -840,6 +845,11 @@ export class CadEngine {
 
   /** Lends the transient overlay's buffers to `consume` for the duration of the call. */
   readOverlay<T>(consume: (frame: FrameBuffers) => T): T {
+    // A picture being placed or proposed is in no scene yet: its source comes
+    // with the overlay. Listed before the views are taken, as listing it
+    // allocates, and memory that grows detaches them.
+    const pictured = this.#session.overlay_image_words().length > 0;
+    const sources = pictured ? this.#session.image_sources() : undefined;
     return consume({
       segments: this.#session.overlay_segments(),
       batches: this.#session.overlay_batches(),
@@ -850,6 +860,10 @@ export class CadEngine {
       images: this.#session.overlay_images(),
       imageWords: this.#session.overlay_image_words(),
       imageBatches: this.#session.overlay_image_batches(),
+      ...(sources && {
+        imageSources: sources,
+        imageBytes: (definition) => this.#session.image_bytes(definition),
+      }),
     });
   }
 

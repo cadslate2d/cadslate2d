@@ -5,9 +5,11 @@
 // as they land in the drawing, a part made and then widened by its
 // parameter, a refusal explained, the allowance, signing out and deleting
 // the account — and everything else working signed out.
+import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
-import { fakeAiService, type FakeAiService } from "./ai-fake";
+import { answerKey, fakeAiService, pictureDigest, type FakeAiService } from "./ai-fake";
 import {
+  chooseFile,
   chooseMenu,
   downloadFrom,
   enter,
@@ -15,6 +17,7 @@ import {
   group,
   num,
   openApp,
+  pixelsAround,
   prompt,
   rendererStats,
 } from "./support";
@@ -907,4 +910,123 @@ test("the prompt counts its characters toward the plan's longest request", async
   await expect(count).toHaveText("0 / 8000 characters");
   await field.fill("x".repeat(2001));
   await expect(count).toHaveText("2001 / 8000 characters");
+});
+
+// #529: a picture goes with a request once the user has seen it and agreed;
+// the answer lays it under what it draws, and Accept is one undo.
+test("a picture attached to a request is sent on consent and laid under the drawing", async ({
+  page,
+}) => {
+  const service = await fakeAiService(page);
+  const canvas = await openApp(page);
+  await signIn(page, service);
+  // The view the sheet of 640 × 480 fills, before anything is on it.
+  await enter(page, "ZOOM", "W", "-100,-60", "740,540");
+  await page.mouse.move(5, 5);
+
+  // The test picture: 16 × 12, red above blue on the left.
+  const quarters = readFileSync(new URL("../../test-data/images/quarters.png", import.meta.url));
+  const TRACE = "Draw the outline of this plan; it is 640 wide";
+  service.answers.set(answerKey(TRACE, pictureDigest(quarters)), {
+    reply: "The outline, 640 by 480, over your picture.",
+    intent: {
+      version: 27,
+      operations: [
+        {
+          op: "underlay",
+          marks: [
+            { pixel: [0, 12], point: [0, 0] },
+            { pixel: [16, 0], point: [640, 480] },
+          ],
+          fade: 0,
+        },
+        { op: "rectangle", corner: [0, 0], opposite: [640, 480] },
+      ],
+    },
+  });
+  const attach = () =>
+    chooseFile(page, () => panel(page).getByRole("button", { name: "Attach picture…" }).click(), {
+      name: "quarters.png",
+      mimeType: "image/png",
+      buffer: quarters,
+    });
+  const attachment = panel(page).getByTestId("ai-attachment");
+  const consent = panel(page).getByTestId("ai-consent");
+  const proposal = panel(page).getByTestId("ai-proposal");
+
+  // Shown by the prompt, and taken off again.
+  await attach();
+  await expect(attachment).toContainText("quarters.png");
+  await expect(attachment).toContainText("16 × 12 pixels");
+  const thumbnail = attachment.getByRole("img", { name: "quarters.png" });
+  await expect
+    .poll(() => thumbnail.evaluate((img) => (img as HTMLImageElement).naturalWidth))
+    .toBe(16);
+  await attachment.getByRole("button", { name: "Remove quarters.png" }).click();
+  await expect(attachment).toHaveCount(0);
+
+  // Nothing goes before the user agrees; cancelled, nothing goes at all.
+  await attach();
+  await ask(page, TRACE);
+  await expect(consent).toContainText(
+    "This image will be sent to the AI provider with this request, and not stored by the service.",
+  );
+  await expect(consent.getByRole("img", { name: "quarters.png" })).toBeVisible();
+  await consent.getByRole("button", { name: "Cancel" }).click();
+  await expect(consent).toHaveCount(0);
+  await expect(attachment).toHaveCount(1);
+  expect(service.interpreted).toHaveLength(0);
+
+  // On Free the service refuses it, naming Pro; the picture stays attached.
+  await ask(page, TRACE);
+  await consent.getByRole("button", { name: "Send with the picture" }).click();
+  await expect(panel(page).getByTestId("ai-error")).toContainText("part of Pro");
+  await expect(panel(page).getByTestId("ai-upgrade")).toBeVisible();
+  await expect(attachment).toHaveCount(1);
+
+  // On Pro it is answered: the picture beneath the outline, before Accept.
+  service.plan = "pro";
+  await ask(page, TRACE);
+  await consent.getByRole("button", { name: "Send with the picture" }).click();
+  await expect(proposal).toContainText("Adds 2 objects");
+  await expect(proposal.getByTestId("ai-underlay")).toContainText("ALIGN");
+  await expect(panel(page).getByTestId("ai-turns").getByRole("img")).not.toHaveCount(0);
+  expect(service.interpreted.at(-1)?.image).toMatchObject({
+    media_type: "image/png",
+    width: 16,
+    height: 12,
+  });
+  await expect(attachment).toHaveCount(0);
+  const reddish = () =>
+    pixelsAround(page, canvas, { x: -120, y: 90 }, { width: 8, height: 8 }, ([r, g, b]) => {
+      return r > 100 && g < 80 && b < 80;
+    });
+  const drawn = async () => {
+    const file = await downloadFrom(page, () => enter(page, "DXFOUT"));
+    return ["IMAGE", "LWPOLYLINE"].map((kind) => entities(file.text, kind).length);
+  };
+  await expect.poll(reddish).toBeGreaterThan(20);
+  expect(await drawn()).toEqual([0, 0]);
+
+  // Rejected, nothing is left of it, on the canvas or in the drawing.
+  await proposal.getByRole("button", { name: "Reject" }).click();
+  await expect.poll(reddish).toBe(0);
+  expect(await drawn()).toEqual([0, 0]);
+
+  // Asked again and accepted: the picture and the outline, one undo.
+  await attach();
+  await ask(page, TRACE);
+  await consent.getByRole("button", { name: "Send with the picture" }).click();
+  await proposal.getByRole("button", { name: "Accept" }).click();
+  await expect(proposal).toHaveCount(0);
+  await expect.poll(reddish).toBeGreaterThan(20);
+  expect(await drawn()).toEqual([1, 1]);
+  await enter(page, "U");
+  expect(await drawn()).toEqual([0, 0]);
+  await expect.poll(reddish).toBe(0);
+
+  // The next request goes alone.
+  await ask(page, CIRCLE);
+  await expect(proposal).toContainText("Adds 1 object");
+  expect(service.interpreted.at(-1)?.image).toBeUndefined();
 });

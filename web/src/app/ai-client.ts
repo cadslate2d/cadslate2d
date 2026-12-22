@@ -103,7 +103,21 @@ export interface AiRequest {
   readonly previous?: { readonly prompt: string; readonly intent: unknown };
   /** The conversation before this request, oldest first, so it can refer to what was drawn. */
   readonly history?: readonly Exchange[];
+  /** The picture the user attached to this request (#529), after consenting to send it. */
+  readonly image?: RequestImage;
 }
+
+/** A picture as the service takes it: its pixels, and its bytes in base64. */
+export interface RequestImage {
+  readonly media_type: "image/png" | "image/jpeg";
+  readonly width: number;
+  readonly height: number;
+  readonly data: string;
+}
+
+/** The longest side of a request's picture, and the most bytes, that the service takes. */
+export const REQUEST_IMAGE_SIDE = 2048;
+export const REQUEST_IMAGE_BYTES = 8 * 1024 * 1024;
 
 /** An earlier request of the conversation: what was answered, and whether it was drawn. */
 export interface Exchange {

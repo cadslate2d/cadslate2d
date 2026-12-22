@@ -244,11 +244,12 @@ pub(crate) fn validate(intent: &Intent) -> Result<(), IntentError> {
                         | Operation::BillOfMaterials { .. }
                         | Operation::Balloon { .. }
                         | Operation::TitleBlock { .. }
+                        | Operation::Underlay { .. }
                 ) {
                     return Err(check.refuse(
                         "operations",
                         Reason::Said(
-                            "hold only what the view draws: `notes`, `bill_of_materials`, `balloon`, and `title_block` are placed on the sheet itself, so give them after the views, at the top level",
+                            "hold only what the view draws: `notes`, `bill_of_materials`, `balloon`, `title_block`, and `underlay` are placed on the sheet itself, so give them after the views, at the top level",
                         ),
                     ));
                 }
@@ -1330,6 +1331,15 @@ impl Check {
                 }
                 if let Some(at) = at {
                     self.point("at", *at)?;
+                }
+                Ok(())
+            }
+            Operation::Underlay { marks, fade } => {
+                let [a, b] = marks;
+                self.distinct("marks", a.pixel, b.pixel)?;
+                self.distinct("marks", a.point, b.point)?;
+                if *fade > 100 {
+                    return Err(self.refuse("fade", Reason::TooMany(100)));
                 }
                 Ok(())
             }

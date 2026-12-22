@@ -348,3 +348,53 @@ fn a_line_drawn_over_an_image_is_a_line_of_its_own() {
     h.undo();
     assert_eq!(h.entities().len(), 1);
 }
+
+/// #529: how a roughly placed underlay is set exactly — two points of the
+/// picture, each then where it belongs, and Yes to scale — wherever the
+/// points are and however the picture lies.
+#[test]
+fn align_sets_two_points_of_an_image_exactly_where_they_belong() {
+    let mut h = Harness::new();
+    attach(&mut h, "plan.png", QUARTERS, &["37,-12", "143", "17"]);
+    h.enter_all(&["ZOOM", "E"]);
+    let before = images(&h)[0].clone();
+    // The picture's points an eighth in from two opposite corners.
+    let on =
+        |image: &ImageEntity, s: f64, t: f64| image.insertion + image.across() * s + image.up() * t;
+    let typed = |p: Point2| format!("{},{}", p.x, p.y);
+    let (from, to) = (
+        [on(&before, 0.125, 0.125), on(&before, 0.875, 0.875)],
+        [p(1000.0, 2000.0), p(1450.0, 1700.0)],
+    );
+    h.enter_all(&["ALIGN", "ALL", ""]);
+    for (a, b) in from.into_iter().zip(to) {
+        h.enter_all(&[&typed(a), &typed(b)]);
+    }
+    h.enter("Y");
+    let after = images(&h)[0].clone();
+    assert!(on(&after, 0.125, 0.125).distance_to(to[0]) < 1e-9);
+    assert!(on(&after, 0.875, 0.875).distance_to(to[1]) < 1e-9);
+    assert!((after.u.length() - after.v.length()).abs() < 1e-9, "square");
+    h.undo();
+    assert_eq!(images(&h)[0], before, "one undo");
+}
+
+/// #529: the picture IMAGEATTACH is placing is there for the preview to
+/// draw while the drawing does not hold it, and gone with the command.
+#[test]
+fn a_picture_in_hand_is_shown_before_the_drawing_holds_it() {
+    let mut h = Harness::new();
+    h.enter("IAT");
+    h.session.take_host_request();
+    assert_eq!(h.session.pictures().count(), 0);
+    h.session.attach_picture("plan.png", QUARTERS.to_vec());
+    h.move_to_world(p(10.0, 0.0));
+    let previewed = h.session.overlay().into_iter().find_map(|item| match item {
+        OverlayItem::PreviewEntity(Entity::Image(image)) => Some(image.def),
+        _ => None,
+    });
+    let in_hand: Vec<ImageDefId> = h.session.pictures().map(|(id, _)| id).collect();
+    assert_eq!(in_hand, [previewed.expect("a preview")]);
+    h.escape();
+    assert_eq!(h.session.pictures().count(), 0);
+}

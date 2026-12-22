@@ -520,3 +520,69 @@ fn accept_runs_with_the_selection_and_view_the_proposal_was_shown_with() {
     assert_eq!(line(2).start, Point2::new(0.0, 50.0), "line 2 left alone");
     assert_eq!(h.session.view(), &view, "the user's view given back");
 }
+
+/// #529: a proposal with an underlay shows the request's picture before the
+/// drawing holds it; Accept commits the picture, its image, and what was
+/// drawn as one undo, and Reject leaves nothing of any.
+#[test]
+fn a_proposal_with_an_underlay_shows_its_picture_and_accepts_as_one_undo() {
+    let picture = cad_document::ImageDef::from_file(
+        "sketch.png",
+        include_bytes!("../../../../test-data/images/quarters.png").to_vec(),
+    )
+    .unwrap();
+    let intent = || {
+        document(
+            r#"{"op": "rectangle", "corner": [0, 0], "opposite": [160, 120]},
+               {"op": "underlay", "marks": [{"pixel": [0, 12], "point": [0, 0]}, {"pixel": [16, 0], "point": [160, 120]}]}"#,
+        )
+    };
+    let mut h = Harness::new();
+    assert_eq!(h.session.pictures().count(), 0);
+    h.session.propose_with(intent(), Some(picture.clone()));
+    let shown = h
+        .session
+        .overlay()
+        .into_iter()
+        .find_map(|item| match item {
+            OverlayItem::ProposalAdded(Entity::Image(image)) => Some(image),
+            _ => None,
+        })
+        .expect("the picture in the overlay");
+    // The picture it shows is there to draw, though the drawing has none.
+    assert!(h.session.drawing().image_defs().is_empty());
+    let pictures: Vec<_> = h
+        .session
+        .pictures()
+        .map(|(id, def)| (id, def.digest))
+        .collect();
+    assert_eq!(pictures, [(shown.def, picture.digest)]);
+    let summary = h.session.proposal().unwrap().summary();
+    assert_eq!(summary.headline, "Adds 2 objects");
+    assert!(summary.underlay);
+    assert_eq!(summary.error, None);
+
+    // Rejected: nothing of it stays.
+    h.session.reject_proposal();
+    assert_eq!(h.session.pictures().count(), 0);
+    assert!(h.session.drawing().is_empty());
+    assert!(!h.session.drawing().can_undo());
+
+    // Accepted: laid as shown, one undo.
+    h.session.propose_with(intent(), Some(picture));
+    h.session.accept_proposal();
+    assert_eq!(h.log().last().unwrap(), "Proposal accepted.");
+    assert_eq!(h.session.take_host_request(), None);
+    assert!(h.entities().contains(&Entity::Image(shown)));
+    assert_eq!(h.session.drawing().image_defs().len(), 1);
+    assert_eq!(h.session.pictures().count(), 1);
+    h.undo();
+    assert!(h.session.drawing().is_empty());
+    assert!(h.session.drawing().image_defs().is_empty());
+    assert!(!h.session.drawing().can_undo());
+
+    // Without the picture it is stopped, and says so.
+    h.session.propose(intent());
+    let error = h.session.proposal().unwrap().summary().error.unwrap();
+    assert!(error.contains("came with no picture"), "{error}");
+}
