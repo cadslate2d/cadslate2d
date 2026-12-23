@@ -16,6 +16,7 @@ import type {
   FileContent,
   FileTarget,
 } from "./host-services";
+import { commands, DEFAULTS } from "../flange/flange";
 import { parseSettings, saveTypesFor } from "./host-services";
 import { PAUSE, SELECTION } from "./macro";
 import type { HostServices, PickedFile, Settings, SettingsStore, Theme } from "./host-services";
@@ -1539,5 +1540,55 @@ describe("plot", () => {
     // An A3 landscape sheet, the title line at one to one.
     expect(saved?.text).toContain("/MediaBox [0 0 1190.551 841.89]");
     expect(saved?.text).toContain("\n28.346 28.346 m\n566.929 28.346 l\n");
+  });
+});
+
+// The flange page's "Edit it in CadSlate2D".
+describe("a part a link asked for", () => {
+  const PART = commands(DEFAULTS.mm);
+  const arcs = (h: ReturnType<typeof harness>) => h.engine.readScene((f) => f.arcs.length / 5);
+  const kept = (): AutosaveRecord => ({
+    name: "plan.dxf",
+    bytes: encode(cleanFile),
+    savedAt: 1,
+    exported: false,
+  });
+
+  test("is drawn once the app has started, in its unit", async () => {
+    const h = harness();
+    await h.app.start();
+    h.app.openPart(PART);
+    await h.tick();
+    // Eight holes, the bore, and the outside.
+    expect(arcs(h)).toBe(10);
+    expect(h.app.ui.getSnapshot().unit).toBe("mm");
+    expect(h.app.ui.getSnapshot().command).toBeUndefined();
+  });
+
+  test("waits while a kept drawing is offered, which is not written over", async () => {
+    const h = harness();
+    h.host.autosave.record = kept();
+    await h.app.start();
+    h.app.openPart(PART);
+    await h.tick();
+    await h.elapse();
+    expect(arcs(h)).toBe(0);
+    expect(h.host.autosave.saves).toBe(0);
+    expect(h.host.autosave.record?.name).toBe("plan.dxf");
+
+    h.app.discardRecovery();
+    await h.tick();
+    expect(arcs(h)).toBe(10);
+  });
+
+  test("is not drawn over the drawing the user recovered", async () => {
+    const h = harness();
+    h.host.autosave.record = kept();
+    await h.app.start();
+    h.app.openPart(PART);
+    h.app.recover();
+    await h.tick();
+    expect(arcs(h)).toBe(0);
+    expect(h.segmentCount()).toBe(1);
   });
 });

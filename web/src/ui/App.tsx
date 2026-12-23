@@ -31,6 +31,7 @@ import { Divider, sizeStyle, usePanelSizes, WidthHandle, type DockedPanel } from
 import { AiAssistant, browserSessionStore } from "../app/ai-assistant";
 import { httpAiClient, REQUEST_IMAGE_SIDE } from "../app/ai-client";
 import { AI_SERVICE_URL } from "../app/ai-service";
+import { commands, flangeIn } from "../flange/flange";
 import { StatusBar } from "./StatusBar";
 import { TextEditor } from "./TextEditor";
 import { SettingsPanel } from "./SettingsPanel";
@@ -109,11 +110,19 @@ export function App() {
     loadEngine().then(
       () => {
         if (cancelled) return;
-        app = new CadApp(new CadEngine());
+        const cad = new CadApp(new CadEngine());
+        app = cad;
         const assistant = assistantFor(app);
         setCore({ status: "ready", app, assistant, version: coreVersion() });
         // A drawing kept by a tab that closed before exporting is offered back.
-        void app.start();
+        // Then the part a page's link asked for, which leaves the address
+        // bar, so that a reload does not draw it again.
+        const flange = flangeIn(window.location.hash);
+        if (flange)
+          history.replaceState(null, "", window.location.pathname + window.location.search);
+        void cad.start().then(() => {
+          if (flange && !cancelled) cad.openPart(commands(flange));
+        });
         comeBack = () => void assistant.refresh();
         window.addEventListener("focus", comeBack);
         // A sign-in link's token is spent, and taken off the address bar.

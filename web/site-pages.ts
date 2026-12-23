@@ -51,6 +51,15 @@ const PAGES: SitePage[] = [
   },
 ];
 
+/** Pages with a tool on them: their own HTML under web/, which Vite builds. */
+const TOOLS: Pick<SitePage, "slug" | "name">[] = [
+  { slug: "flange-dxf-generator", name: "Flange DXF" },
+];
+/** Every page beside the app, as the navigation and the sitemap list them. */
+const LISTED = [...PAGES, ...TOOLS];
+/** Where a tool page's HTML takes the navigation. */
+const NAV_PLACE = "<!-- site-nav -->";
+
 const REPOSITORY = "https://github.com/cadslate2d/cadslate2d";
 /** The picture a link to the site is shown with. */
 const PREVIEW_IMAGE = "docs/images/ai-sheet.png";
@@ -87,13 +96,25 @@ function render(source: string): { html: string; images: string[] } {
   return { html, images };
 }
 
+/** The navigation every page has; `home` is how the page reaches the app. */
+function navigation(home: string): string {
+  const links = LISTED.map((page) => `<a href="${home}${page.slug}/">${page.name}</a>`);
+  return `<header>
+<nav class="bar" aria-label="Site">
+<a class="bar__brand" href="${home}">CadSlate<span>2D</span></a>
+${links.join("\n")}
+<a href="${REPOSITORY}">GitHub</a>
+<a class="bar__open" href="${home}">Open the editor</a>
+</nav>
+</header>`;
+}
+
 /** A whole page; `home` is how it reaches the app. */
 function layout(options: { title: string; head: string; body: string; home: string }): string {
   const { title, head, body, home } = options;
   const css =
     readFileSync(new URL("src/ui/theme.css", import.meta.url), "utf8") +
     readFileSync(new URL("site/page.css", import.meta.url), "utf8");
-  const links = PAGES.map((page) => `<a href="${home}${page.slug}/">${page.name}</a>`);
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -108,14 +129,7 @@ ${head}
 ${css}</style>
 </head>
 <body>
-<header>
-<nav class="bar" aria-label="Site">
-<a class="bar__brand" href="${home}">CadSlate<span>2D</span></a>
-${links.join("\n")}
-<a href="${REPOSITORY}">GitHub</a>
-<a class="bar__open" href="${home}">Open the editor</a>
-</nav>
-</header>
+${navigation(home)}
 <main>
 ${body}
 </main>
@@ -150,7 +164,11 @@ export function sitePages(siteUrl: string | undefined): Plugin {
   return {
     name: "site-pages",
     apply: "build",
-    transformIndexHtml: () => addressed(""),
+    // The app's page, or a tool's: `/index.html`, `/flange-dxf-generator/index.html`.
+    transformIndexHtml: (html, { path }) => ({
+      html: html.replace(NAV_PLACE, () => navigation("../")),
+      tags: addressed(path.replace(/^\//, "").replace(/index\.html$/, "")),
+    }),
     generateBundle() {
       const emit = (fileName: string, source: string | Uint8Array) =>
         this.emitFile({ type: "asset", fileName, source });
@@ -186,7 +204,7 @@ export function sitePages(siteUrl: string | undefined): Plugin {
         }),
       );
       if (site) {
-        const addresses = ["", ...PAGES.map((page) => `${page.slug}/`)];
+        const addresses = ["", ...LISTED.map((page) => `${page.slug}/`)];
         emit("robots.txt", `User-agent: *\nAllow: /\n\nSitemap: ${site}sitemap.xml\n`);
         emit(
           "sitemap.xml",

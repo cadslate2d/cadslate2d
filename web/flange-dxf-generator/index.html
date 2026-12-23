@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark" />
+    <title>Free Flange DXF Generator for Laser, Plasma, and Waterjet — CadSlate2D</title>
+    <meta
+      name="description"
+      content="Enter the outside diameter, bore, bolt circle and holes, and download a clean DXF of the flange. Only the lines to cut, in mm or inches. Free, no account."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Flange DXF generator" />
+    <meta
+      property="og:description"
+      content="Five numbers in, a clean DXF out: only the lines to cut, in mm or inches. Free, no account."
+    />
+    <link rel="icon" href="../favicon.ico" sizes="16x16 32x32 48x48" />
+    <link rel="icon" type="image/png" href="../favicon-32.png" sizes="32x32" />
+    <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
+  </head>
+  <body>
+    <!-- site-nav -->
+
+    <main>
+      <h1>Flange DXF generator</h1>
+      <p class="lead">
+        Enter five numbers and download a round flange ready for laser, plasma or waterjet cutting.
+        Free, with no account.
+      </p>
+
+      <div class="tool">
+        <form id="flange-form" novalidate>
+          <fieldset class="units">
+            <legend>Units</legend>
+            <label><input type="radio" name="unit" value="mm" checked /> Millimetres</label>
+            <label><input type="radio" name="unit" value="in" /> Inches</label>
+          </fieldset>
+          <label class="field" for="outer">
+            Outside diameter
+            <input id="outer" type="number" inputmode="decimal" min="0" step="any" value="150" />
+          </label>
+          <label class="field" for="bore">
+            Bore (centre hole)
+            <input id="bore" type="number" inputmode="decimal" min="0" step="any" value="50" />
+          </label>
+          <label class="field" for="pitch">
+            Bolt circle diameter (PCD)
+            <input id="pitch" type="number" inputmode="decimal" min="0" step="any" value="110" />
+          </label>
+          <label class="field" for="count">
+            Number of holes
+            <input id="count" type="number" inputmode="numeric" min="2" step="1" value="8" />
+          </label>
+          <label class="field" for="hole">
+            Hole diameter
+            <input id="hole" type="number" inputmode="decimal" min="0" step="any" value="12" />
+          </label>
+          <button id="download" type="submit">Download DXF</button>
+          <a id="open-app" href="../">Edit it in CadSlate2D</a>
+          <p id="message" role="status"></p>
+        </form>
+
+        <figure>
+          <svg id="preview" role="img" aria-label="The flange as it will be cut"></svg>
+          <figcaption id="figures"></figcaption>
+        </figure>
+      </div>
+
+      <section>
+        <h2>What is in the file</h2>
+        <p>
+          One closed circle for each cut: the holes, the bore and the outside. They are true
+          circles, not short line segments, all on layer 0 and centred on 0,0. The bolt circle,
+          centre marks and dimensions are left out, so there is nothing to delete before cutting.
+        </p>
+        <p>The format is ASCII DXF, AutoCAD 2000, with the unit written in the file.</p>
+      </section>
+
+      <section>
+        <h2>Before you cut</h2>
+        <ul>
+          <li>
+            Check the size after importing. Some cutting software ignores the unit in a DXF and asks
+            for it; choose the same one as here.
+          </li>
+          <li>
+            Sizes are the finished part, with no kerf added. Set kerf compensation in your cutting
+            software.
+          </li>
+          <li>
+            Small holes in thick plate may need drilling. Ask your shop for the smallest hole it
+            cuts in your thickness.
+          </li>
+          <li>
+            For pressure piping, take the sizes from the flange standard you work to. This page
+            draws the numbers you enter and does not check them against any standard.
+          </li>
+        </ul>
+      </section>
+
+      <section>
+        <h2>Which numbers to measure</h2>
+        <dl>
+          <dt>Bolt circle diameter (PCD)</dt>
+          <dd>
+            The circle through the centres of the holes. With an even number of holes, measure from
+            the centre of one to the centre of the one opposite.
+          </dd>
+          <dt>Hole diameter</dt>
+          <dd>The hole itself, not the bolt. Add the clearance your bolt needs.</dd>
+          <dt>Position of the first hole</dt>
+          <dd>
+            The first hole is at 3 o'clock. Rotate the part when you nest it, or in CadSlate2D.
+          </dd>
+        </dl>
+      </section>
+
+      <section>
+        <h2>Need slots, a keyway or another shape?</h2>
+        <p>
+          Choose “Edit it in CadSlate2D” to open this flange in our free 2D CAD program. It runs in
+          your browser, with no installation, and saves DXF and DWG.
+        </p>
+      </section>
+    </main>
+
+    <footer>
+      <p id="privacy">Your numbers stay in your browser: the file is made on this page.</p>
+      <p>
+        <a href="../">CadSlate2D</a> is free software.
+        <a href="https://github.com/cadslate2d/cadslate2d" rel="noreferrer">Source on GitHub</a>
+      </p>
+    </footer>
+    <script type="module" src="/src/flange/main.ts"></script>
+  </body>
+</html>

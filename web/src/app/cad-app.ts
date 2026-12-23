@@ -30,6 +30,7 @@ import {
   type PdfDocument,
 } from "./pictures";
 import { UiStore } from "./ui-store";
+import type { Run } from "../flange/flange";
 
 const RENDER_FLAGS = Dirty.Scene | Dirty.Overlay | Dirty.View;
 
@@ -193,6 +194,9 @@ export class CadApp {
   /** The PDF whose page the user is choosing (#528), and what hears the choice. */
   #pageChoice:
     { pdf: PdfDocument; name: string; answer: (page: number | undefined) => void } | undefined;
+
+  /** A part a link asked for, waiting while a kept drawing is offered back. */
+  #part: readonly Run[] | undefined;
 
   constructor(engine: CadEngine, options: CadAppOptions = {}) {
     this.engine = engine;
@@ -488,8 +492,23 @@ export class CadApp {
     this.#keepSettings();
   }
 
+  /**
+   * Draws the part a link asked for, once the app has started. While a kept
+   * drawing is offered back it waits: the autosave would write the part over
+   * it. Discarded, the part is drawn; recovered, the user has their drawing.
+   */
+  openPart(part: readonly Run[]): void {
+    if (this.#recoverable) {
+      this.#part = part;
+      return;
+    }
+    for (const [command, ...answers] of part) this.run(command, ...answers);
+    this.run("ZOOM", "Extents");
+  }
+
   /** Recovering is a normal open: the kept drawing replaces the current one. */
   recover(): void {
+    this.#part = undefined;
     const record = this.#recoverable;
     this.#recoverable = undefined;
     this.ui.setRecovery(undefined);
@@ -507,6 +526,9 @@ export class CadApp {
     this.#recoverable = undefined;
     this.ui.setRecovery(undefined);
     void this.#host.autosave.clear().catch(() => undefined);
+    const part = this.#part;
+    this.#part = undefined;
+    if (part) this.openPart(part);
   }
 
   #onFrame(dirty: number): void {
