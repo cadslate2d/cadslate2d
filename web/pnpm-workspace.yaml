@@ -11,14 +11,16 @@ minimumReleaseAgeExclude:
   - cross-spawn@7.1.2
 
 # Versions forced on what depends on them, all through ESLint:
-# - minimatch before 11.0.9 has a denial of service through glob parts
+# - minimatch before 11.0.10 has a denial of service through glob parts
 #   (GHSA-g3hv-75wg-m249), quadratic compile time for long wildcard patterns
-#   (GHSA-cf2h-pxjq-68xw), and an escape() that matches more or less than its
-#   input (GHSA-c859-jr93-m5j4); ESLint's config arrays ask for 10.
+#   (GHSA-cf2h-pxjq-68xw), an escape() that matches more or less than its
+#   input (GHSA-c859-jr93-m5j4), and a shared matcher cache that a
+#   `__proto__` option poisons (GHSA-3924-r96c-gp9w); ESLint's config arrays
+#   ask for 10.
 # - cross-spawn before 7.1.1 lets arguments inject commands on Windows
 #   (GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f).
 overrides:
-  "minimatch@>=7.0.0 <11.0.9": 11.0.9
+  "minimatch@>=7.0.0 <11.0.10": 11.0.10
   "cross-spawn@>=7.0.0 <7.1.2": 7.1.2
 
 # pdf.js's optional canvas is a native module for Node; the browser draws
