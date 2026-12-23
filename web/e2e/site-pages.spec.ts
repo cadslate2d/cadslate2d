@@ -5,7 +5,7 @@ import { expect, test } from "@playwright/test";
 
 /** The address `pnpm build:e2e` builds the site for. */
 const SITE = "https://site.e2e.invalid/";
-const PAGES = ["dwg-editor/", "commands/", "ai-assistant/"];
+const PAGES = ["dwg-editor/", "commands/", "ai-assistant/", "flange-dxf-generator/"];
 
 test("the page says what the program is before any script runs", async ({ browser }) => {
   const context = await browser.newContext({ javaScriptEnabled: false });

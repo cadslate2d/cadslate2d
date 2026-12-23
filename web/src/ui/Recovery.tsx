@@ -25,6 +25,12 @@ export function Recovery({ app }: { app: CadApp }) {
       <ul className="warning__lines">
         <li>{describeRecovery(recovery.name, recovery.savedAt)}</li>
       </ul>
+      {recovery.partWaits && (
+        <p>
+          The part you asked for has not been drawn. Discard deletes this drawing and draws the
+          part; Recover opens this drawing instead.
+        </p>
+      )}
       <div className="warning__actions">
         <button type="button" className="text-editor__button" onClick={() => app.discardRecovery()}>
           Discard

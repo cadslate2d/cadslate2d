@@ -34,6 +34,6 @@ If you would rather say what you want, the optional [AI assistant](ai-assistant.
 
 ## Where your drawing goes
 
-Nowhere. There is no server behind the editor: opening, editing, and saving all happen in your browser, and an unsaved drawing is kept there so a closed tab does not lose it. Only the AI assistant uses the network, and it sends what is in your drawing only when you agree to it, for that request.
+Nowhere. There is no server behind the editor: opening, editing, and saving all happen in your browser, and an unsaved drawing is kept there so a closed tab does not lose it. Only the AI assistant sends anything you write or draw, and it sends what is in your drawing only when you agree to it, for that request.
 
 CadSlate2D is free software, under the AGPL; its source is [on GitHub](../README.md).

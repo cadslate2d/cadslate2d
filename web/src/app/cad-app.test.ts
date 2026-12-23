@@ -16,6 +16,8 @@ import type {
   FileContent,
   FileTarget,
 } from "./host-services";
+import type { CountedEvent } from "./counted-events";
+import { commands, DEFAULTS } from "../flange/flange";
 import { parseSettings, saveTypesFor } from "./host-services";
 import { PAUSE, SELECTION } from "./macro";
 import type { HostServices, PickedFile, Settings, SettingsStore, Theme } from "./host-services";
@@ -249,6 +251,8 @@ class FakeHost implements HostServices {
   confirmAnswer = true;
   confirmations: string[] = [];
   reloads = 0;
+  counted: CountedEvent[] = [];
+  count = (event: CountedEvent) => void this.counted.push(event);
 
   applyTheme(theme: Theme): void {
     this.themes.push(theme);
@@ -386,6 +390,7 @@ describe("autosave and recovery", () => {
     expect(app.ui.getSnapshot().recovery).toEqual({
       name: "plan.dxf",
       savedAt: 1_700_000_000_000,
+      partWaits: false,
     });
     expect(segmentCount()).toBe(0);
 
@@ -1539,5 +1544,182 @@ describe("plot", () => {
     // An A3 landscape sheet, the title line at one to one.
     expect(saved?.text).toContain("/MediaBox [0 0 1190.551 841.89]");
     expect(saved?.text).toContain("\n28.346 28.346 m\n566.929 28.346 l\n");
+  });
+});
+
+// The flange page's "Edit it in CadSlate2D".
+describe("a part a link asked for", () => {
+  const PART = commands(DEFAULTS.mm);
+  const arcs = (h: ReturnType<typeof harness>) => h.engine.readScene((f) => f.arcs.length / 5);
+  const kept = (): AutosaveRecord => ({
+    name: "plan.dxf",
+    bytes: encode(cleanFile),
+    savedAt: 1,
+    exported: false,
+  });
+
+  test("is drawn once the app has started, in its unit", async () => {
+    const h = harness();
+    await h.app.start();
+    h.app.openPart(PART);
+    await h.tick();
+    // Eight holes, the bore, and the outside.
+    expect(arcs(h)).toBe(10);
+    expect(h.app.ui.getSnapshot().unit).toBe("mm");
+    expect(h.app.ui.getSnapshot().command).toBeUndefined();
+  });
+
+  test("waits while a kept drawing is offered, which is not written over", async () => {
+    const h = harness();
+    h.host.autosave.record = kept();
+    await h.app.start();
+    h.app.openPart(PART);
+    await h.tick();
+    await h.elapse();
+    expect(arcs(h)).toBe(0);
+    expect(h.host.autosave.saves).toBe(0);
+    expect(h.host.autosave.record?.name).toBe("plan.dxf");
+    expect(h.app.ui.getSnapshot().recovery?.partWaits).toBe(true);
+
+    h.app.discardRecovery();
+    await h.tick();
+    expect(arcs(h)).toBe(10);
+  });
+
+  test("is not drawn over the drawing the user recovered", async () => {
+    const h = harness();
+    h.host.autosave.record = kept();
+    await h.app.start();
+    h.app.openPart(PART);
+    h.app.recover();
+    await h.tick();
+    expect(arcs(h)).toBe(0);
+    expect(h.segmentCount()).toBe(1);
+  });
+
+  test("is not drawn into what the user drew or opened while it waited", async () => {
+    const drew = (h: ReturnType<typeof harness>) => h.enter("L", "0,0", "100,50", "");
+    const opened = (h: ReturnType<typeof harness>) => {
+      h.host.files.fileToPick = { name: "other.dxf", bytes: encode(cleanFile) };
+      h.enter("OPEN");
+    };
+    for (const act of [drew, opened]) {
+      const h = harness();
+      h.host.autosave.record = kept();
+      await h.app.start();
+      h.app.openPart(commands(DEFAULTS.in));
+      act(h);
+      await h.tick();
+      expect(h.app.ui.getSnapshot().recovery?.partWaits).toBe(false);
+      const unit = h.app.ui.getSnapshot().unit;
+      h.app.discardRecovery();
+      await h.tick();
+      expect(arcs(h)).toBe(0);
+      expect(h.segmentCount()).toBe(1);
+      expect(h.app.ui.getSnapshot().unit).toBe(unit);
+    }
+
+    // Discarded before a frame has told the shell of the change.
+    const h = harness();
+    h.host.autosave.record = kept();
+    await h.app.start();
+    h.app.openPart(PART);
+    drew(h);
+    h.app.discardRecovery();
+    await h.tick();
+    expect(arcs(h)).toBe(0);
+  });
+
+  // Kept, it was offered back in the way of the next flange the page opened.
+  test("is kept in the browser only once the user has changed it", async () => {
+    const h = harness();
+    await h.app.start();
+    h.app.openPart(PART);
+    await h.tick();
+    await h.elapse();
+    expect(h.host.autosave.saves).toBe(0);
+    h.enter("L", "0,0", "100,50", "");
+    await h.tick();
+    await h.elapse();
+    expect(h.host.autosave.saves).toBe(1);
+    expect(h.decode(h.host.autosave.record)).toContain("CIRCLE");
+  });
+
+  test("does not change the unit kept for the user's next drawing", async () => {
+    const h = harness();
+    h.host.settings.kept = { unit: "mm" };
+    await h.app.start();
+    h.app.openPart(commands(DEFAULTS.in));
+    await h.tick();
+    expect(h.app.ui.getSnapshot().unit).toBe("in");
+    // Another setting is kept, and the user's unit with it.
+    h.app.setTheme("light");
+    expect(h.host.settings.kept).toMatchObject({ theme: "light", unit: "mm" });
+    // A unit the user sets is theirs, the part's own too.
+    h.enter("UNITS", "CM");
+    await h.tick();
+    expect(h.host.settings.kept.unit).toBe("cm");
+    h.enter("UNITS", "IN");
+    await h.tick();
+    expect(h.host.settings.kept.unit).toBe("in");
+  });
+});
+
+// ADR-0043: events by name, and nothing of the drawing.
+describe("what is counted", () => {
+  test("the first change the user makes, once, and an export", async () => {
+    const h = harness();
+    await h.app.start();
+    await h.tick();
+    expect(h.host.counted).toEqual([]);
+    h.enter("L", "0,0", "100,50", "");
+    await h.tick();
+    h.enter("C", "10,10", "5");
+    await h.tick();
+    expect(h.host.counted).toEqual(["first-draw"]);
+    h.enter("DXFOUT");
+    await h.tick();
+    expect(h.host.counted).toEqual(["first-draw", "export"]);
+  });
+
+  test("a file opened or a link's part is no first drawing; a change to it is", async () => {
+    const h = harness();
+    h.host.files.fileToPick = { name: "plan.dxf", bytes: encode(cleanFile) };
+    h.enter("OPEN");
+    await h.tick();
+    expect(h.host.counted).toEqual([]);
+
+    const linked = harness();
+    await linked.app.start();
+    linked.app.openPart(commands(DEFAULTS.mm));
+    await linked.tick();
+    expect(linked.host.counted).toEqual([]);
+    linked.enter("C", "0,0", "5");
+    await linked.tick();
+    expect(linked.host.counted).toEqual(["first-draw"]);
+  });
+
+  test("taking a link's part back is no first drawing; a change after it is", async () => {
+    const h = harness();
+    await h.app.start();
+    h.app.openPart(commands(DEFAULTS.mm));
+    await h.tick();
+    h.enter("U");
+    await h.tick();
+    expect(h.host.counted).toEqual([]);
+    h.enter("C", "0,0", "5");
+    await h.tick();
+    expect(h.host.counted).toEqual(["first-draw"]);
+  });
+
+  test("an export the browser refused is not one", async () => {
+    const h = harness();
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    h.enter("L", "0,0", "100,50", "");
+    h.host.files.refusal = new Error("disk full");
+    h.enter("DXFOUT");
+    await h.tick();
+    vi.restoreAllMocks();
+    expect(h.host.counted).not.toContain("export");
   });
 });

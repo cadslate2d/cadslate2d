@@ -2299,6 +2299,8 @@ Default:
 
 > **Amended (2026-10-21, [ADR-0037](adr/0037-ai-input-method.md)):** the default stays. A request to the AI service sends the prompt; it sends drawing context — the selection summary, the layers, what the request names — only when the request needs it and only after the user has confirmed that request, shown what would go. A picture the user attaches to a request ([ADR-0042](adr/0042-drawings-from-images.md) §7) goes on the same terms: with that request only, after the user has seen it and agreed. Nothing is sent in the background. What the service keeps of a request is bounded and documented in its repository, and drawing geometry is never stored there.
 
+> **Amended (2026-12-23, [ADR-0043](adr/0043-event-counts.md)):** the published site may count events by name — a visit, a first drawing, an export — with no identifier, no value, and nothing of the drawing. A build counts only when told to.
+
 ## Security
 
 Imported files are untrusted.

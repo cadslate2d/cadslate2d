@@ -1,0 +1,203 @@
+/* The flange page, over the site's pages (web/site/page.css). */
+main,
+footer {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding-inline: 20px;
+}
+
+h1 {
+  margin: 24px 0 0;
+  font-size: clamp(30px, 5vw, 44px);
+  line-height: 1.1;
+}
+
+h2 {
+  margin: 0 0 var(--space-2);
+  font-size: 22px;
+}
+
+.lead {
+  max-width: 60ch;
+  margin: var(--space-3) 0 28px;
+  color: var(--color-text-muted);
+  font-size: 18px;
+}
+
+.tool {
+  display: grid;
+  grid-template-columns: minmax(0, 340px) minmax(0, 1fr);
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+#flange-form {
+  display: grid;
+  align-content: start;
+  gap: 14px;
+  padding: 24px;
+  background: var(--color-surface-panel);
+}
+
+.units {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 20px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.units legend {
+  padding: 0;
+}
+
+.units label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 44px;
+}
+
+.field {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.field input {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-app);
+  color: var(--color-text);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+
+#download,
+#open-app {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 46px;
+  border: 1px solid var(--color-accent);
+  border-radius: var(--radius-sm);
+  font: inherit;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+#download {
+  background: var(--color-accent);
+  color: var(--color-surface-canvas);
+}
+
+#download:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+#open-app[hidden] {
+  display: none;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-snap);
+  outline-offset: 2px;
+}
+
+/* Room for two lines, so the form does not jump when a reason appears. */
+#message {
+  min-height: 3.1em;
+  margin: 0;
+}
+
+figure {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: var(--space-4);
+  margin: 0;
+  padding: 24px;
+  background: var(--canvas-background);
+}
+
+#preview {
+  width: min(100%, 460px);
+  aspect-ratio: 1;
+}
+
+#preview circle {
+  stroke: var(--canvas-entity);
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+
+#preview .plate {
+  fill: var(--color-surface-raised);
+}
+
+#preview .cut {
+  fill: var(--canvas-background);
+}
+
+#preview .reference {
+  fill: none;
+  stroke: var(--color-text-muted);
+  stroke-width: 1;
+  stroke-dasharray: 6 5;
+}
+
+#preview.stale {
+  opacity: 0.3;
+}
+
+figcaption {
+  max-width: 52ch;
+  color: var(--color-text-muted);
+  font-size: 15px;
+  text-align: center;
+}
+
+section {
+  max-width: 68ch;
+  margin-top: 44px;
+}
+
+section p {
+  margin: 0 0 var(--space-3);
+}
+
+ul {
+  margin: 0;
+  padding-left: 1.2em;
+}
+
+li + li {
+  margin-top: var(--space-2);
+}
+
+dt {
+  font-weight: 600;
+}
+
+dd {
+  margin: 0 0 var(--space-3);
+}
+
+footer {
+  margin-top: 56px;
+  padding-block: 20px 40px;
+  color: var(--color-text-muted);
+  font-size: 15px;
+}
+
+@media (width < 760px) {
+  .tool {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

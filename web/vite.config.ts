@@ -70,6 +70,10 @@ export default defineConfig(({ mode }) => ({
     contentSecurityPolicy(loadEnv(mode, process.cwd(), "VITE_").VITE_AI_SERVICE_URL),
     sitePages(loadEnv(mode, process.cwd(), "VITE_").VITE_SITE_URL),
   ],
-  build: { target: "es2022" },
+  build: {
+    target: "es2022",
+    // The app, and each page beside it that a search can find.
+    rolldownOptions: { input: ["index.html", "flange-dxf-generator/index.html"] },
+  },
   test: { include: ["src/**/*.test.ts", "src/**/*.test.tsx"] },
 }));
