@@ -2,8 +2,9 @@
 
 **Date:** 2026-12-23  
 **Scope:** an image in the drawing as an underlay, and an image with an AI request: a photo of a sketch, a scan, or a PDF page made into an editable drawing ([roadmap](../roadmap.md), milestone M27, epic #366, [ADR-0042](../adr/0042-drawings-from-images.md)).  
-**Outcome:** Every item is implemented and tested, and the nightly asked L7 live for the first time and passed it, 22 of 22. The exit found and fixed one fault: Chromium stored a greyscale scan as colour, at twice the size. Three limits stand:
+**Outcome:** Every item is implemented and tested, and the nightly asked L7 live for the first time and passed it, 22 of 22. The exit found and fixed one fault: Chromium stored a greyscale scan as colour, at twice the size. Four limits stand:
 - a sheet's small figures are where the model slips: the scans are right 9 to 11 times of 12, the sketches every time;
+- a plan of many steps is traced rather than drawn to its sizes, its overall size up to 1.4% out;
 - no photograph of a real hand sketch has been tried, only sketches generated to look like one;
 - DWG does not carry images.
 
@@ -45,6 +46,8 @@ What M27 delivered:
 
 In the spike the bracket's underlay was 5% of the image's width out. They are not in L7: they are two pages, judged by hand.
 
+**The library.** The spike's fourth scan, the Free Library of Philadelphia's first floor (HABS PA-6754), asked four times the same day: an outline of many steps, with 64′-0½″ and 100′-2¾″ written overall. Every answer traced it, saying that the steps not dimensioned were read from the scan. The overall sizes came out 0.7% and 0.9% small, right to 0.2%, 0.9% and 0.8% large, and 1.4% and 0.1% large: none exactly both. The replies do not say that the overall size was missed.
+
 **The fault found.** The scan is greyscale with a grey colour profile. Chromium's conversion leaves 0.3% of its pixels with one colour a level off, so the host's "every pixel is grey" failed and the scan was kept as colour. A pixel one level apart is now grey:
 
 | Scan | Kept as colour | Kept as grey |
@@ -77,6 +80,7 @@ New commands, each registered, in `docs/commands.md`, and on a menu:
 - **A picture is not clipped, and has no brightness or contrast** (ADR-0042 §6).
 - **A PDF's lines are not made into objects**: a page is a picture. Importing its geometry is another feature, by its own ADR.
 - **A size a sheet gives only by subtraction** is worked out right about half the time (`test-data/ai/README.md`). The request can name it.
+- **A plan of many steps is not held to its written overall size.** The library above. Nothing checks it: the requirements check acts on sheets alone (M26), and the engine does not read the image. A drafter should measure such an outline against the sheet before using it.
 - **A photo's perspective is not corrected.** The underlay is moved, turned, and scaled, so a photo taken askew agrees at its two marks and drifts between them. The drawing follows the written sizes either way.
 
 ## For the maintainer
