@@ -142,11 +142,15 @@ export function App() {
     app?.ui.subscribe ?? (() => () => {}),
     app?.ui.getSnapshot ?? (() => undefined),
   );
+  // With nothing drawn or opened, the title stays index.html's, which says
+  // what the program is: it is the one a search engine shows.
+  const [pageTitle] = useState(() => document.title);
   useEffect(() => {
     const name = ui?.documentName;
     const marker = ui?.unsavedChanges ? "• " : "";
-    document.title = name ? `${marker}${name} — CadSlate2D` : `${marker}CadSlate2D`;
-  }, [ui?.documentName, ui?.unsavedChanges]);
+    if (name) document.title = `${marker}${name} — CadSlate2D`;
+    else document.title = marker ? `${marker}CadSlate2D` : pageTitle;
+  }, [ui?.documentName, ui?.unsavedChanges, pageTitle]);
   useEffect(() => {
     if (!app) return;
     const guard = (event: BeforeUnloadEvent) => {
