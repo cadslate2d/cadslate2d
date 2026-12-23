@@ -120,4 +120,7 @@ if (COUNTS_EVENTS)
   byId<HTMLElement>("privacy").textContent +=
     " This site counts visits and downloads, with nothing that identifies you.";
 refresh();
+// Come back to, the page has its fields filled in again after this has run,
+// and no field says so.
+window.addEventListener("pageshow", refresh);
 countEvent("flange-visit");

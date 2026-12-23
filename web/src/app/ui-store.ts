@@ -13,6 +13,8 @@ import type {
 export interface Recovery {
   readonly name: string | undefined;
   readonly savedAt: number;
+  /** Whether a part a link asked for is drawn if this one is discarded, and only then. */
+  readonly partWaits: boolean;
 }
 
 /** What the failure dialog says (#176): the panic, and when the drawing was last kept. */

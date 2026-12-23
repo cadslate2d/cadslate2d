@@ -195,10 +195,15 @@ export class CadApp {
   #pageChoice:
     { pdf: PdfDocument; name: string; answer: (page: number | undefined) => void } | undefined;
 
-  /** A part a link asked for, waiting while a kept drawing is offered back. */
-  #part: readonly Run[] | undefined;
+  /**
+   * A part a link asked for, waiting while a kept drawing is offered back,
+   * and the revision it waits at: it is drawn on that drawing or not at all.
+   */
+  #part: { readonly runs: readonly Run[]; readonly at: number } | undefined;
   /** The revision that part made: a change past it is the user's. */
   #partRevision: number | undefined;
+  /** The unit that part brought, and the user's own, which stays the one kept. */
+  #partUnit: { readonly drawn: string; readonly own: string } | undefined;
   #hasDrawn = false;
 
   constructor(engine: CadEngine, options: CadAppOptions = {}) {
@@ -400,7 +405,7 @@ export class CadApp {
     const record = await this.#host.autosave.load().catch(() => undefined);
     if (!record || record.exported) return;
     this.#recoverable = record;
-    this.ui.setRecovery({ name: record.name, savedAt: record.savedAt });
+    this.#offerRecovery(record);
   }
 
   // ── settings (#186) ──
@@ -435,7 +440,7 @@ export class CadApp {
     const shell = this.settings.getSnapshot();
     return {
       toggles: ui.toggles,
-      unit: ui.unit,
+      unit: this.#partUnit?.own ?? ui.unit,
       aliases: ui.userAliases,
       autosaveDelayMs: shell.autosaveDelayMs,
       theme: shell.theme,
@@ -447,6 +452,8 @@ export class CadApp {
   #keepSettings(): void {
     const kept = this.#keptSettings;
     if (!kept) return;
+    // Another unit since is the user's choice, or a file's, and is kept.
+    if (this.ui.getSnapshot().unit !== this.#partUnit?.drawn) this.#partUnit = undefined;
     const current = this.#currentSettings();
     const same =
       current.toggles === kept.toggles &&
@@ -497,17 +504,32 @@ export class CadApp {
 
   /**
    * Draws the part a link asked for, once the app has started. While a kept
-   * drawing is offered back it waits: the autosave would write the part over
-   * it. Discarded, the part is drawn; recovered, the user has their drawing.
+   * drawing is offered back it waits, and the offer says so. Discarded, the
+   * part is drawn; recovered, the user has their drawing.
    */
   openPart(part: readonly Run[]): void {
+    if (this.#failed) return;
     if (this.#recoverable) {
-      this.#part = part;
+      this.#part = { runs: part, at: this.engine.uiState().revision };
+      this.#offerRecovery(this.#recoverable);
       return;
     }
+    const own = this.ui.getSnapshot().unit;
     for (const [command, ...answers] of part) this.run(command, ...answers);
     this.run("ZOOM", "Extents");
     this.#partRevision = this.engine.uiState().revision;
+    this.#partUnit = { drawn: this.ui.getSnapshot().unit, own };
+  }
+
+  #offerRecovery({ name, savedAt }: AutosaveRecord): void {
+    this.ui.setRecovery({ name, savedAt, partWaits: this.#part !== undefined });
+  }
+
+  /** The user drew or opened something meanwhile: the part would land in it, so it is let go. */
+  #dropOvertakenPart(): void {
+    if (!this.#part || this.engine.uiState().revision === this.#part.at) return;
+    this.#part = undefined;
+    if (this.#recoverable) this.#offerRecovery(this.#recoverable);
   }
 
   /** Recovering is a normal open: the kept drawing replaces the current one. */
@@ -527,12 +549,13 @@ export class CadApp {
 
   /** The kept drawing is not wanted: it goes, and the slot is free. */
   discardRecovery(): void {
+    if (!this.#failed) this.#dropOvertakenPart();
     this.#recoverable = undefined;
     this.ui.setRecovery(undefined);
     void this.#host.autosave.clear().catch(() => undefined);
     const part = this.#part;
     this.#part = undefined;
-    if (part) this.openPart(part);
+    if (part) this.openPart(part.runs);
   }
 
   /** Counts the first change the user makes; opening a file, or a link's part, is none. */
@@ -550,6 +573,7 @@ export class CadApp {
       this.ui.refresh(this.engine);
       this.#keepSettings();
       this.#resumeMacro();
+      this.#dropOvertakenPart();
       this.#countFirstDraw();
     }
     if (dirty & RENDER_FLAGS) this.#render?.();
@@ -560,6 +584,9 @@ export class CadApp {
   #scheduleAutosave(): void {
     const state = this.engine.uiState();
     if (!state.unsavedChanges || state.revision === this.#keptRevision) return;
+    // A link's part, untouched, is its link's to make again: kept, it would
+    // be offered back in the way of the next one.
+    if (state.revision === this.#partRevision) return;
     this.#cancelAutosave?.();
     this.#cancelAutosave = this.#timer(() => {
       this.#cancelAutosave = undefined;

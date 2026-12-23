@@ -90,6 +90,11 @@ test("a missing or impossible number is asked for by name", () => {
   expect(refusal({ ...f, count: 2.5 })).toContain("number of holes");
   expect(refusal({ ...f, count: 1 })).toContain("number of holes");
   expect(refusal({ ...f, outer: Infinity })).toContain("too large");
+  expect(refusal({ ...f, hole: 5e-10 })).toContain("too small");
+});
+
+test("a cut the engine refuses gives no file, rather than one without it", () => {
+  expect(() => flangeDxf({ ...DEFAULTS.mm, hole: 5e-10 })).toThrow("CIRCLE refused");
 });
 
 test("the figures a shop quotes from", () => {

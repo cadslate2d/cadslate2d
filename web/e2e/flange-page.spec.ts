@@ -72,6 +72,63 @@ test("the unit changes the example, and never the user's own numbers", async ({ 
   await expect(page.getByLabel("Outside diameter")).toHaveValue("7");
 });
 
+test("back from the app, the page shows, opens, and refuses what its fields say", async ({
+  page,
+}) => {
+  await page.goto(PAGE);
+  const edit = page.getByRole("link", { name: "Edit it in CadSlate2D" });
+  await page.getByLabel("Outside diameter").fill("300");
+  await edit.click();
+  await expect(prompt(page)).toHaveText("Command:");
+  await page.goBack();
+  // The browser fills the field in again; the rest has to follow it.
+  await expect(page.getByLabel("Outside diameter")).toHaveValue("300");
+  await expect(edit).toHaveAttribute("href", "../#flange=300,50,110,8,12,mm");
+  await expect(page.locator("#figures")).toContainText("Cut length 1401.2 mm");
+
+  await page.getByLabel("Outside diameter").fill("100");
+  await page.getByRole("link", { name: "Commands" }).click();
+  await page.waitForURL("**/commands/");
+  await page.goBack();
+  await expect(page.getByLabel("Outside diameter")).toHaveValue("100");
+  await expect(page.getByRole("status")).toContainText("break the outside edge");
+  await expect(downloadButton(page)).toBeDisabled();
+});
+
+test("a flange changed on the page and opened again is the one drawn", async ({ page }) => {
+  await withoutFilePickers(page);
+  await page.goto(PAGE);
+  const edit = page.getByRole("link", { name: "Edit it in CadSlate2D" });
+  await edit.click();
+  await expect(logLines(page).filter({ hasText: "CIRCLE" }).first()).toBeAttached();
+  // Past the autosave's pause: the first flange is not kept in the way.
+  await page.waitForTimeout(1500);
+  await page.goto(PAGE);
+  await page.getByLabel("Number of holes").fill("6");
+  await edit.click();
+  await expect(logLines(page).filter({ hasText: "CIRCLE" }).first()).toBeAttached();
+  await expect(page.getByTestId("recovery")).toHaveCount(0);
+  const file = await downloadFrom(page, () => enter(page, "DXFOUT"));
+  expect(circlesIn(file.text)).toBe(8);
+});
+
+test("a kept drawing is offered before the flange, and says what becomes of it", async ({
+  page,
+}) => {
+  await withoutFilePickers(page);
+  await page.goto("./");
+  await expect(prompt(page)).toHaveText("Command:");
+  await enter(page, "LINE", "0,0", "100,50", "");
+  await page.waitForTimeout(1500);
+  await page.goto(PAGE);
+  await page.getByRole("link", { name: "Edit it in CadSlate2D" }).click();
+  const offer = page.getByTestId("recovery");
+  await expect(offer).toContainText("The part you asked for has not been drawn.");
+  await offer.getByRole("button", { name: "Discard" }).click();
+  const file = await downloadFrom(page, () => enter(page, "DXFOUT"));
+  expect(circlesIn(file.text)).toBe(10);
+});
+
 test("the flange opens in the app, where it can be changed and saved", async ({ page }) => {
   await withoutFilePickers(page);
   await page.goto(PAGE);

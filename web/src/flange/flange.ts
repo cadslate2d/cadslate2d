@@ -27,13 +27,15 @@ export const DEFAULTS: Record<Unit, Flange> = {
 
 /** The most holes FLANGE makes (`MAX_HOLES` in cad-document's generate.rs). */
 const MAX_HOLES = 1000;
+/** Finer than any machine cuts, and well above what `typed` rounds away. */
+const MIN_SIZE = 0.001;
 /** Far past any sheet, and well inside what the command line reads. */
 const MAX_SIZE = 100_000;
 
 /** Between the centres of two holes beside each other. */
 const spacing = (f: Flange): number => f.pitch * Math.sin(Math.PI / f.count);
 
-/** Why the numbers make no flange, or `undefined` when they do: FLANGE's own rules, held alike by a test. */
+/** Why the numbers make no flange, or `undefined` when they do: FLANGE's own rules, held alike by a test, within the sizes a machine cuts. */
 export function refusal(f: Flange): string | undefined {
   const sizes = [
     [f.outer, "outside diameter"],
@@ -43,6 +45,7 @@ export function refusal(f: Flange): string | undefined {
   ] as const;
   for (const [value, name] of sizes) {
     if (!(value > 0)) return `Enter the ${name}: a number above zero.`;
+    if (value < MIN_SIZE) return `The ${name} is too small.`;
     if (value > MAX_SIZE) return `The ${name} is too large.`;
   }
   if (!Number.isInteger(f.count) || f.count < 2 || f.count > MAX_HOLES)

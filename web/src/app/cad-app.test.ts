@@ -390,6 +390,7 @@ describe("autosave and recovery", () => {
     expect(app.ui.getSnapshot().recovery).toEqual({
       name: "plan.dxf",
       savedAt: 1_700_000_000_000,
+      partWaits: false,
     });
     expect(segmentCount()).toBe(0);
 
@@ -1578,6 +1579,7 @@ describe("a part a link asked for", () => {
     expect(arcs(h)).toBe(0);
     expect(h.host.autosave.saves).toBe(0);
     expect(h.host.autosave.record?.name).toBe("plan.dxf");
+    expect(h.app.ui.getSnapshot().recovery?.partWaits).toBe(true);
 
     h.app.discardRecovery();
     await h.tick();
@@ -1593,6 +1595,73 @@ describe("a part a link asked for", () => {
     await h.tick();
     expect(arcs(h)).toBe(0);
     expect(h.segmentCount()).toBe(1);
+  });
+
+  test("is not drawn into what the user drew or opened while it waited", async () => {
+    const drew = (h: ReturnType<typeof harness>) => h.enter("L", "0,0", "100,50", "");
+    const opened = (h: ReturnType<typeof harness>) => {
+      h.host.files.fileToPick = { name: "other.dxf", bytes: encode(cleanFile) };
+      h.enter("OPEN");
+    };
+    for (const act of [drew, opened]) {
+      const h = harness();
+      h.host.autosave.record = kept();
+      await h.app.start();
+      h.app.openPart(commands(DEFAULTS.in));
+      act(h);
+      await h.tick();
+      expect(h.app.ui.getSnapshot().recovery?.partWaits).toBe(false);
+      const unit = h.app.ui.getSnapshot().unit;
+      h.app.discardRecovery();
+      await h.tick();
+      expect(arcs(h)).toBe(0);
+      expect(h.segmentCount()).toBe(1);
+      expect(h.app.ui.getSnapshot().unit).toBe(unit);
+    }
+
+    // Discarded before a frame has told the shell of the change.
+    const h = harness();
+    h.host.autosave.record = kept();
+    await h.app.start();
+    h.app.openPart(PART);
+    drew(h);
+    h.app.discardRecovery();
+    await h.tick();
+    expect(arcs(h)).toBe(0);
+  });
+
+  // Kept, it was offered back in the way of the next flange the page opened.
+  test("is kept in the browser only once the user has changed it", async () => {
+    const h = harness();
+    await h.app.start();
+    h.app.openPart(PART);
+    await h.tick();
+    await h.elapse();
+    expect(h.host.autosave.saves).toBe(0);
+    h.enter("L", "0,0", "100,50", "");
+    await h.tick();
+    await h.elapse();
+    expect(h.host.autosave.saves).toBe(1);
+    expect(h.decode(h.host.autosave.record)).toContain("CIRCLE");
+  });
+
+  test("does not change the unit kept for the user's next drawing", async () => {
+    const h = harness();
+    h.host.settings.kept = { unit: "mm" };
+    await h.app.start();
+    h.app.openPart(commands(DEFAULTS.in));
+    await h.tick();
+    expect(h.app.ui.getSnapshot().unit).toBe("in");
+    // Another setting is kept, and the user's unit with it.
+    h.app.setTheme("light");
+    expect(h.host.settings.kept).toMatchObject({ theme: "light", unit: "mm" });
+    // A unit the user sets is theirs, the part's own too.
+    h.enter("UNITS", "CM");
+    await h.tick();
+    expect(h.host.settings.kept.unit).toBe("cm");
+    h.enter("UNITS", "IN");
+    await h.tick();
+    expect(h.host.settings.kept.unit).toBe("in");
   });
 });
 
