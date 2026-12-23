@@ -21,7 +21,7 @@ test("NEW asks before discarding, then starts an empty untitled drawing", async 
 
   page.once("dialog", (dialog) => void dialog.accept());
   await enter(page, "QNEW");
-  await expect(page).toHaveTitle("CadSlate2D");
+  await expect(page).toHaveTitle(/^CadSlate2D — /);
   await expect(logLines(page).filter({ hasText: "Unknown command" })).toHaveCount(0);
 
   const file = await downloadFrom(page, () => enter(page, "DXFOUT"));

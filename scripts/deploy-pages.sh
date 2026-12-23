@@ -18,6 +18,10 @@ grep -q 'http-equiv="Content-Security-Policy"' "$dist/index.html" || {
   echo "$dist/index.html has no content-security policy: not the production build." >&2
   exit 1
 }
+[ -f "$dist/sitemap.xml" ] || {
+  echo "$dist has no sitemap.xml: built without VITE_SITE_URL, so not the official site's build." >&2
+  exit 1
+}
 # What the published app reads, for the AI service's deploy to wait on:
 # the service goes to production only once the app reads the intent
 # version it writes (#347).

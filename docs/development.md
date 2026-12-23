@@ -73,7 +73,9 @@ See [`CONTRIBUTING.md`](../CONTRIBUTING.md): start from an issue, run `make chec
 
 The production build carries a content-security policy in its page: scripts and WebAssembly from its own origin, connections only to it and to the AI service its build names (`VITE_AI_SERVICE_URL`). `web/e2e/security.spec.ts` fails on any violation.
 
-The official app is published from `main` to Cloudflare Pages, at cadslate2d.com, by CI's `publish` job (`scripts/deploy-pages.sh`). The job runs once the repository has the secret `CLOUDFLARE_API_TOKEN` and the variable `CLOUDFLARE_ACCOUNT_ID`; until then it says so and passes. The variable `AI_SERVICE_URL` names the production AI service, `https://api.cadslate2d.com` by default.
+The build renders a few documents of `docs/` as static pages beside the app — `dwg-editor/`, `commands/`, `ai-assistant/` — for readers and search engines that see no canvas, and a `404.html`; `web/site-pages.ts` lists them, and edits to those documents are edits to the site. A build with `VITE_SITE_URL=https://…` is the official site's: it also has canonical links, `robots.txt`, and `sitemap.xml`. Leave the variable unset for a copy hosted elsewhere. `web/e2e/site-pages.spec.ts` checks them.
+
+The official app is published from `main` to Cloudflare Pages, at cadslate2d.com, by CI's `publish` job (`scripts/deploy-pages.sh`). The job runs once the repository has the secret `CLOUDFLARE_API_TOKEN` and the variable `CLOUDFLARE_ACCOUNT_ID`; until then it says so and passes. The variable `AI_SERVICE_URL` names the production AI service, `https://api.cadslate2d.com` by default, and `SITE_URL` the site, `https://cadslate2d.com` by default.
 
 ## Repository layout
 
@@ -95,6 +97,7 @@ web/
   src/app/        CadApp, frame loop, UI store, key routing, host services
   src/renderer/   WebGL2 adapter (the only code that touches WebGL)
   src/ui/         React shell and theme tokens
+  site-pages.ts   the build step that renders docs/ into the site's static pages, styled by site/
   e2e/            Playwright tests and the plain static server they run against
   bench/          Browser measurements, run on demand
 scripts/          build-wasm.sh, check.sh, check-boundaries.sh, stress.sh, fuzz.sh, dwg-sweep.sh, dwg-check.sh

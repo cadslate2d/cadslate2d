@@ -22,7 +22,7 @@ test("the M18 scenario: a plate drafted through the menus alone, then saved", as
 
   // 1. A new drawing, and a layer for it, from File and Format.
   await chooseMenu(page, "File", "New...");
-  await expect(page).toHaveTitle("CadSlate2D");
+  await expect(page).toHaveTitle(/^CadSlate2D — /);
   await chooseMenu(page, "Format", "Layer...");
   await enter(page, "N", "PLATE", "S", "PLATE", "");
 

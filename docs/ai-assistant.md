@@ -2,6 +2,8 @@
 
 Describe what to draw or change, in plain words, in any language; the assistant answers with a drawing you can accept, reject, or refine. It is one more way to type commands — the same commands the command line, the menus, and the toolbar run — and nothing else in CadSlate2D depends on it ([ADR-0037](adr/0037-ai-input-method.md)).
 
+![A pump set's specification sheet, asked for in one request: four views, a section, a bill of materials, balloons, notes, and a title block](images/ai-sheet.png)
+
 ## How it works
 
 1. **You ask.** The panel (View › AI Assistant, open by default) takes a request: a thing to draw, a change to the selected objects, a revision of what it just proposed.

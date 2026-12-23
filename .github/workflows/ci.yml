@@ -71,12 +71,14 @@ jobs:
           if-no-files-found: error
 
       # What cadslate2d.com serves: the app built with the production AI
-      # service's address (the repository variable AI_SERVICE_URL).
+      # service's address (the repository variable AI_SERVICE_URL) and the
+      # site's own (SITE_URL), for its canonical links and sitemap.
       - name: Build the published bundle
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: pnpm --dir web build
         env:
           VITE_AI_SERVICE_URL: ${{ vars.AI_SERVICE_URL || 'https://api.cadslate2d.com' }}
+          VITE_SITE_URL: ${{ vars.SITE_URL || 'https://cadslate2d.com' }}
 
       - uses: actions/upload-artifact@v7
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
