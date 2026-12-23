@@ -197,6 +197,9 @@ export class CadApp {
 
   /** A part a link asked for, waiting while a kept drawing is offered back. */
   #part: readonly Run[] | undefined;
+  /** The revision that part made: a change past it is the user's. */
+  #partRevision: number | undefined;
+  #hasDrawn = false;
 
   constructor(engine: CadEngine, options: CadAppOptions = {}) {
     this.engine = engine;
@@ -504,6 +507,7 @@ export class CadApp {
     }
     for (const [command, ...answers] of part) this.run(command, ...answers);
     this.run("ZOOM", "Extents");
+    this.#partRevision = this.engine.uiState().revision;
   }
 
   /** Recovering is a normal open: the kept drawing replaces the current one. */
@@ -531,6 +535,14 @@ export class CadApp {
     if (part) this.openPart(part);
   }
 
+  /** Counts the first change the user makes; opening a file, or a link's part, is none. */
+  #countFirstDraw(): void {
+    if (this.#hasDrawn || !this.ui.getSnapshot().canUndo) return;
+    if (this.engine.uiState().revision === this.#partRevision) return;
+    this.#hasDrawn = true;
+    this.#host.count("first-draw");
+  }
+
   #onFrame(dirty: number): void {
     // The UI state first: drawing reads it — whether lineweights are shown —
     // and must see what this frame's input changed, not the frame before's.
@@ -538,6 +550,7 @@ export class CadApp {
       this.ui.refresh(this.engine);
       this.#keepSettings();
       this.#resumeMacro();
+      this.#countFirstDraw();
     }
     if (dirty & RENDER_FLAGS) this.#render?.();
     if (dirty & Dirty.Scene) this.#scheduleAutosave();
@@ -963,7 +976,7 @@ export class CadApp {
     const state = this.engine.uiState();
     const name = nameFor(state.documentName, "dxf").replace(/\.dxf$/, "");
     const file = state.paper ? `${name}-${state.space}.pdf` : `${name}.pdf`;
-    await this.#host.files.saveAs(file, pdf, PDF_MIME_TYPE);
+    if (await this.#host.files.saveAs(file, pdf, PDF_MIME_TYPE)) this.#host.count("export");
   }
 
   async #performSave(ask: boolean, format: DocumentFormat): Promise<void> {
@@ -987,6 +1000,7 @@ export class CadApp {
       ? known
       : await files.saveAs(nameFor(state.documentName, format), content, mimeType, format);
     if (!target) return;
+    this.#host.count("export");
     this.#target = files.writesBack ? target : undefined;
     this.loop.invalidate(this.engine.markExported(target.name, format));
     // The file holds the drawing now: a reload has nothing to recover.

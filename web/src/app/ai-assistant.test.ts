@@ -1,3 +1,4 @@
+import type { CountedEvent } from "./counted-events";
 import { describe, expect, test } from "vitest";
 import type { AiContext, ProposalSummary } from "../cad/engine";
 import {
@@ -128,6 +129,8 @@ class FakeHost implements AssistantHost {
     this.rejected += 1;
   }
   opened: string[] = [];
+  counted: CountedEvent[] = [];
+  count = (event: CountedEvent) => void this.counted.push(event);
   copied: string[] = [];
   refuseClipboard = false;
   async copyText(text: string) {
@@ -706,6 +709,8 @@ describe("plans (#9, ADR-0002)", () => {
     await assistant.ask("a two-bedroom house");
     await assistant.upgrade("year");
     expect(host.opened).toEqual(["https://checkout.stripe.test/year"]);
+    // The link's sign-in, and Checkout opened (ADR-0043).
+    expect(host.counted).toEqual(["ai-sign-in", "upgrade-open"]);
     // Back before paying: still Free, the refusal stays.
     await assistant.refresh();
     expect(assistant.getSnapshot().error?.kind).toBe("plan");

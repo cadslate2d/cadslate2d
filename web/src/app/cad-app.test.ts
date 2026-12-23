@@ -16,6 +16,7 @@ import type {
   FileContent,
   FileTarget,
 } from "./host-services";
+import type { CountedEvent } from "./counted-events";
 import { commands, DEFAULTS } from "../flange/flange";
 import { parseSettings, saveTypesFor } from "./host-services";
 import { PAUSE, SELECTION } from "./macro";
@@ -250,6 +251,8 @@ class FakeHost implements HostServices {
   confirmAnswer = true;
   confirmations: string[] = [];
   reloads = 0;
+  counted: CountedEvent[] = [];
+  count = (event: CountedEvent) => void this.counted.push(event);
 
   applyTheme(theme: Theme): void {
     this.themes.push(theme);
@@ -1590,5 +1593,51 @@ describe("a part a link asked for", () => {
     await h.tick();
     expect(arcs(h)).toBe(0);
     expect(h.segmentCount()).toBe(1);
+  });
+});
+
+// ADR-0043: events by name, and nothing of the drawing.
+describe("what is counted", () => {
+  test("the first change the user makes, once, and an export", async () => {
+    const h = harness();
+    await h.app.start();
+    await h.tick();
+    expect(h.host.counted).toEqual([]);
+    h.enter("L", "0,0", "100,50", "");
+    await h.tick();
+    h.enter("C", "10,10", "5");
+    await h.tick();
+    expect(h.host.counted).toEqual(["first-draw"]);
+    h.enter("DXFOUT");
+    await h.tick();
+    expect(h.host.counted).toEqual(["first-draw", "export"]);
+  });
+
+  test("a file opened or a link's part is no first drawing; a change to it is", async () => {
+    const h = harness();
+    h.host.files.fileToPick = { name: "plan.dxf", bytes: encode(cleanFile) };
+    h.enter("OPEN");
+    await h.tick();
+    expect(h.host.counted).toEqual([]);
+
+    const linked = harness();
+    await linked.app.start();
+    linked.app.openPart(commands(DEFAULTS.mm));
+    await linked.tick();
+    expect(linked.host.counted).toEqual([]);
+    linked.enter("C", "0,0", "5");
+    await linked.tick();
+    expect(linked.host.counted).toEqual(["first-draw"]);
+  });
+
+  test("an export the browser refused is not one", async () => {
+    const h = harness();
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    h.enter("L", "0,0", "100,50", "");
+    h.host.files.refusal = new Error("disk full");
+    h.enter("DXFOUT");
+    await h.tick();
+    vi.restoreAllMocks();
+    expect(h.host.counted).not.toContain("export");
   });
 });

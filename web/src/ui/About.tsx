@@ -1,6 +1,7 @@
 // Help › About (#247): a narrow dialog (§5) with the core's version, what
 // the program is, and what it does not do with a drawing.
 import { useEffect } from "react";
+import { COUNTS_EVENTS } from "../app/counts";
 
 export function About({ version, onClose }: { version: string; onClose: () => void }) {
   useEffect(() => {
@@ -26,7 +27,10 @@ export function About({ version, onClose }: { version: string; onClose: () => vo
       </p>
       <p className="about__line about__line--muted">
         Free software under the GNU Affero General Public License, version 3 or later. Drawings stay
-        in this browser and the files you choose: nothing is sent anywhere.
+        in this browser and the files you choose
+        {COUNTS_EVENTS
+          ? ". This site counts visits, first drawings, exports, sign-ins and upgrades, with nothing that identifies you or your drawing."
+          : ": nothing is sent anywhere."}
       </p>
       <p className="about__line about__line--muted">
         <a href="third-party-notices.txt" target="_blank" rel="noreferrer">

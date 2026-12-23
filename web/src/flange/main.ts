@@ -4,6 +4,7 @@
 import "../ui/theme.css";
 import "../../site/page.css";
 import "./flange.css";
+import { COUNTS_EVENTS, countEvent } from "../app/counts";
 import { DEFAULTS, cuts, figures, hashOf, refusal, type Flange, type Unit } from "./flange";
 
 const NUMBERS = ["outer", "bore", "pitch", "count", "hole"] as const;
@@ -101,6 +102,7 @@ form.addEventListener("submit", (event) => {
     .then(({ downloadFlange }) => downloadFlange(flange))
     .then(
       () => {
+        countEvent("flange-download");
         refresh();
         message.textContent ||= "The file is in your downloads.";
       },
@@ -112,4 +114,10 @@ form.addEventListener("submit", (event) => {
     );
 });
 
+openApp.addEventListener("click", () => countEvent("flange-open-app"));
+
+if (COUNTS_EVENTS)
+  byId<HTMLElement>("privacy").textContent +=
+    " This site counts visits and downloads, with nothing that identifies you.";
 refresh();
+countEvent("flange-visit");

@@ -77,6 +77,13 @@ The build renders a few documents of `docs/` as static pages beside the app — 
 
 The official app is published from `main` to Cloudflare Pages, at cadslate2d.com, by CI's `publish` job (`scripts/deploy-pages.sh`). The job runs once the repository has the secret `CLOUDFLARE_API_TOKEN` and the variable `CLOUDFLARE_ACCOUNT_ID`; until then it says so and passes. The variable `AI_SERVICE_URL` names the production AI service, `https://api.cadslate2d.com` by default, and `SITE_URL` the site, `https://cadslate2d.com` by default.
 
+The published site can count events ([ADR-0043](adr/0043-event-counts.md)), and is off until both of these are done:
+
+1. In the Cloudflare dashboard, the Pages project `cadslate2d` gets an Analytics Engine binding: variable `COUNTS`, dataset `cadslate2d_counts`.
+2. The repository variable `COUNT_EVENTS` is set to `on`, and `main` is published again.
+
+`scripts/counts.sh [DAYS]` prints the counts per day, with a token that has "Account Analytics: Read".
+
 ## Repository layout
 
 ```text
@@ -101,7 +108,8 @@ web/
   site-pages.ts   the build step that renders docs/ into the site's static pages, styled by site/
   e2e/            Playwright tests and the plain static server they run against
   bench/          Browser measurements, run on demand
-scripts/          build-wasm.sh, check.sh, check-boundaries.sh, stress.sh, fuzz.sh, dwg-sweep.sh, dwg-check.sh
+functions/        The site's Cloudflare Pages Functions: /count (ADR-0043)
+scripts/          build-wasm.sh, check.sh, check-boundaries.sh, stress.sh, fuzz.sh, dwg-sweep.sh, dwg-check.sh, counts.sh
 Makefile          shortcuts for the everyday commands; `make` lists them
 test-data/        DXF and DWG fixtures, geometry regression cases, the intent schema, the AI corpus, test pictures, screenshots
 benches/          cad-benchmarks crate: drawing generator and criterion benchmarks

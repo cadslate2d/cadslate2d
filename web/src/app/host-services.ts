@@ -5,6 +5,7 @@
 import { DOCUMENT_FORMATS, type DocumentFormat } from "../cad/engine";
 import { browserPdfReader } from "../renderer/pdf-reader";
 import { browserPictureDecoder } from "../renderer/picture-decoder";
+import { countEvent, type Count } from "./counts";
 import type { PdfReader, PictureDecoder } from "./pictures";
 
 /** A file the browser can find again: its name, and its handle when the browser gives one. */
@@ -112,6 +113,8 @@ export interface HostServices {
   applyTheme(theme: Theme): void;
   /** Loads the page afresh: a new engine, and the kept drawing offered back. */
   reload(): void;
+  /** Adds one to an event the site counts, if it does (ADR-0043). */
+  readonly count: Count;
 }
 
 // ── files: the universal path ──
@@ -407,4 +410,5 @@ export const browserHost: HostServices = {
     document.documentElement.dataset.theme = theme;
   },
   reload: () => window.location.reload(),
+  count: countEvent,
 };

@@ -6,6 +6,7 @@
 // the session token, nothing of the drawing: the proposal lives in the engine's session, the context is read
 // from the engine when the user is asked about it and dropped after.
 
+import type { Count } from "./counts";
 import type { AiContext, ProposalSummary } from "../cad/engine";
 import {
   AiError,
@@ -38,6 +39,8 @@ export interface AssistantHost {
   openPage(url: string): void;
   /** Puts `text` on the system clipboard: a request or a reply, copied. */
   copyText(text: string): Promise<void>;
+  /** Adds one to an event the site counts, if it does (ADR-0043). */
+  readonly count: Count;
 }
 
 /** Somewhere to keep the session between visits: `localStorage`, or a map in tests. */
@@ -252,6 +255,7 @@ export class AiAssistant {
     try {
       if (token) {
         const opened = await this.client.openSession(token);
+        this.host.count("ai-sign-in");
         this.#keep(opened);
       } else {
         const text = this.store.get();
@@ -309,7 +313,11 @@ export class AiAssistant {
     const { client } = this;
     if (!client || !this.#kept) return;
     const session = this.#kept.session;
-    await this.#openPage(() => client.checkout(session, interval));
+    await this.#openPage(async () => {
+      const url = await client.checkout(session, interval);
+      this.host.count("upgrade-open");
+      return url;
+    });
   }
 
   /** Opens the billing portal — the card, invoices, cancelling — beside the app. */

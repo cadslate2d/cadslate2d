@@ -31,6 +31,7 @@ import { Divider, sizeStyle, usePanelSizes, WidthHandle, type DockedPanel } from
 import { AiAssistant, browserSessionStore } from "../app/ai-assistant";
 import { httpAiClient, REQUEST_IMAGE_SIDE } from "../app/ai-client";
 import { AI_SERVICE_URL } from "../app/ai-service";
+import { countEvent } from "../app/counts";
 import { commands, flangeIn } from "../flange/flange";
 import { StatusBar } from "./StatusBar";
 import { TextEditor } from "./TextEditor";
@@ -59,6 +60,7 @@ function assistantFor(app: CadApp): AiAssistant {
       // Beside the app, so the drawing in this tab is not left (ADR-0002).
       openPage: (url) => void window.open(url, "_blank", "noopener"),
       copyText: (text) => navigator.clipboard.writeText(text),
+      count: countEvent,
     },
     AI_SERVICE_URL ? httpAiClient(AI_SERVICE_URL) : undefined,
     browserSessionStore,
@@ -112,6 +114,7 @@ export function App() {
         if (cancelled) return;
         const cad = new CadApp(new CadEngine());
         app = cad;
+        countEvent("app-visit");
         const assistant = assistantFor(app);
         setCore({ status: "ready", app, assistant, version: coreVersion() });
         // A drawing kept by a tab that closed before exporting is offered back.

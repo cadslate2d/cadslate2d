@@ -79,6 +79,8 @@ jobs:
         env:
           VITE_AI_SERVICE_URL: ${{ vars.AI_SERVICE_URL || 'https://api.cadslate2d.com' }}
           VITE_SITE_URL: ${{ vars.SITE_URL || 'https://cadslate2d.com' }}
+          # "on" once the counts have somewhere to go (ADR-0043, docs/development.md).
+          VITE_COUNT_EVENTS: ${{ vars.COUNT_EVENTS }}
 
       - uses: actions/upload-artifact@v7
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
