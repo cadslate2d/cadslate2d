@@ -558,9 +558,14 @@ export class CadApp {
     if (part) this.openPart(part.runs);
   }
 
-  /** Counts the first change the user makes; opening a file, or a link's part, is none. */
+  /**
+   * Counts the first change the user makes; opening a file, or a link's
+   * part, is none. Nor is taking that part back: something to redo means
+   * the last step was an undo, as a change leaves nothing to redo.
+   */
   #countFirstDraw(): void {
-    if (this.#hasDrawn || !this.ui.getSnapshot().canUndo) return;
+    const { canUndo, canRedo } = this.ui.getSnapshot();
+    if (this.#hasDrawn || !canUndo || canRedo) return;
     if (this.engine.uiState().revision === this.#partRevision) return;
     this.#hasDrawn = true;
     this.#host.count("first-draw");

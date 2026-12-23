@@ -1699,6 +1699,19 @@ describe("what is counted", () => {
     expect(linked.host.counted).toEqual(["first-draw"]);
   });
 
+  test("taking a link's part back is no first drawing; a change after it is", async () => {
+    const h = harness();
+    await h.app.start();
+    h.app.openPart(commands(DEFAULTS.mm));
+    await h.tick();
+    h.enter("U");
+    await h.tick();
+    expect(h.host.counted).toEqual([]);
+    h.enter("C", "0,0", "5");
+    await h.tick();
+    expect(h.host.counted).toEqual(["first-draw"]);
+  });
+
   test("an export the browser refused is not one", async () => {
     const h = harness();
     vi.spyOn(console, "error").mockImplementation(() => undefined);

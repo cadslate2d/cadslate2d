@@ -23,9 +23,20 @@ type Asks = Pick<Navigator, "doNotTrack"> & { readonly globalPrivacyControl?: bo
 export const asksNotToBeTracked = (browser: Asks): boolean =>
   browser.globalPrivacyControl === true || browser.doNotTrack === "1";
 
-export const countEvent: Count = counter(
-  COUNTS_EVENTS && !asksNotToBeTracked(navigator),
-  // The site's own origin (functions/count.ts). A beacon outlives the page
-  // it is sent from, and nothing waits for it or hears that it failed.
-  (event) => void navigator.sendBeacon("/count", event),
+/**
+ * Sends to the site's own origin (functions/count.ts). A beacon outlives the
+ * page it is sent from, and nothing waits for it or hears that it failed —
+ * nor that there is none, where an extension took it away: no count is worth
+ * stopping the app for.
+ */
+export function sendEvent(event: CountedEvent, browser: Pick<Navigator, "sendBeacon">): void {
+  try {
+    browser.sendBeacon("/count", event);
+  } catch {
+    // Not counted.
+  }
+}
+
+export const countEvent: Count = counter(COUNTS_EVENTS && !asksNotToBeTracked(navigator), (event) =>
+  sendEvent(event, navigator),
 );
