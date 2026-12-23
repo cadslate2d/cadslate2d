@@ -33,15 +33,33 @@ The plan of record is the set of GitHub milestones and issues, in number order. 
 | M24 — General-Purpose Drawings | Complete and closed ([review](reviews/m24-exit-review.md)): isometric drafting, a plan's elevations and sections, a part's orthographic and section views, title blocks, and staircases — 2D views drawn by generators from descriptions, nothing 3D kept ([ADR-0040](adr/0040-general-purpose-drawings.md), accepted); by command and through the AI, at a new corpus level, L4. |
 | M25 — Composed Sheets | Complete and closed ([review](reviews/m25-exit-review.md)): sheets composed by operations that place and tie their parts — views aligned by projection, datums shared across them, details at their own scale, sections marked, a bill of materials and balloons, chains and notes — while the model draws inside each view, and the engine's review asks it again ([ADR-0041](adr/0041-composed-sheets.md), accepted after two reviews); a new corpus level, L5, judged four ways. |
 | M26 — Checked Answers | Complete and closed ([review](reviews/m26-exit-review.md)): an AI answer held to the request it answers — a sheet's requirements checked item by item and the trail shown under each proposal (#362, #363) — the instructions as a core and packs chosen per request, measured against one prompt of every pack (#364, [ADR-0037](adr/0037-ai-input-method.md)), and a corpus level, L6, of requests whose right answer is a question or a flagged conflict (#365). |
+| M27 — Drawings from Images | Complete and closed ([review](reviews/m27-exit-review.md)): an image in the drawing as an underlay — attached, placed, kept in its DXF, plotted — and an image with an AI request: a photo of a sketch, a scan, or a PDF page drawn to the sizes it writes, previewed over the image, sent only with consent and never stored by the service ([ADR-0042](adr/0042-drawings-from-images.md), accepted after its spike); a corpus level, L7. |
 
 ## What is planned next
 
-Filed on 2026-10-18 and 2026-10-19, and since. The open-source release needs a person. M27 was planned with the maintainer on 2026-11-24, and its ADR accepted the same day after its spike.
+Filed on 2026-10-18 and 2026-10-19, and since. The open-source release needs a person. No milestone of new features is planned after M27: the next is chosen with the maintainer.
 
 | Milestone | What | Epic |
 | --- | --- | --- |
-| M27 — Drawings from Images | An image in the drawing as an underlay — attached, placed, saved in its DXF, plotted — and an image with an AI request: a photo of a hand sketch, a scanned plan, or a PDF page drawn to the sizes it writes, previewed over the image, the image sent only with consent and never stored by the service ([ADR-0042](adr/0042-drawings-from-images.md), accepted). Order of work: the ADR and a spike (#523), the image entity and a fourth instance kind (#524), the commands (#525), DXF (#526), plotting (#527), PDF pages (#528), the AI's attachment and `underlay` (#529), L7 (#530), the exit (#531). | #366 |
 | Open Source Release | The main repository public under a licence decided by ADR (§44), with a trademark, a contributor agreement, audited history, dependencies, and assets, and the service kept private. Done before the repository goes public; independent of the milestones above. | #291 |
+
+## M27, Drawings from Images
+
+An image under the drawing, and an image with a request. Planned with the maintainer on 2026-11-24 from #366: photos, scans, and PDF pages; the image kept in the drawing and never stored by the service.
+
+### Order of work
+
+1. **The ADR and a spike** (#523): [ADR-0042](adr/0042-drawings-from-images.md), the configured model measured on twelve images before anything was built.
+2. **Images in the drawing** (#524): a definition table, the image entity whose geometry is its frame, a fourth committed instance kind.
+3. **The commands** (#525): `IMAGEATTACH`, `IMAGE`, `IMAGEADJUST`, `IMAGEFRAME`; the browser makes every image.
+4. **DXF** (#526): `IMAGE` and `IMAGEDEF` with a copy of the picture, a drawing whole in one file.
+5. **Paper** (#527): `PLOT` embeds each picture as it is held.
+6. **PDF pages** (#528): drawn in the browser by pdf.js.
+7. **The AI** (#529): an image with a request, consent, the `underlay` operation, the preview over the image.
+8. **L7** (#530): drawings from images, judged on sizes, structure, dimensions, and placement.
+9. **The exit** (#531): `web/e2e/m27-scenario.spec.ts` and [the review](reviews/m27-exit-review.md).
+
+M27 is closed.
 
 ## M26, Checked Answers
 

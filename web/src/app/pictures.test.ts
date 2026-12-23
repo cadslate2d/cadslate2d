@@ -114,4 +114,14 @@ describe("pictures", () => {
     const samples = unfiltered(await inflate(found.get("IDAT") ?? new Uint8Array()), 4, 1);
     expect([...samples]).toEqual(Array.from({ length: 12 }, (_, i) => i * 20));
   });
+
+  test("a scan's grey a level off after its colour profile is still grey; two levels is colour", async () => {
+    const near = new Uint8ClampedArray([208, 209, 208, 255, 0, 0, 0, 255]);
+    const found = chunks(await encodePng(near, 2, 1));
+    expect(found.get("IHDR")?.[9]).toBe(0);
+    const samples = unfiltered(await inflate(found.get("IDAT") ?? new Uint8Array()), 2, 1);
+    expect([...samples]).toEqual([209, 0]);
+    const tinted = new Uint8ClampedArray([208, 210, 208, 255, 0, 0, 0, 255]);
+    expect(chunks(await encodePng(tinted, 2, 1)).get("IHDR")?.[9]).toBe(2);
+  });
 });

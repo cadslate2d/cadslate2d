@@ -25,11 +25,11 @@ checksum = "1fd0f2584146f6f2ef48085050886acf353beff7305ebd1ae69500e27c67f64b"
 
 [[package]]
 name = "cad-core"
-version = "0.3.1"
+version = "0.4.0"
 
 [[package]]
 name = "cad-document"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "cad-core",
  "cad-geometry",
@@ -39,7 +39,7 @@ dependencies = [
 
 [[package]]
 name = "cad-dwg"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "cad-core",
  "cad-document",
@@ -48,7 +48,7 @@ dependencies = [
 
 [[package]]
 name = "cad-dxf"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "cad-core",
  "cad-document",
@@ -69,7 +69,7 @@ dependencies = [
 
 [[package]]
 name = "cad-geometry"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "cad-core",
  "robust",
@@ -77,14 +77,14 @@ dependencies = [
 
 [[package]]
 name = "cad-input"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "cad-core",
 ]
 
 [[package]]
 name = "cad-intent"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "cad-core",
  "serde",
@@ -93,7 +93,7 @@ dependencies = [
 
 [[package]]
 name = "cad-text"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "cad-core",
 ]

@@ -250,7 +250,10 @@ async function deflate(bytes: Uint8Array): Promise<Uint8Array> {
 /**
  * An opaque 8-bit PNG of RGBA `pixels`, `width` × `height`: grey when every
  * pixel is, colour otherwise, its alpha dropped — the pixels are drawn
- * over white already. What the engine takes as a PNG (ADR-0042 §3).
+ * over white already. What the engine takes as a PNG (ADR-0042 §3). A pixel
+ * whose colours are one level apart is grey, and its green taken: Chromium
+ * converts a scan's grey colour profile that nearly, which no eye sees and
+ * which stored the scan as colour (#531).
  */
 export async function encodePng(
   pixels: Uint8ClampedArray,
@@ -261,12 +264,16 @@ export async function encodePng(
   let grey = true;
   for (let i = 0; i < count && grey; i += 1) {
     const at = i * 4;
-    grey = pixels[at] === pixels[at + 1] && pixels[at] === pixels[at + 2];
+    const red = pixels[at] ?? 0;
+    const green = pixels[at + 1] ?? 0;
+    const blue = pixels[at + 2] ?? 0;
+    grey = Math.max(red, green, blue) - Math.min(red, green, blue) <= 1;
   }
   const channels = grey ? 1 : 3;
   const samples = new Uint8Array(count * channels);
   for (let i = 0; i < count; i += 1) {
-    for (let c = 0; c < channels; c += 1) samples[i * channels + c] = pixels[i * 4 + c] ?? 0;
+    if (grey) samples[i] = pixels[i * 4 + 1] ?? 0;
+    else for (let c = 0; c < 3; c += 1) samples[i * 3 + c] = pixels[i * 4 + c] ?? 0;
   }
   const header = new Uint8Array(13);
   const view = new DataView(header.buffer);

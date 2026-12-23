@@ -31,8 +31,9 @@ const CORPUS = new URL("../../test-data/ai/", import.meta.url);
 
 /**
  * The corpus's recorded answers, every level's, by prompt: the model's last
- * attempt at each. Not those to a request with a picture (L7, #530): its
- * prompt alone does not say what was asked.
+ * attempt at each. A request with a picture (L7, #530) is found by the
+ * prompt and `pictureKind` together: its prompt alone does not say what
+ * was asked.
  */
 const recorded: ReadonlyMap<string, Answer> = new Map(
   readdirSync(CORPUS, { withFileTypes: true })
@@ -44,18 +45,18 @@ const recorded: ReadonlyMap<string, Answer> = new Map(
     .map(
       (line) =>
         JSON.parse(line) as {
-          request: { prompt: string; image?: unknown };
+          request: { prompt: string; image?: PictureKind };
           raw: { content: string }[];
           explanation?: { content: string };
         },
     )
-    .filter((recording) => !recording.request.image)
     .map((recording) => {
       const answer = JSON.parse(recording.raw.at(-1)?.content ?? "{}") as Answer;
       const explanation = recording.explanation
         ? (JSON.parse(recording.explanation.content) as { reply: string }).reply
         : undefined;
-      return [recording.request.prompt, { ...answer, explanation }] as const;
+      const { prompt, image } = recording.request;
+      return [answerKey(prompt, image && pictureKind(image)), { ...answer, explanation }] as const;
     }),
 );
 
@@ -66,6 +67,21 @@ const recorded: ReadonlyMap<string, Answer> = new Map(
  */
 export function recordedAnswer(prompt: string): Answer | undefined {
   return recorded.get(prompt);
+}
+
+interface PictureKind {
+  media_type: string;
+  width: number;
+  height: number;
+}
+
+/**
+ * A picture's format and size: all a recording is matched by, since each
+ * browser compresses a photo its own way. A test that replays one checks
+ * the picture sent itself.
+ */
+function pictureKind({ media_type, width, height }: PictureKind): string {
+  return `${media_type} ${width}x${height}`;
 }
 
 export interface Interpreted {
@@ -121,9 +137,12 @@ export function pictureDigest(png: Buffer): string {
   return createHash("sha256").update(`${width}x${height}x${channels}:`).update(out).digest("hex");
 }
 
-/** What a request is answered by: its prompt, and the picture it went with, if one did. */
-export function answerKey(prompt: string, digest?: string): string {
-  return digest === undefined ? prompt : `${prompt}\n${digest}`;
+/**
+ * What a request is answered by: its prompt, and the picture it went with,
+ * if one did — its digest, or for a recorded answer its kind.
+ */
+export function answerKey(prompt: string, picture?: string): string {
+  return picture === undefined ? prompt : `${prompt}\n${picture}`;
 }
 
 /** What the stand-in holds; tests read and steer it. */
@@ -137,9 +156,9 @@ export class FakeAiService {
   readonly interpreted: Interpreted[] = [];
   /**
    * Answers that take the place of the recorded ones, by prompt — by
-   * `answerKey`, for a request with a picture (#529), which no recording
-   * answers: for a visual baseline, whose picture must not change each time
-   * the model words a reply differently.
+   * `answerKey` and `pictureDigest`, for a request with a PNG (#529): for a
+   * visual baseline, whose picture must not change each time the model
+   * words a reply differently.
    */
   readonly answers = new Map<string, Answer>();
   readonly outcomes: [number, string][] = [];
@@ -345,9 +364,12 @@ export class FakeAiService {
       }
       this.interpreted.push(body as unknown as Interpreted);
       const prompt = String(body["prompt"]);
-      const answer = image
-        ? this.answers.get(answerKey(prompt, pictureDigest(Buffer.from(image.data, "base64"))))
-        : (this.answers.get(prompt) ?? recorded.get(prompt));
+      const steered =
+        image?.media_type === "image/png"
+          ? answerKey(prompt, pictureDigest(Buffer.from(image.data, "base64")))
+          : answerKey(prompt, image && pictureKind(image));
+      const answer =
+        this.answers.get(steered) ?? recorded.get(answerKey(prompt, image && pictureKind(image)));
       if (!answer) return reply(503, { error: "The AI is not available right now." });
       const operations = (answer.intent as { operations?: { op: string }[] } | null)?.operations;
       if (!pro && operations?.some((operation) => operation.op === "floor_plan")) {
