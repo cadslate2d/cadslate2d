@@ -23,12 +23,16 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use cad_core::EntityId;
-use cad_document::{Color, Entity};
+use cad_document::{Color, Entity, ImageDef};
 use cad_intent::{Intent, parse};
 use serde_json::{Value, json};
 
 use crate::intent::RunError;
 use crate::testing::Harness;
+
+mod traced;
+
+pub use traced::{PLACEMENT, TracedWanted};
 
 /// What a case should come to.
 #[derive(Clone, Debug)]
@@ -59,6 +63,26 @@ pub enum Expected {
         wanted: Box<SheetWanted>,
         example: Intent,
     },
+    /// A drawing made from the case's image (ADR-0042 §8, #530) that has
+    /// what the image writes and shows, judged on four scores apart —
+    /// sizes, structure, dimensions, placement — all four to pass. The
+    /// example is a drawing that has them.
+    Traced {
+        wanted: Box<TracedWanted>,
+        example: Intent,
+    },
+}
+
+/// The image a case's request goes with (#530).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CaseImage {
+    /// Its file, beside the cases.
+    pub file: String,
+    /// The picture, as the engine holds it.
+    pub picture: ImageDef,
+    /// Whether the request sends it: a revision does not send again the
+    /// image of the request it revises, which the app still holds.
+    pub sent: bool,
 }
 
 /// What a composed sheet must hold. A view is matched by its kind —
@@ -640,6 +664,8 @@ pub struct Case {
     /// come, each wanted as one answer would be, and no two drawing the
     /// same. A case without it wants no options.
     pub options: Option<(usize, usize)>,
+    /// The image it is about, for a drawing from one (#530).
+    pub image: Option<CaseImage>,
 }
 
 /// What a case selects before its request.
@@ -686,12 +712,17 @@ impl Corpus {
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
         Ok(Self {
             level,
-            cases: Self::parse(&text)?,
+            cases: Self::parse_in(&text, directory)?,
         })
     }
 
-    /// The cases of a `cases.jsonl`.
+    /// The cases of a `cases.jsonl` whose requests go with no image.
     pub fn parse(text: &str) -> Result<Vec<Case>, String> {
+        Self::parse_in(text, Path::new(""))
+    }
+
+    /// The cases of a `cases.jsonl`, their images in `directory`.
+    pub fn parse_in(text: &str, directory: &Path) -> Result<Vec<Case>, String> {
         text.lines()
             .enumerate()
             .filter(|(_, line)| !line.trim().is_empty())
@@ -705,6 +736,10 @@ impl Corpus {
                         .ok_or_else(|| at(format!("no {key}")))
                 };
                 let expected = match (&case["expected"], &case["refused"]) {
+                    _ if case.get("traced").is_some() => Expected::Traced {
+                        wanted: Box::new(TracedWanted::read(&case["traced"]).map_err(at)?),
+                        example: document(&case["example"]).map_err(at)?,
+                    },
                     _ if case.get("sheet").is_some() => Expected::Sheet {
                         wanted: Box::new(SheetWanted::read(&case["sheet"]).map_err(at)?),
                         example: document(&case["example"]).map_err(at)?,
@@ -735,7 +770,24 @@ impl Corpus {
                     }
                     _ => return Err(at("no expected outcome".to_owned())),
                 };
+                let image = match case.get("image") {
+                    None => None,
+                    Some(image) => {
+                        let file = image["file"]
+                            .as_str()
+                            .ok_or_else(|| at("the image names no file".to_owned()))?;
+                        let bytes = std::fs::read(directory.join(file))
+                            .map_err(|error| at(format!("{file}: {error}")))?;
+                        Some(CaseImage {
+                            file: file.to_owned(),
+                            picture: ImageDef::from_file(file, bytes)
+                                .map_err(|error| at(format!("{file}: {}", error.explain())))?,
+                            sent: image["sent"].as_bool().unwrap_or(true),
+                        })
+                    }
+                };
                 Ok(Case {
+                    image,
                     name: text("name")?,
                     language: text("lang")?,
                     prompt: text("prompt")?,
@@ -855,6 +907,14 @@ impl Corpus {
                     Ok(None) => {}
                     Ok(Some(missed)) => {
                         faults.push(format!("{}: the example: {missed}", case.name))
+                    }
+                    Err(error) => faults.push(format!("{}: the example: {error}", case.name)),
+                },
+                Expected::Traced { wanted, example } => match made_in(case, example) {
+                    Ok(h) => {
+                        if let Some(missed) = wanted.missed(h.session.drawing()) {
+                            faults.push(format!("{}: the example: {missed}", case.name));
+                        }
                     }
                     Err(error) => faults.push(format!("{}: the example: {error}", case.name)),
                 },
@@ -989,6 +1049,16 @@ pub fn request(case: &Case) -> Value {
     if let Some(history) = &case.history {
         request["history"] = history.clone();
     }
+    // The image by its file, whose bytes the recorder reads beside the
+    // requests: neither they nor the recordings hold them.
+    if let Some(image) = case.image.as_ref().filter(|image| image.sent) {
+        request["image"] = json!({
+            "media_type": image.picture.format.media_type(),
+            "width": image.picture.width,
+            "height": image.picture.height,
+            "file": image.file,
+        });
+    }
     request
 }
 
@@ -1021,9 +1091,16 @@ fn previous(case: &Case) -> Option<Intent> {
 
 /// Runs `intent` from the case's start: the drawing it makes, or why not.
 pub fn outcome(case: &Case, intent: &Intent) -> Result<Vec<String>, RunError> {
+    made_in(case, intent).map(|h| describe(&h))
+}
+
+/// `intent` run from the case's start, with the case's image to lay under
+/// the drawing.
+fn made_in(case: &Case, intent: &Intent) -> Result<Harness, RunError> {
     let mut h = start(case);
-    h.session.run_intent(intent)?;
-    Ok(describe(&h))
+    h.session
+        .run_intent_with(intent, case.image.as_ref().map(|image| &image.picture))?;
+    Ok(h)
 }
 
 /// A number to the hundredth, without a negative zero.
@@ -1330,6 +1407,13 @@ fn wanted(case: &Case, intent: &Intent) -> Result<Vec<String>, String> {
                 Some(missed) => Err(missed),
             }
         }
+        Expected::Traced { wanted, .. } => {
+            let h = made_in(case, intent).map_err(|error| error.to_string())?;
+            match wanted.missed(h.session.drawing()) {
+                None => Ok(describe(&h)),
+                Some(missed) => Err(missed),
+            }
+        }
         Expected::Nothing => Err("proposed what cannot be done".to_owned()),
         Expected::Asks(_) => Err("drew a guess where it should ask".to_owned()),
         Expected::Refused(_) => Err("not refused".to_owned()),
@@ -1379,12 +1463,19 @@ fn judge(case: &Case, recording: &Value) -> Result<(), String> {
         }
         (None, intent) => match (&case.expected, intent) {
             (
-                Expected::Drawing(_) | Expected::Plan { .. } | Expected::Sheet { .. },
+                Expected::Drawing(_)
+                | Expected::Plan { .. }
+                | Expected::Sheet { .. }
+                | Expected::Traced { .. },
                 Some(intent),
             ) => wanted(case, &intent).map(drop),
-            (Expected::Drawing(_) | Expected::Plan { .. } | Expected::Sheet { .. }, None) => {
-                Err(format!("nothing proposed: {reply}"))
-            }
+            (
+                Expected::Drawing(_)
+                | Expected::Plan { .. }
+                | Expected::Sheet { .. }
+                | Expected::Traced { .. },
+                None,
+            ) => Err(format!("nothing proposed: {reply}")),
             (Expected::Nothing, None) => Ok(()),
             (Expected::Nothing, Some(_)) => Err("proposed what cannot be done".to_owned()),
             (Expected::Asks(_), Some(_)) => Err(format!(

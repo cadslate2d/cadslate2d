@@ -56,6 +56,39 @@ fn l2_asks_for_parts_and_parametric_edits() {
     );
 }
 
+/// L7 is what #530 says: drawings from images, sketches and scans, in both
+/// languages, among them images with no size, one asked for without the
+/// image under it, and a revision whose image is not sent again.
+#[test]
+fn l7_asks_for_drawings_from_images() {
+    let l7 = Corpus::read(&root().join("l7")).unwrap();
+    for language in ["en", "pt"] {
+        assert!(
+            l7.cases.iter().filter(|c| c.language == language).count() >= 10,
+            "{language}"
+        );
+    }
+    assert!(l7.cases.iter().all(|c| c.image.is_some()));
+    assert!(
+        l7.cases
+            .iter()
+            .any(|c| matches!(c.expected, Expected::Asks(_)))
+    );
+    let held = l7
+        .cases
+        .iter()
+        .find(|c| c.image.as_ref().is_some_and(|image| !image.sent))
+        .expect("a revision");
+    assert!(held.previous.is_some());
+    assert!(crate::evaluation::request(held).get("image").is_none());
+    // What is sent names the image, its size, and none of its bytes.
+    let sketch = l7.cases.iter().find(|c| c.name == "plate-en").unwrap();
+    assert_eq!(
+        crate::evaluation::request(sketch)["image"],
+        serde_json::json!({"media_type": "image/jpeg", "width": 2048, "height": 1536, "file": "sketch-plate.jpg"})
+    );
+}
+
 /// L1 is what #261 says: at least 50 requests, in both languages, with
 /// requests the operations cannot do and refusals among them; and no case
 /// is wrong itself.
@@ -470,4 +503,181 @@ fn a_case_that_asks_is_met_by_saying_what_is_missing_and_drawing_nothing() {
         "{:?}",
         vague.results
     );
+}
+
+/// A drawing from an image is judged on four scores apart (ADR-0042 §8,
+/// #530): the same drawing passes wherever it is placed and however its
+/// lines are drawn, and each score fails alone, by its name.
+#[test]
+fn a_drawing_from_an_image_is_judged_on_sizes_structure_dimensions_and_placement() {
+    use serde_json::{Value, json};
+    // Two rooms, 60 × 40, with a hole in the left one.
+    let case = r#"{"name": "t", "lang": "en", "prompt": "Draw this from my sketch, and dimension its width", "image": {"file": "sketch-plate.jpg"},
+        "traced": {"size": [60, 40], "corners": [[0, 0], [60, 0], [60, 40], [0, 40], [30, 0]], "holes": [[10, 20, 8]], "regions": 2, "dimensions": [60], "marks": [[100, 1400, 0, 0], [1600, 400, 60, 40]]},
+        "example": [
+            {"op": "polyline", "points": [[0, 0], [60, 0], [60, 40], [0, 40]], "closed": true},
+            {"op": "line", "points": [[30, 0], [30, 40]]},
+            {"op": "circle", "center": [10, 20], "radius": 4},
+            {"op": "dim_linear", "from": [0, 0], "to": [60, 0], "at": [30, -10]},
+            {"op": "underlay", "marks": [{"pixel": [100, 1400], "point": [0, 0]}, {"pixel": [1600, 400], "point": [60, 40]}]}]}"#
+        .replace('\n', " ");
+    let corpus = Corpus {
+        level: "test".to_owned(),
+        cases: Corpus::parse_in(&case, &root().join("l7")).unwrap(),
+    };
+    assert!(corpus.faults().is_empty(), "{:?}", corpus.faults());
+    let example = serde_json::from_str::<Value>(&case).unwrap()["example"].clone();
+    let miss = |operations: Value| {
+        let intent = json!({"version": cad_intent::VERSION, "operations": operations});
+        let content = json!({"reply": "The two rooms, drawn from the sketch.", "intent": intent});
+        let line = json!({"name": "t", "request": crate::evaluation::request(&corpus.cases[0]),
+            "raw": [{"content": content.to_string(), "usage": {"input": 1, "cached_input": 0, "output": 1}}]})
+        .to_string();
+        corpus.score(&line).results[0].miss.clone()
+    };
+    // The example with its operation `index` another.
+    let with = |index: usize, operation: Value| {
+        let mut operations = example.clone();
+        operations[index] = operation;
+        miss(operations)
+    };
+    let without = |index: usize| {
+        let mut operations = example.clone();
+        operations.as_array_mut().unwrap().remove(index);
+        miss(operations)
+    };
+    assert_eq!(miss(example.clone()), None);
+
+    // The same rooms elsewhere, their walls drawn as separate lines, one
+    // of them in two pieces and overlapping itself.
+    assert_eq!(
+        miss(json!([
+            {"op": "segments", "segments": [[[100, 50], [140, 50]], [[120, 50], [160, 50]], [[160, 50], [160, 90]], [[160, 90], [100, 90]], [[100, 90], [100, 50]], [[130, 50], [130, 90]]]},
+            {"op": "circle", "center": [110, 70], "radius": 4},
+            {"op": "dim_linear", "from": [100, 50], "to": [160, 50], "at": [130, 40]},
+            {"op": "underlay", "marks": [{"pixel": [100, 1400], "point": [100, 50]}, {"pixel": [1600, 400], "point": [160, 90]}]}
+        ])),
+        None
+    );
+
+    // Sizes: the outline's, a corner's, a hole's.
+    let taller = with(
+        0,
+        json!({"op": "polyline", "points": [[0, 0], [60, 0], [60, 41], [0, 41]], "closed": true}),
+    );
+    assert_eq!(
+        taller.unwrap(),
+        "sizes: the outline is 60.00 × 41.00, not 60 × 40"
+    );
+    let shifted = with(1, json!({"op": "line", "points": [[31, 0], [31, 40]]}));
+    assert_eq!(shifted.unwrap(), "sizes: no corner at 30, 0 of the outline");
+    let wider = with(2, json!({"op": "circle", "center": [10, 20], "radius": 5}));
+    assert_eq!(wider.unwrap(), "sizes: no hole of 8 at 10, 20");
+
+    // Structure: a wall that stops short leaves one region of the two; a
+    // hole more than the image shows.
+    let short = with(1, json!({"op": "line", "points": [[30, 0], [30, 30]]}));
+    assert_eq!(
+        short.unwrap(),
+        "structure: the lines close 1 regions, not 2"
+    );
+    let mut more = example.clone();
+    more.as_array_mut()
+        .unwrap()
+        .insert(0, json!({"op": "circle", "center": [45, 20], "radius": 4}));
+    assert_eq!(miss(more).unwrap(), "structure: 2 circles, not 1");
+
+    // Dimensions, asked for and not given.
+    assert_eq!(without(3).unwrap(), "dimensions: 60 is not dimensioned");
+
+    // Placement: no image, and one at the pixels of a copy shrunk to 0.89,
+    // as the provider's was (cadslate2d-ai-service#33).
+    assert_eq!(
+        without(4).unwrap(),
+        "placement: 0 images lie under the drawing, not 1"
+    );
+    let under = |k: f64| {
+        json!({"op": "underlay", "marks": [
+            {"pixel": [100.0 * k, 1400.0 * k], "point": [0, 0]},
+            {"pixel": [1600.0 * k, 400.0 * k], "point": [60, 40]}]})
+    };
+    assert_eq!(with(4, under(0.99)), None);
+    let shrunk = with(4, under(0.89)).unwrap();
+    assert!(shrunk.starts_with("placement: the image is"), "{shrunk}");
+    // No score is of an image the request does not want.
+    let mut bare = corpus.clone();
+    if let Expected::Traced { wanted, .. } = &mut bare.cases[0].expected {
+        wanted.marks.clear();
+    }
+    assert!(
+        bare.faults()[0].contains("wants none"),
+        "{:?}",
+        bare.faults()
+    );
+}
+
+/// An L is not the rectangle round it, though both have its size: where
+/// the sizes do not say where every corner is, how many it turns at does.
+/// A side drawn in two pieces turns nowhere.
+#[test]
+fn an_outline_turns_at_as_many_corners_as_the_image_shows() {
+    let l7 = Corpus::read(&root().join("l7")).unwrap();
+    let leopold = l7.cases.iter().find(|c| c.name == "leopold-en").unwrap();
+    let Expected::Traced { wanted, .. } = &leopold.expected else {
+        panic!("not a drawing from an image");
+    };
+    let missed = |points: serde_json::Value| {
+        let mut h = crate::testing::Harness::new();
+        let document = serde_json::json!({"version": cad_intent::VERSION, "operations": [
+            {"op": "polyline", "points": points, "closed": true}]});
+        h.session
+            .run_intent(&cad_intent::parse(&document.to_string()).unwrap())
+            .unwrap();
+        wanted.missed(h.session.drawing()).unwrap()
+    };
+    let (w, h) = (6845.3, 5588.0);
+    assert_eq!(
+        missed(serde_json::json!([[0, 0], [w, 0], [w, h], [0, h]])),
+        "structure: the outline turns at 4 corners, not 6"
+    );
+    // The L, its front drawn in two pieces: right but for the image.
+    let l = missed(serde_json::json!([
+        [0, 0],
+        [3000, 0],
+        [w, 0],
+        [w, h],
+        [3073.4, h],
+        [3073.4, 3759.2],
+        [0, 3759.2]
+    ]));
+    assert!(l.starts_with("placement:"), "{l}");
+}
+
+/// An opening is two loose ends, whichever way the wall round it is drawn;
+/// a room closed where the image leaves a door has none.
+#[test]
+fn an_opening_the_image_leaves_is_left() {
+    let l7 = Corpus::read(&root().join("l7")).unwrap();
+    let studio = l7.cases.iter().find(|c| c.name == "studio-en").unwrap();
+    let Expected::Traced { wanted, .. } = &studio.expected else {
+        panic!("not a drawing from an image");
+    };
+    let missed = |operations: serde_json::Value| {
+        let mut h = crate::testing::Harness::new();
+        let document =
+            serde_json::json!({"version": cad_intent::VERSION, "operations": operations});
+        h.session
+            .run_intent(&cad_intent::parse(&document.to_string()).unwrap())
+            .unwrap();
+        wanted.missed(h.session.drawing()).unwrap()
+    };
+    // Right but for the image, which this drawing has none of.
+    let open = missed(serde_json::json!([
+        {"op": "segments", "segments": [[[0, 0], [1200, 0]], [[2100, 0], [5000, 0]], [[5000, 0], [5000, 4000]], [[5000, 4000], [0, 4000]], [[0, 4000], [0, 0]]]}
+    ]));
+    assert!(open.starts_with("placement:"), "{open}");
+    let closed = missed(serde_json::json!([
+        {"op": "polyline", "points": [[0, 0], [1200, 0], [2100, 0], [5000, 0], [5000, 4000], [0, 4000]], "closed": true}
+    ]));
+    assert_eq!(closed, "structure: the lines close 1 regions, not 0");
 }

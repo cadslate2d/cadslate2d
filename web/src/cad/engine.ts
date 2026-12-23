@@ -118,7 +118,7 @@ export interface ProposalSummary {
   readonly changed: number;
   readonly removed: number;
   readonly operations: readonly string[];
-  /** Whether it lays the request's picture under the drawing (#529), roughly placed. */
+  /** Whether it lays the request's picture under the drawing (#529), by two points the model read from it. */
   readonly underlay: boolean;
   readonly error?: string;
 }

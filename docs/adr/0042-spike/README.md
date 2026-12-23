@@ -63,7 +63,7 @@ It also draws each answer back over its image.
 
 - **Sizes.** The model draws to what is written, converts feet and inches, and notices when chains do not add up to their overall size. Bugbee, the telephone exchange, and the Leopold shack each say so in the reply, and the drawing goes to the overall size. It says when a size was read from proportions: the PDF bracket's 5 mm thickness, written nowhere on the sheet, is drawn and noted as an estimate. The scans' small fractional figures are where it slips. The same scan came back right in one round and wrong in the other: the telephone exchange's 20′‑11⅛″ was read as 20′‑10⅛″ once.
 - **Questions.** Both images with no size were answered with a question and nothing drawn. The reply names the sizes it needs.
-- **Placement.** Neither way of placing the image is precise. Run back over its image, a drawing lands from nearly on its plan (the telephone exchange) to a tenth of the image's width away, usually too small. Two marks are no better than a placement, against §8's 2%.
+- **Placement.** (Found later to be how the images were sent, not the model: ADR-0042, *As built*, #530.) Neither way of placing the image is precise. Run back over its image, a drawing lands from nearly on its plan (the telephone exchange) to a tenth of the image's width away, usually too small. Two marks are no better than a placement, against §8's 2%.
 - **Cost and time.** About $0.003 a request at the meter's prices, nothing served from the cache, against $0.0004 to $0.0008 for a request in words. A median 17 to 19 s.
 
 So the model reads sizes, and places the image only roughly. ADR-0042 is amended accordingly:

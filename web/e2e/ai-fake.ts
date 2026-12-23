@@ -29,7 +29,11 @@ interface Answer {
 
 const CORPUS = new URL("../../test-data/ai/", import.meta.url);
 
-/** The corpus's recorded answers, every level's, by prompt: the model's last attempt at each. */
+/**
+ * The corpus's recorded answers, every level's, by prompt: the model's last
+ * attempt at each. Not those to a request with a picture (L7, #530): its
+ * prompt alone does not say what was asked.
+ */
 const recorded: ReadonlyMap<string, Answer> = new Map(
   readdirSync(CORPUS, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
@@ -37,12 +41,16 @@ const recorded: ReadonlyMap<string, Answer> = new Map(
       readFileSync(new URL(`${entry.name}/recordings.jsonl`, CORPUS), "utf8").split("\n"),
     )
     .filter((line) => line.trim())
-    .map((line) => {
-      const recording = JSON.parse(line) as {
-        request: { prompt: string };
-        raw: { content: string }[];
-        explanation?: { content: string };
-      };
+    .map(
+      (line) =>
+        JSON.parse(line) as {
+          request: { prompt: string; image?: unknown };
+          raw: { content: string }[];
+          explanation?: { content: string };
+        },
+    )
+    .filter((recording) => !recording.request.image)
+    .map((recording) => {
       const answer = JSON.parse(recording.raw.at(-1)?.content ?? "{}") as Answer;
       const explanation = recording.explanation
         ? (JSON.parse(recording.explanation.content) as { reply: string }).reply

@@ -464,9 +464,9 @@ function Conversation({
               )}
               {snapshot.proposal.underlay && (
                 <p className="ai__note" data-testid="ai-underlay">
-                  The picture is placed roughly, under the drawing. After Accept, <code>ALIGN</code>{" "}
-                  sets it exactly: pick the picture, two points on it and where each belongs, and
-                  answer Yes to scale it.
+                  The picture lies under the drawing by two points the AI read from it: check that
+                  they agree. After Accept, <code>ALIGN</code> sets it exactly: pick the picture,
+                  two points on it and where each belongs, and answer Yes to scale it.
                 </p>
               )}
               {snapshot.proposal.revised && (
