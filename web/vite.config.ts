@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import react from "@vitejs/plugin-react";
 import { loadEnv, type Plugin } from "vite";
 import { defineConfig } from "vitest/config";
+import { sitePages } from "./site-pages";
 
 /**
  * The page's content-security policy, in the built page only (the dev
@@ -67,6 +68,7 @@ export default defineConfig(({ mode }) => ({
     react(),
     pdfjsDecoders(),
     contentSecurityPolicy(loadEnv(mode, process.cwd(), "VITE_").VITE_AI_SERVICE_URL),
+    sitePages(loadEnv(mode, process.cwd(), "VITE_").VITE_SITE_URL),
   ],
   build: { target: "es2022" },
   test: { include: ["src/**/*.test.ts", "src/**/*.test.tsx"] },

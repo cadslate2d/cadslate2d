@@ -1,0 +1,95 @@
+// What a reader without a canvas gets (site-pages.ts): the page's own text
+// before any script, the static pages beside the app, and what tells search
+// engines where they are.
+import { expect, test } from "@playwright/test";
+
+/** The address `pnpm build:e2e` builds the site for. */
+const SITE = "https://site.e2e.invalid/";
+const PAGES = ["dwg-editor/", "commands/", "ai-assistant/"];
+
+test("the page says what the program is before any script runs", async ({ browser }) => {
+  const context = await browser.newContext({ javaScriptEnabled: false });
+  const page = await context.newPage();
+  await page.goto("./");
+  await expect(page).toHaveTitle("CadSlate2D — Free Online 2D CAD, DXF and DWG Editor");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("CadSlate2D");
+  await expect(page.getByText("free online 2D CAD program")).toBeVisible();
+  for (const path of PAGES) await expect(page.locator(`a[href="${path}"]`)).toBeVisible();
+  await context.close();
+});
+
+test("the app takes the text's place and keeps the title", async ({ page }) => {
+  await page.goto("./");
+  await expect(page.locator("header")).toHaveAttribute("data-core-version", /.+/);
+  await expect(page.locator(".intro")).toHaveCount(0);
+  await expect(page).toHaveTitle("CadSlate2D — Free Online 2D CAD, DXF and DWG Editor");
+});
+
+test("without WebGL2 the drawing area leads to the pages", async ({ page }) => {
+  await page.addInitScript(() => {
+    HTMLCanvasElement.prototype.getContext = () => null;
+  });
+  await page.goto("./");
+  await expect(page.getByRole("alert")).toContainText("WebGL2 is not available");
+  await page.getByRole("link", { name: "every command" }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Command reference");
+});
+
+for (const path of PAGES) {
+  test(`${path} is a whole page whose links and pictures are there`, async ({ page, request }) => {
+    const problems: string[] = [];
+    page.on("console", (message) => {
+      if (message.type() === "error") problems.push(message.text());
+    });
+    await page.goto(`./${path}`);
+    await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
+    await expect(page.locator('meta[name="description"]')).toHaveAttribute("content", /.{50,}/);
+    await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", SITE + path);
+
+    // Every picture drew, and every link within the site leads somewhere.
+    const widths = await page
+      .locator("img")
+      .evaluateAll((images) => images.map((image) => (image as HTMLImageElement).naturalWidth));
+    for (const width of widths) expect(width).toBeGreaterThan(0);
+    const links = await page
+      .locator("a")
+      .evaluateAll((anchors) => anchors.map((anchor) => (anchor as HTMLAnchorElement).href));
+    const origin = new URL(page.url()).origin;
+    const within = new Set(links.filter((link) => new URL(link).origin === origin));
+    expect(within.size).toBeGreaterThanOrEqual(PAGES.length + 1);
+    for (const link of within) expect((await request.get(link)).status(), link).toBe(200);
+    // Everything else is on GitHub: no document's relative link was left as it was.
+    for (const link of links.filter((link) => !within.has(link)))
+      expect(link).toMatch(/^https:\/\//);
+    expect(problems).toEqual([]);
+
+    // Narrow, as on a phone: the page itself never scrolls sideways.
+    await page.setViewportSize({ width: 390, height: 800 });
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth),
+    ).toBeLessThanOrEqual(0);
+
+    await page.getByRole("link", { name: "Open the editor" }).click();
+    await expect(page.locator("header")).toHaveAttribute("data-core-version", /.+/);
+  });
+}
+
+test("robots.txt, the sitemap, and the canonical links agree on the site", async ({
+  page,
+  request,
+}) => {
+  expect(await (await request.get("./robots.txt")).text()).toContain(`Sitemap: ${SITE}sitemap.xml`);
+  const sitemap = await (await request.get("./sitemap.xml")).text();
+  const addresses = [...sitemap.matchAll(/<loc>(.*?)<\/loc>/g)].map((match) => match[1]);
+  expect(addresses).toEqual(["", ...PAGES].map((path) => SITE + path));
+
+  await page.goto("./");
+  await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", SITE);
+  const image = await page.locator('meta[property="og:image"]').getAttribute("content");
+  expect(image?.startsWith(SITE)).toBe(true);
+  expect((await request.get(`./${image?.slice(SITE.length)}`)).status()).toBe(200);
+
+  const missing = await (await request.get("./404.html")).text();
+  expect(missing).toContain("Page not found");
+  expect(missing).toContain('content="noindex"');
+});

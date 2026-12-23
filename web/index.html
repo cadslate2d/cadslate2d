@@ -4,10 +4,16 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark" />
-    <title>CadSlate2D</title>
+    <title>CadSlate2D — Free Online 2D CAD, DXF and DWG Editor</title>
     <meta
       name="description"
       content="Free 2D CAD in your browser: the classic commands, snaps, layers, dimensions, DXF and DWG. Draw it yourself, or describe it and the AI drafts it."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="CadSlate2D — Free Online 2D CAD, DXF and DWG Editor" />
+    <meta
+      property="og:description"
+      content="Free 2D CAD in your browser. Draw it yourself, or describe it and the AI drafts it."
     />
     <!-- The logo (cadslate2d_logo.png), as the tab's icon. -->
     <link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48" />
@@ -15,7 +21,44 @@
     <link rel="apple-touch-icon" href="apple-touch-icon.png" />
   </head>
   <body>
-    <div id="root"></div>
+    <!-- What the program is, for a reader that runs no script, and until the
+         app takes its place (src/main.tsx). -->
+    <div id="root">
+      <div class="shell">
+        <header class="header">
+          <h1 class="header__brand">CadSlate<span class="header__brand-accent">2D</span></h1>
+          <p class="header__tagline">
+            Free 2D CAD in your browser. Draw it yourself, or describe it and the AI drafts it.
+          </p>
+        </header>
+        <main class="intro">
+          <p>
+            CadSlate2D is a free online 2D CAD program in the tradition of classic command-driven
+            drafting: a command line with the commands and aliases you know, object snaps, grips,
+            layers, blocks, dimensions, hatches, constraints, paper-space layouts, and plotting to
+            PDF. There is nothing to install and no account, and your drawings stay in your browser.
+          </p>
+          <ul>
+            <li>
+              <a href="dwg-editor/">Open, edit, and convert DWG and DXF files</a> without uploading
+              them.
+            </li>
+            <li>
+              <a href="ai-assistant/">Describe a drawing to the optional AI assistant</a>: a part, a
+              floor plan, or a whole sheet, as a proposal you accept or reject.
+            </li>
+            <li>
+              <a href="commands/">Read the command reference</a>: every command and its alias.
+            </li>
+            <li>
+              <a href="https://github.com/cadslate2d/cadslate2d">Read the source on GitHub</a>: free
+              software, under the AGPL.
+            </li>
+          </ul>
+          <noscript><p>The editor itself needs JavaScript and WebGL2.</p></noscript>
+        </main>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

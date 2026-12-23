@@ -877,8 +877,24 @@ body {
   text-align: center;
 }
 
-.canvas-region__message--error {
+.canvas-region__message--error,
+.canvas-region__error {
   color: var(--color-danger);
+}
+
+/* What index.html says before the app takes its place. */
+.intro {
+  grid-area: canvas;
+  max-width: 640px;
+  padding: var(--space-4);
+  overflow: auto;
+  color: var(--color-text-muted);
+  line-height: 1.6;
+}
+
+.intro a,
+.canvas-region__message a {
+  color: var(--color-accent);
 }
 
 .command {
