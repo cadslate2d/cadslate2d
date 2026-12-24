@@ -23,14 +23,14 @@ Binary DXF, 3D solids, and pictures inside a DWG are not read either. The full l
 
 ## Edit it
 
-The editor works as classic command-driven CAD does: type `L` for a line, `TR` to trim, `O` to offset, `DLI` for a linear dimension, or use the menus and the toolbar, which run the same commands. Object snaps, tracking, grips, layers, blocks with attributes, text and dimension styles, hatches, constraints, and paper-space layouts with viewports are all there. Every command is in the [command reference](commands.md).
+The editor works as classic command-driven CAD does: type `L` for a line, `TR` to trim, `O` to offset, `DLI` for a linear dimension, or use the menus and the toolbar, which run the same commands. Object snaps, tracking, grips, layers, blocks with attributes, text and dimension styles, hatches, constraints, and paper-space layouts with viewports are all there. [Everything it does](features.md) is on one page, and every command is in the [command reference](commands.md). If you are used to AutoCAD, read [what is the same and what is not](tutorial/autocad-users.md); if CAD is new to you, [the tutorial](tutorial/index.md) starts from nothing.
 
 If you would rather say what you want, the optional [AI assistant](ai-assistant.md) turns a sentence into a drawing you accept or reject.
 
 ## Convert or print it
 
-- **DWG to DXF, or DXF to DWG:** open the file, then **File › Save As** (Ctrl+Shift+S) and choose the format.
-- **DWG or DXF to PDF:** open the file, then **File › Plot** (Ctrl+P). Choose the paper, from A4 to A0, Letter, or Tabloid, and a scale or a fit to the page.
+- **DWG to DXF, or DXF to DWG:** open the file, then **File › Save As** (Ctrl+Shift+S) and choose the format. [Saving and sharing files](tutorial/files.md) says which to give to whom.
+- **DWG or DXF to PDF:** open the file, then **File › Plot** (Ctrl+P). Choose the paper, from A4 to A0, Letter, or Tabloid, and a scale or a fit to the page. For a sheet with a border and a title block, see [Printing to PDF](tutorial/plotting.md).
 
 ## Where your drawing goes
 

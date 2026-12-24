@@ -15,7 +15,7 @@ On top of that, an optional AI assistant turns a sentence into a drawing — a p
 
 ![CadSlate2D, drafting a plate](docs/images/screenshot.png)
 
-**Try it:** [cadslate2d.com](https://cadslate2d.com). Nothing to install. New to CAD, or to this program? Start with the [tutorial](docs/tutorial/index.md).
+**Try it:** [cadslate2d.com](https://cadslate2d.com). Nothing to install. New to CAD, or to this program? Start with the [tutorial](docs/tutorial/index.md). Coming from AutoCAD? Read [what is the same, what is not, and what is new](docs/tutorial/autocad-users.md).
 
 ## Draw it
 
@@ -32,7 +32,7 @@ Type anywhere on the page. The command line, the menus of the classic workspace,
 - **Exchange** DXF (any release in, R2000 out) and DWG (AutoCAD 2000, 2004, 2007/2008, both ways); what every record becomes is in [`docs/dxf-matrix.md`](docs/dxf-matrix.md) and [`docs/dwg-matrix.md`](docs/dwg-matrix.md).
 - **Keep** your work: everything is undoable; the drawing is autosaved in the browser and offered back after a crash or a closed tab; nothing is sent anywhere.
 
-Every command, its options, and the keys: [`docs/commands.md`](docs/commands.md).
+Everything it does, by what it is for: [`docs/features.md`](docs/features.md). Every command, its options, and the keys: [`docs/commands.md`](docs/commands.md).
 
 ## Or describe it
 
