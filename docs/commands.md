@@ -9,9 +9,11 @@ Type anywhere on the page; you never need to click the command line first. The m
 - a Layers panel action is `LAYER` with its answers, a change in the Properties panel is `CHPROP`, and the log shows each step;
 - View shows and hides the toolbar and the panels. Drag the panels' left edge to widen or narrow them, and the bar between two panels to share the height between them, or focus either and use the arrow keys; a double-click puts the usual size back, and the browser remembers what you chose.
 
-The menu bar has the menus of AutoCAD 2007/2008's classic workspace, in its order: **File, Edit, View, Insert, Format, Tools, Draw, Dimension, Modify, Help**. Each command sits where that program puts it, for example Draw › Arc › Start, Center, End, or Format › Layer Tools › Layer Off. Items AutoCAD has and this program does not are left out rather than shown dead. Items that cannot apply now are greyed: Undo with nothing to undo, Paste with nothing to paste, the viewport items off a layout. From the keyboard, as in AutoCAD:
+The menu bar has the menus of AutoCAD 2007/2008's classic workspace, in its order: **File, Edit, View, Insert, Format, Tools, Draw, Dimension, Modify, Parametric, Help**. Each command sits where that program puts it, for example Draw › Arc › Start, Center, End, or Format › Layer Tools › Layer Off. Items AutoCAD has and this program does not are left out rather than shown dead. Items that cannot apply now are greyed: Undo with nothing to undo, Paste with nothing to paste, the viewport items off a layout. From the keyboard, as in AutoCAD:
 - Alt and a letter opens a menu (Alt+F File, Alt+O Format, Alt+D Draw, Alt+N Dimension, …), and Alt alone underlines the letters;
 - the arrows walk the menus and their cascades, a letter runs what it underlines, and Esc closes one level.
+
+Help opens this reference and the site's other pages in a tab of their own, so the drawing stays open; the reference is also the Commands link at the top right.
 
 The keys the menus show work: Ctrl+O, Ctrl+S, Ctrl+Shift+S (save as), Ctrl+P (plot), Ctrl+Z, Ctrl+Y, Ctrl+X, Ctrl+C, Ctrl+V, Del, and Ctrl+A (everything, at the idle prompt).
 

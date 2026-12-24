@@ -207,7 +207,8 @@ export function App() {
           .querySelector(`[data-panel="${action.show}"]`)
           ?.scrollIntoView({ block: "nearest" }),
       );
-    } else if (action.dialog === "about") setAbout(true);
+    } else if ("page" in action) window.open(action.page, "_blank", "noopener");
+    else if (action.dialog === "about") setAbout(true);
     else if (action.dialog === "tutorial") setTutorial(true);
     else if (action.dialog === "hatch") setHatch(true);
   };

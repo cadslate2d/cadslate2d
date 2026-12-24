@@ -169,6 +169,15 @@ test.describe("command log", () => {
   });
 });
 
+// The command reference is on the first screen, not only in Help: a click
+// opens it in a tab of its own.
+test("the header links to the command reference", async ({ page }) => {
+  await openApp(page);
+  const opened = page.waitForEvent("popup");
+  await page.getByRole("banner").getByRole("link", { name: "Commands" }).click();
+  await expect((await opened).getByRole("heading", { level: 1 })).toHaveText("Command reference");
+});
+
 // The source is a click away: a link to the repository at the top right
 // (the maintainer, 2026-10-26), opening in a tab of its own.
 test("the header links to the source on GitHub", async ({ page }) => {

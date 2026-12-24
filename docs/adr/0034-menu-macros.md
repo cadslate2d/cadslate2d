@@ -16,7 +16,7 @@ AutoCAD 2007/2008's menus are macros of the same kind. `^C^C_zoom _w` cancels wh
 
 ## Decision
 
-1. **An item names what it does, and the shell carries it out.** The menu model (`web/src/ui/menu-model.ts`) is data. An item runs a macro, shows or hides a panel of the shell, or opens a dialog of the shell. Whether it is greyed or checked is a pure function of the UI snapshot and the panels shown. A menu has no other logic.
+1. **An item names what it does, and the shell carries it out.** The menu model (`web/src/ui/menu-model.ts`) is data. An item runs a macro, shows or hides a panel of the shell, opens a dialog of the shell, or opens one of the site's own pages in a new tab (added 2026-12-24, for Help). Whether it is greyed or checked is a pure function of the UI snapshot and the panels shown. A menu has no other logic.
 2. **A macro is a command and its steps** (`web/src/app/macro.ts`). `CadApp.runMacro` starts the command, which cancels the active one as typing it does, then types each step. The log shows each step, as if typed. Nothing reaches the drawing except through the command line.
 3. **A step may pause for the user,** as AutoCAD's `\` does. There are two kinds:
    - `PAUSE` waits until the command asks something other than what it asked when the macro paused. The user has answered.

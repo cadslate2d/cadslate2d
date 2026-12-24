@@ -120,6 +120,19 @@ describe("the menus of the classic workspace (#247)", () => {
     }
   });
 
+  // That each is there, and is the page its label says, is menus.spec.ts's.
+  test("Help leads to every page beside the app", () => {
+    const pages = [...allItems(MENUS)].flatMap(({ path, item: entry }) =>
+      "page" in entry.action ? [[path.join(" › "), entry.action.page]] : [],
+    );
+    expect(pages).toEqual([
+      ["Help › Command Reference", "commands/"],
+      ["Help › DWG and DXF Files", "dwg-editor/"],
+      ["Help › AI Assistant Guide", "ai-assistant/"],
+      ["Help › Flange DXF Generator", "flange-dxf-generator/"],
+    ]);
+  });
+
   test("every list has a mnemonic per entry, none twice", () => {
     const check = (label: string, entries: readonly MenuEntry[]) => {
       const keys = entries.flatMap((entry) => {
