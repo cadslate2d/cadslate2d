@@ -16,7 +16,7 @@ FUZZ_TARGETS ?=
 
 .PHONY: help install dev wasm wasm-release build preview \
 	check test test-rust test-web regression lint lint-rust lint-web \
-	fmt fmt-check typecheck boundaries licences notices e2e e2e-only baselines \
+	fmt fmt-check typecheck boundaries licences notices e2e e2e-only baselines shots \
 	bench stress fuzz clean
 
 help: ## List the targets
@@ -100,6 +100,9 @@ baselines: ## Re-record the visual baselines (Chromium); look at them before com
 	E2E_BROWSERS=chromium $(WEB) exec playwright test --update-snapshots
 
 # ── Long runs, not part of the check ──
+
+shots: ## Take the tutorial's pictures again, from the bundle already built; look at them before committing
+	scripts/tutorial-shots.sh
 
 bench: ## Rust benchmarks
 	cargo bench -p cad-benchmarks

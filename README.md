@@ -15,7 +15,7 @@ On top of that, an optional AI assistant turns a sentence into a drawing — a p
 
 ![CadSlate2D, drafting a plate](docs/images/screenshot.png)
 
-**Try it:** [cadslate2d.com](https://cadslate2d.com). Nothing to install.
+**Try it:** [cadslate2d.com](https://cadslate2d.com). Nothing to install. New to CAD, or to this program? Start with the [tutorial](docs/tutorial/index.md).
 
 ## Draw it
 

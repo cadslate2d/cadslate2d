@@ -80,6 +80,7 @@ test("Edit › Undo is greyed with nothing to undo; Help › About names the cor
 // The pages beside the app are found from it: each opens in a tab of its
 // own, and the drawing under way stays where it was.
 for (const [item, heading] of [
+  ["Tutorial", "Learn to draw with CadSlate2D"],
   ["Command Reference", "Command reference"],
   ["DWG and DXF Files", "Open and edit DWG and DXF files in the browser"],
   ["AI Assistant Guide", "The AI assistant"],

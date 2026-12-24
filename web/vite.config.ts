@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import react from "@vitejs/plugin-react";
 import { loadEnv, type Plugin } from "vite";
 import { defineConfig } from "vitest/config";
-import { sitePages } from "./site-pages";
+import { sitePages } from "./site-pages.ts";
 
 /**
  * The page's content-security policy, in the built page only (the dev

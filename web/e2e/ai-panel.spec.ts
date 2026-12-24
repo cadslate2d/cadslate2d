@@ -18,7 +18,6 @@ import {
   num,
   openApp,
   pixelsAround,
-  prompt,
   rendererStats,
 } from "./support";
 
@@ -776,34 +775,27 @@ test("a request out counts its seconds; Free's long request names Pro", async ({
   expect(service.interpreted.length).toBe(asked);
 });
 
-// Help › Tutorial: the basics, each tried by running its command; then the
-// AI's examples, each put in the prompt unsent, for the user to send.
-test("the tutorial runs a step's command and puts an AI example in the prompt", async ({
-  page,
-}) => {
+// The tutorial's chapter on the AI: an example opens the editor with it in
+// the prompt, unsent, for the user to send; the panel is shown for it.
+test("an example of the tutorial is put in the AI's prompt, unsent", async ({ page, context }) => {
   const service = await fakeAiService(page);
   await openApp(page);
   await signIn(page, service);
-  await chooseMenu(page, "Help", "Tutorial...");
-  const tutorial = page.getByTestId("tutorial");
-  await expect(tutorial).toContainText("Type a command");
-  await tutorial.getByRole("button", { name: "Try LINE" }).first().click();
-  await expect(tutorial).toHaveCount(0);
-  await expect(prompt(page)).toContainText("Specify first point");
-  await page.keyboard.press("Escape");
-
-  await chooseMenu(page, "Help", "Tutorial...");
-  await tutorial.getByRole("tab", { name: "Drawing with the AI" }).click();
-  await expect(tutorial).toContainText("Say what, how big, and where");
+  await page.goto("./tutorial/ai/");
+  // Hidden, as a user may have left it.
+  await page.evaluate(() => localStorage.setItem("cadslate2d.ai", "hidden"));
+  const request = "Draw a circle of radius 25 centred at 100,100";
+  const link = page.getByRole("link", { name: `Try it: ${request}` });
+  await expect(link).toHaveAttribute("target", "_blank");
   const asked = service.interpreted.length;
-  await tutorial
-    .getByRole("button", { name: "Try: Draw a circle of radius 25 centred at 100,100" })
-    .click();
-  await expect(tutorial).toHaveCount(0);
+  // In this tab, whose service is the stand-in's.
+  await page.goto((await link.evaluate((a) => (a as HTMLAnchorElement).href)) ?? "");
   const field = panel(page).getByLabel("What should be drawn or changed?");
-  await expect(field).toHaveValue("Draw a circle of radius 25 centred at 100,100");
+  await expect(field).toHaveValue(request);
   await expect(field).toBeFocused();
+  expect(new URL(page.url()).hash).toBe("");
   expect(service.interpreted.length).toBe(asked);
+  expect(context.pages()).toHaveLength(1);
   // Sent as any request is.
   await panel(page).getByRole("button", { name: "Ask" }).click();
   await expect(panel(page).getByTestId("ai-proposal")).toContainText("Adds 1 object");

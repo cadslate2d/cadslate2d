@@ -12,6 +12,8 @@ import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { Marked } from "marked";
 import type { HtmlTagDescriptor, Plugin } from "vite";
+import { requestsOf, stepsOf } from "./site/lesson.ts";
+import { askHash } from "./src/app/ask-link.ts";
 
 interface SitePage {
   /** The directory it is served from. */
@@ -22,9 +24,56 @@ interface SitePage {
   name: string;
   title: string;
   description: string;
+  /** The page it is a chapter of, by its slug: its own is beneath that one's. */
+  parent?: string;
 }
 
-const PAGES: SitePage[] = [
+/** In the order the navigation has them, and a tutorial's chapters are read. */
+export const PAGES: SitePage[] = [
+  {
+    slug: "tutorial",
+    source: "docs/tutorial/index.md",
+    name: "Tutorial",
+    title: "Learn 2D CAD Online, Free: A Tutorial for Beginners — CadSlate2D",
+    description:
+      "Learn 2D CAD from nothing in your browser: draw a mounting plate step by step, with every line to type. Free, with nothing to install and no account.",
+  },
+  {
+    slug: "tutorial/first-drawing",
+    parent: "tutorial",
+    source: "docs/tutorial/first-drawing.md",
+    name: "Your first drawing",
+    title: "Your First CAD Drawing: Lines, Rectangles, and Undo — CadSlate2D",
+    description:
+      "A first CAD lesson for complete beginners: what is on the screen, how to give a command and read its prompt, and how to draw, undo, and move around.",
+  },
+  {
+    slug: "tutorial/precision",
+    parent: "tutorial",
+    source: "docs/tutorial/precision.md",
+    name: "Exact sizes and positions",
+    title: "CAD Coordinates and Object Snaps Explained — CadSlate2D",
+    description:
+      "How to draw to exact size in CAD: absolute, relative, and polar coordinates, typing a distance, object snaps, ORTHO and POLAR, on a plate with five holes.",
+  },
+  {
+    slug: "tutorial/editing",
+    parent: "tutorial",
+    source: "docs/tutorial/editing.md",
+    name: "Changing what you drew",
+    title: "Edit a CAD Drawing: Select, Move, Trim, Fillet, Array — CadSlate2D",
+    description:
+      "How to change a CAD drawing: select objects and use grips, then erase, move, copy, mirror, trim, offset, round corners with FILLET, and repeat with ARRAY.",
+  },
+  {
+    slug: "tutorial/ai",
+    parent: "tutorial",
+    source: "docs/tutorial/ai.md",
+    name: "Drawing with the AI",
+    title: "Draw with AI: How to Ask for a CAD Drawing — CadSlate2D",
+    description:
+      "How to describe a drawing so that the AI gets it right: sizes and positions, parts that stay consistent, floor plans, and whole sheets, with requests to try.",
+  },
   {
     slug: "dwg-editor",
     source: "docs/dwg-editor.md",
@@ -55,12 +104,16 @@ const PAGES: SitePage[] = [
 const TOOLS: Pick<SitePage, "slug" | "name">[] = [
   { slug: "flange-dxf-generator", name: "Flange DXF" },
 ];
-/** Every page beside the app, as the navigation and the sitemap list them. */
+/** Every page beside the app, as the sitemap lists them. */
 const LISTED = [...PAGES, ...TOOLS];
+/** Those the navigation has: a chapter is reached from its tutorial. */
+const TOP = [...PAGES.filter((page) => page.parent === undefined), ...TOOLS];
 /** Where a tool page's HTML takes the navigation. */
 const NAV_PLACE = "<!-- site-nav -->";
 
 const REPOSITORY = "https://github.com/cadslate2d/cadslate2d";
+/** The app as a document links to it, so that the link works on GitHub too. */
+const OFFICIAL = "https://cadslate2d.com/";
 /** The picture a link to the site is shown with. */
 const PREVIEW_IMAGE = "docs/images/ai-sheet.png";
 
@@ -69,27 +122,83 @@ const repositoryFile = (path: string) => new URL(`../${path}`, import.meta.url);
 const escapeHtml = (text: string) =>
   text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
-/** Where a link in `source` leads, seen from a page's own directory. */
-function siteLink(href: string, source: string): string {
+/** From a page to the app: `../` for each directory of its address. */
+const homeOf = (slug: string) => "../".repeat(slug.split("/").length);
+
+/** The name a heading is linked to by, as GitHub makes it. */
+const headingId = (text: string) =>
+  text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s_-]/gu, "")
+    .trim()
+    .replace(/\s/g, "-");
+
+/** Where a link in `source` leads, seen from a page `home` leads from. */
+function siteLink(href: string, source: string, home: string): string {
+  if (href.startsWith(OFFICIAL)) return home + href.slice(OFFICIAL.length);
+  if (href.startsWith("#")) return href;
   const root = "https://repository.invalid/";
   const url = new URL(href, root + source);
   if (!url.href.startsWith(root)) return href;
   const path = url.pathname.slice(1);
   const page = PAGES.find((candidate) => candidate.source === path);
-  return page ? `../${page.slug}/${url.hash}` : `${REPOSITORY}/blob/main/${path}${url.hash}`;
+  return page ? `${home}${page.slug}/${url.hash}` : `${REPOSITORY}/blob/main/${path}${url.hash}`;
 }
 
-/** A document as HTML, and the pictures it shows. */
-function render(source: string): { html: string; images: string[] } {
+/** A `cad` block: what to type or point at, beside what the command line says to it. */
+function typedBlock(block: string): string {
+  const steps = stepsOf(block);
+  const answered = steps.some((step) => step.says !== undefined);
+  const rows = steps.map(({ shown, typed, says = "" }) => {
+    const does = typed ? `<code>${escapeHtml(shown)}</code>` : escapeHtml(shown);
+    const step = typed === "" ? "<kbd>Enter</kbd>" : does;
+    return `<tr><th scope="row">${step}</th>${answered ? `<td>${escapeHtml(says)}</td>` : ""}</tr>`;
+  });
+  return `<table class="typed">
+<thead><tr><th scope="col">You type or click</th>${answered ? `<th scope="col">The command line says</th>` : ""}</tr></thead>
+<tbody>
+${rows.join("\n")}
+</tbody>
+</table>
+`;
+}
+
+/** An `ask` block: each request with a link that puts it in the assistant's prompt. */
+function askBlock(block: string, home: string): string {
+  const items = requestsOf(block).map((request) => {
+    const link = `<a href="${home}${escapeHtml(askHash(request))}" target="_blank" rel="noopener" aria-label="Try it: ${escapeHtml(request)}">Try it</a>`;
+    return `<li><span>${escapeHtml(request)}</span> ${link}</li>`;
+  });
+  return `<ul class="ask">\n${items.join("\n")}\n</ul>\n`;
+}
+
+/** A document as HTML for a page `home` leads from, and the pictures it shows. */
+function render(source: string, home: string): { html: string; images: string[] } {
   const images: string[] = [];
   const marked = new Marked({
     walkTokens(token) {
-      if (token.type === "link") token.href = siteLink(token.href, source);
+      if (token.type === "link") token.href = siteLink(token.href, source, home);
       if (token.type === "image") {
         const path = new URL(token.href, `https://repository.invalid/${source}`).pathname.slice(1);
         images.push(path);
-        token.href = `../images/${basename(path)}`;
+        token.href = `${home}images/${basename(path)}`;
       }
+    },
+    renderer: {
+      heading({ tokens, depth, text }) {
+        return `<h${depth} id="${headingId(text)}">${this.parser.parseInline(tokens)}</h${depth}>\n`;
+      },
+      // Into the editor, a link opens beside the page: the reader needs both.
+      link({ href, tokens }) {
+        const editor = href === home || href.startsWith(`${home}#`);
+        const beside = editor ? ` target="_blank" rel="noopener"` : "";
+        return `<a href="${escapeHtml(href)}"${beside}>${this.parser.parseInline(tokens)}</a>`;
+      },
+      code({ text, lang }) {
+        if (lang === "cad") return typedBlock(text);
+        if (lang === "ask") return askBlock(text, home);
+        return false;
+      },
     },
   });
   const html = marked.parse(readFileSync(repositoryFile(source), "utf8"), { async: false });
@@ -98,7 +207,7 @@ function render(source: string): { html: string; images: string[] } {
 
 /** The navigation every page has; `home` is how the page reaches the app. */
 function navigation(home: string): string {
-  const links = LISTED.map((page) => `<a href="${home}${page.slug}/">${page.name}</a>`);
+  const links = TOP.map((page) => `<a href="${home}${page.slug}/">${page.name}</a>`);
   return `<header>
 <nav class="bar" aria-label="Site">
 <a class="bar__brand" href="${home}">CadSlate<span>2D</span></a>
@@ -107,6 +216,33 @@ ${links.join("\n")}
 <a class="bar__open" href="${home}">Open the editor</a>
 </nav>
 </header>`;
+}
+
+/** Round a chapter: where it is above it; below, the ones either side, and all of them. */
+function chapter(page: SitePage, html: string, home: string): string {
+  const book = PAGES.find((candidate) => candidate.slug === page.parent);
+  if (!book) return html;
+  const chapters = PAGES.filter((candidate) => candidate.parent === book.slug);
+  const at = chapters.indexOf(page);
+  const link = (to: SitePage, text = to.name, rel = "") =>
+    `<a href="${home}${to.slug}/"${rel && ` rel="${rel}"`}>${text}</a>`;
+  const before = chapters[at - 1];
+  const after = chapters[at + 1];
+  const list = chapters.map((each) =>
+    each === page ? `<li aria-current="page">${each.name}</li>` : `<li>${link(each)}</li>`,
+  );
+  return `<nav class="crumbs" aria-label="Breadcrumb">${link(book)} › Chapter ${at + 1} of ${chapters.length}</nav>
+${html}
+<nav class="turn" aria-label="Previous and next">
+${before ? link(before, `← ${before.name}`, "prev") : link(book, `← ${book.name}`)}
+${after ? link(after, `${after.name} →`, "next") : ""}
+</nav>
+<nav class="chapters" aria-label="Chapters">
+<h2>All the chapters</h2>
+<ol>
+${list.join("\n")}
+</ol>
+</nav>`;
 }
 
 /** A whole page; `home` is how it reaches the app. */
@@ -174,7 +310,8 @@ export function sitePages(siteUrl: string | undefined): Plugin {
         this.emitFile({ type: "asset", fileName, source });
       const images = new Set([PREVIEW_IMAGE]);
       for (const page of PAGES) {
-        const { html, images: shown } = render(page.source);
+        const home = homeOf(page.slug);
+        const { html, images: shown } = render(page.source, home);
         for (const image of shown) images.add(image);
         const head = [
           `<meta name="description" content="${escapeHtml(page.description)}">`,
@@ -185,7 +322,7 @@ export function sitePages(siteUrl: string | undefined): Plugin {
         ].join("\n");
         emit(
           `${page.slug}/index.html`,
-          layout({ title: page.title, head, body: html, home: "../" }),
+          layout({ title: page.title, head, body: chapter(page, html, home), home }),
         );
       }
       for (const image of images) {

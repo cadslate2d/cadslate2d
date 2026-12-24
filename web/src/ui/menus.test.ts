@@ -126,6 +126,7 @@ describe("the menus of the classic workspace (#247)", () => {
       "page" in entry.action ? [[path.join(" › "), entry.action.page]] : [],
     );
     expect(pages).toEqual([
+      ["Help › Tutorial", "tutorial/"],
       ["Help › Command Reference", "commands/"],
       ["Help › DWG and DXF Files", "dwg-editor/"],
       ["Help › AI Assistant Guide", "ai-assistant/"],
