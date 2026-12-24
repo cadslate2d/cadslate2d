@@ -18,7 +18,6 @@ import { ImportReport } from "./ImportReport";
 import { Recovery } from "./Recovery";
 import { LayersPanel } from "./LayersPanel";
 import { About } from "./About";
-import { Tutorial } from "./Tutorial";
 import { HatchDialog } from "./HatchDialog";
 import { AccountButton, AccountDialog } from "./AccountDialog";
 import { MenuBar } from "./MenuBar";
@@ -33,6 +32,7 @@ import { httpAiClient, REQUEST_IMAGE_SIDE } from "../app/ai-client";
 import { AI_SERVICE_URL } from "../app/ai-service";
 import { countEvent } from "../app/counts";
 import { commands, flangeIn } from "../flange/flange";
+import { askedIn } from "../app/ask-link";
 import { StatusBar } from "./StatusBar";
 import { TextEditor } from "./TextEditor";
 import { SettingsPanel } from "./SettingsPanel";
@@ -71,6 +71,8 @@ function assistantFor(app: CadApp): AiAssistant {
 export interface Visibility {
   visible: boolean;
   toggle: () => void;
+  /** Shown, whatever it was; the same function throughout. */
+  show: () => void;
 }
 
 /** Whether the toolbar or a panel is shown is a UI preference: it lives in the browser, not in the drawing. */
@@ -84,14 +86,16 @@ function useVisibilityPreference(key: string, shownAtFirst = true): Visibility {
       localStorage.setItem(key, current ? "hidden" : "shown");
       return !current;
     });
-  return { visible, toggle };
+  const show = useCallback(() => {
+    localStorage.setItem(key, "shown");
+    setVisible(true);
+  }, [key]);
+  return { visible, toggle, show };
 }
 
 export function App() {
   const [core, setCore] = useState<CoreState>({ status: "loading" });
   const [about, setAbout] = useState(false);
-  const [tutorial, setTutorial] = useState(false);
-  const closeTutorial = useCallback(() => setTutorial(false), []);
   const [hatch, setHatch] = useState(false);
   const closeHatch = useCallback(() => setHatch(false), []);
   const [account, setAccount] = useState(false);
@@ -102,6 +106,7 @@ export function App() {
   // Off until the user opens it (ADR-0037), or comes back from a sign-in link.
   // The AI panel is open from the start in a build that has the service.
   const ai = useVisibilityPreference("cadslate2d.ai", SIGNING_IN || AI_SERVICE_URL !== undefined);
+  const { show: showAi } = ai;
   const { sizes, update: resize } = usePanelSizes();
 
   useEffect(() => {
@@ -121,11 +126,17 @@ export function App() {
         // Then the part a page's link asked for, which leaves the address
         // bar, so that a reload does not draw it again.
         const flange = flangeIn(window.location.hash);
-        if (flange)
+        // Or the request a page of the tutorial gives to try, taken off likewise.
+        const request = askedIn(window.location.hash);
+        if (flange || request)
           history.replaceState(null, "", window.location.pathname + window.location.search);
         void cad.start().then(() => {
           if (flange && !cancelled) cad.openPart(commands(flange));
         });
+        if (request && AI_SERVICE_URL) {
+          showAi();
+          assistant.suggest(request);
+        }
         comeBack = () => void assistant.refresh();
         window.addEventListener("focus", comeBack);
         // A sign-in link's token is spent, and taken off the address bar.
@@ -146,7 +157,7 @@ export function App() {
       if (comeBack) window.removeEventListener("focus", comeBack);
       app?.dispose();
     };
-  }, []);
+  }, [showAi]);
 
   // Local-first means the only copy of unexported work is in this tab.
   const app = core.status === "ready" ? core.app : undefined;
@@ -201,7 +212,7 @@ export function App() {
     else if ("input" in action) core.app.submitText(action.input);
     else if ("cancel" in action) core.app.key(KeyAction.Escape);
     else if ("show" in action) {
-      if (!visibility[action.show].visible) visibility[action.show].toggle();
+      visibility[action.show].show();
       requestAnimationFrame(() =>
         document
           .querySelector(`[data-panel="${action.show}"]`)
@@ -209,7 +220,6 @@ export function App() {
       );
     } else if ("page" in action) window.open(action.page, "_blank", "noopener");
     else if (action.dialog === "about") setAbout(true);
-    else if (action.dialog === "tutorial") setTutorial(true);
     else if (action.dialog === "hatch") setHatch(true);
   };
   const panels = layers.visible || properties.visible || ai.visible;
@@ -255,24 +265,6 @@ export function App() {
       <Recovery app={core.app} />
       <Failure app={core.app} />
       {about && <About version={core.version} onClose={() => setAbout(false)} />}
-      {tutorial && (
-        <Tutorial
-          onRun={(macro) => {
-            setTutorial(false);
-            act({ macro });
-          }}
-          onTry={
-            core.assistant.getSnapshot().status === "unconfigured"
-              ? undefined
-              : (prompt) => {
-                  setTutorial(false);
-                  act({ show: "ai" });
-                  core.assistant.suggest(prompt);
-                }
-          }
-          onClose={closeTutorial}
-        />
-      )}
       {hatch && <HatchDialog app={core.app} onClose={closeHatch} />}
       {account && (
         <AccountDialog

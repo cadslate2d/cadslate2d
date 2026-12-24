@@ -5,7 +5,10 @@ import { expect, test } from "@playwright/test";
 
 /** The address `pnpm build:e2e` builds the site for. */
 const SITE = "https://site.e2e.invalid/";
-const PAGES = ["dwg-editor/", "commands/", "ai-assistant/", "flange-dxf-generator/"];
+const CHAPTERS = ["first-drawing/", "precision/", "editing/", "ai/"].map((c) => `tutorial/${c}`);
+const TOP = ["tutorial/", "dwg-editor/", "commands/", "ai-assistant/", "flange-dxf-generator/"];
+/** In the sitemap's order. */
+const PAGES = ["tutorial/", ...CHAPTERS, ...TOP.slice(1)];
 
 test("the page says what the program is before any script runs", async ({ browser }) => {
   const context = await browser.newContext({ javaScriptEnabled: false });
@@ -14,7 +17,7 @@ test("the page says what the program is before any script runs", async ({ browse
   await expect(page).toHaveTitle("CadSlate2D — Free Online 2D CAD, DXF and DWG Editor");
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("CadSlate2D");
   await expect(page.getByText("free online 2D CAD program")).toBeVisible();
-  for (const path of PAGES) await expect(page.locator(`a[href="${path}"]`)).toBeVisible();
+  for (const path of TOP) await expect(page.locator(`a[href="${path}"]`)).toBeVisible();
   await context.close();
 });
 
@@ -56,8 +59,14 @@ for (const path of PAGES) {
       .evaluateAll((anchors) => anchors.map((anchor) => (anchor as HTMLAnchorElement).href));
     const origin = new URL(page.url()).origin;
     const within = new Set(links.filter((link) => new URL(link).origin === origin));
-    expect(within.size).toBeGreaterThanOrEqual(PAGES.length + 1);
-    for (const link of within) expect((await request.get(link)).status(), link).toBe(200);
+    expect(within.size).toBeGreaterThanOrEqual(TOP.length + 1);
+    for (const link of within) {
+      const answer = await request.get(link);
+      expect(answer.status(), link).toBe(200);
+      // A link to a part of a page: the part is there. The app's fragments are not parts.
+      const { hash, pathname } = new URL(link);
+      if (hash && pathname !== "/") expect(await answer.text()).toContain(`id="${hash.slice(1)}"`);
+    }
     // Everything else is on GitHub: no document's relative link was left as it was.
     for (const link of links.filter((link) => !within.has(link)))
       expect(link).toMatch(/^https:\/\//);
@@ -69,10 +78,44 @@ for (const path of PAGES) {
       await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth),
     ).toBeLessThanOrEqual(0);
 
-    await page.getByRole("link", { name: "Open the editor" }).click();
+    await page
+      .getByRole("navigation", { name: "Site" })
+      .getByRole("link", { name: "Open the editor" })
+      .click();
     await expect(page.locator("header")).toHaveAttribute("data-core-version", /.+/);
   });
 }
+
+test("the tutorial is read from its start page to its last chapter, and back", async ({ page }) => {
+  await page.goto("./tutorial/");
+  await page.getByRole("main").getByRole("link", { name: "Your first drawing" }).click();
+  for (const [at, chapter] of CHAPTERS.entries()) {
+    await expect(page).toHaveURL(new RegExp(`/${chapter}$`));
+    await expect(page.getByRole("navigation", { name: "Breadcrumb" })).toHaveText(
+      `Tutorial › Chapter ${at + 1} of ${CHAPTERS.length}`,
+    );
+    const next = page.getByRole("navigation", { name: "Previous and next" }).locator("[rel=next]");
+    if (at < CHAPTERS.length - 1) await next.click();
+    else await expect(next).toHaveCount(0);
+  }
+  await page
+    .getByRole("navigation", { name: "Breadcrumb" })
+    .getByRole("link", { name: "Tutorial" })
+    .click();
+  await expect(page).toHaveURL(/\/tutorial\/$/);
+});
+
+test("a chapter shows what to type beside what is said to it, and opens the editor beside itself", async ({
+  page,
+}) => {
+  await page.goto("./tutorial/first-drawing/");
+  const row = page.getByRole("row", { name: "RECTANG" });
+  await expect(row.getByRole("cell")).toHaveText("Specify first corner point:");
+  const opened = page.waitForEvent("popup");
+  await page.getByRole("main").getByRole("link", { name: "Open the editor" }).click();
+  await expect((await opened).locator("header")).toHaveAttribute("data-core-version", /.+/);
+  await expect(page).toHaveURL(/first-drawing/);
+});
 
 test("robots.txt, the sitemap, and the canonical links agree on the site", async ({
   page,

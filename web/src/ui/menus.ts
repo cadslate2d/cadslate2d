@@ -407,7 +407,7 @@ const PARAMETRIC: Menu = {
 const HELP: Menu = {
   label: "&Help",
   items: [
-    { kind: "item", label: "&Tutorial...", action: { dialog: "tutorial" } },
+    page("&Tutorial", "tutorial/"),
     page("&Command Reference", "commands/"),
     page("&DWG and DXF Files", "dwg-editor/"),
     page("A&I Assistant Guide", "ai-assistant/"),

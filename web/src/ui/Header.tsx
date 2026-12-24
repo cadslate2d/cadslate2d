@@ -26,6 +26,15 @@ export function Header({ coreVersion, account }: HeaderProps) {
       <div className="header__end">
         <a
           className="header__link"
+          href="tutorial/"
+          target="_blank"
+          rel="noopener"
+          title="Learn to draw here, from the first line"
+        >
+          Tutorial
+        </a>
+        <a
+          className="header__link"
           href="commands/"
           target="_blank"
           rel="noopener"
