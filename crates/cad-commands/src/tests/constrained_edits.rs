@@ -4,8 +4,9 @@
 //! saying which constraints it would break. After any accepted edit, every
 //! constraint holds.
 
+use cad_core::tolerance::LinearTolerance;
 use cad_core::{EntityId, Point2};
-use cad_document::{Entity, LineEntity};
+use cad_document::{Constraint, Entity, Kind, LineEntity, Part, PolylineEntity, Reference};
 use proptest::prelude::*;
 
 use crate::testing::Harness;
@@ -211,8 +212,8 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(48))]
 
     /// After any accepted edit — a line moved, a grip dragged, the plate
-    /// stretched — every constraint holds within tolerance; a refused one
-    /// leaves the drawing as it was.
+    /// stretched — every constraint holds within tolerance and every side
+    /// still has a length; a refused one leaves the drawing as it was.
     #[test]
     fn after_any_accepted_edit_every_constraint_holds(
         edits in prop::collection::vec((0..3u8, 1..5u64, -40.0..40.0f64, -40.0..40.0f64), 1..6),
@@ -256,11 +257,67 @@ proptest! {
                 "{:?}",
                 h.log()
             );
-            if h.log().last().is_some_and(|line| line.starts_with("The edit would break")) {
+            for side in h.lines() {
+                prop_assert!(
+                    !LinearTolerance::DEFAULT.coincident(side.start, side.end),
+                    "{side:?} {:?}",
+                    h.log()
+                );
+            }
+            if h.log().last().is_some_and(|line| line.starts_with("The edit would")) {
                 prop_assert_eq!(h.session.drawing().revision(), revision);
                 prop_assert_eq!(h.entities(), before);
             }
             h.escape();
+        }
+    }
+
+    /// Whatever constraints are put on a square's own sides and corners,
+    /// one after another, no side comes to nothing (#559): one that could
+    /// only be met so is refused, and the square is as it was.
+    #[test]
+    fn no_constraints_on_a_square_bring_a_side_to_nothing(
+        added in prop::collection::vec((0..8u8, 0..4u32, 0..4u32), 1..8),
+    ) {
+        let mut drawing = cad_document::Drawing::new();
+        let corners = vec![p(0.0, 0.0), p(50.0, 0.0), p(50.0, 50.0), p(0.0, 50.0)];
+        let mut tx = drawing.transaction();
+        let square = tx.insert(PolylineEntity::new(corners, true)).unwrap();
+        tx.commit();
+        let side = |n| Reference::new(square, Part::Segment(n));
+        let corner = |n| Reference::new(square, Part::Vertex(n));
+        for (kind, a, b) in added {
+            let (kind, references) = match kind {
+                0 => (Kind::Horizontal, vec![side(a)]),
+                1 => (Kind::Vertical, vec![side(a)]),
+                2 => (Kind::Parallel, vec![side(a), side(b)]),
+                3 => (Kind::Perpendicular, vec![side(a), side(b)]),
+                4 => (Kind::Equal, vec![side(a), side(b)]),
+                5 => (Kind::Coincident, vec![corner(a), corner(b)]),
+                6 => (Kind::Coincident, vec![corner(a), side(b)]),
+                _ => (Kind::Horizontal, vec![corner(a), corner(b)]),
+            };
+            let before = drawing.entity(square).cloned();
+            let mut tx = drawing.transaction();
+            // The same part twice is no constraint.
+            if tx.add_constraint(Constraint::geometric(kind.clone(), references)).is_err() {
+                continue;
+            }
+            let refused = tx.commit().refused;
+            if refused.is_some() {
+                prop_assert_eq!(drawing.entity(square).cloned(), before);
+            }
+            let Some(Entity::Polyline(now)) = drawing.entity(square) else {
+                panic!("a polyline");
+            };
+            for n in 0..4 {
+                let (from, to) = (now.vertices[n], now.vertices[(n + 1) % 4]);
+                prop_assert!(
+                    from.distance_to(to) > 1e-6,
+                    "{kind:?} on {a} and {b}: side {n} of {:?}, {refused:?}",
+                    now.vertices
+                );
+            }
         }
     }
 }

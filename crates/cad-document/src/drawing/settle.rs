@@ -30,6 +30,10 @@ use crate::{ArcEntity, CircleEntity, Entity, LineEntity, PointEntity, PolylineEn
 /// no larger is none (#424).
 const RADIUS: cad_core::tolerance::LinearTolerance = cad_core::tolerance::LinearTolerance::DEFAULT;
 
+/// How near the solver leaves the equations of lengths, at the system's
+/// magnitude: what a side it brought to nothing is told by (#559).
+const LENGTH: cad_core::tolerance::LinearTolerance = cad_core::tolerance::LinearTolerance::DEFAULT;
+
 /// An entity's unknowns.
 #[derive(Clone, Debug)]
 enum Vars {
@@ -89,6 +93,24 @@ impl Vars {
         match self {
             Self::Circle(c) | Self::Arc { circle: c, .. } => Some(*c),
             _ => None,
+        }
+    }
+
+    /// The two ends of each stretch of `entity` that must not come to
+    /// nothing: a line's, an arc's, each segment's of a polyline.
+    fn stretches(&self, entity: &Entity) -> Vec<(PointVar, PointVar)> {
+        match self {
+            Self::Line { start, end } | Self::Arc { start, end, .. } => vec![(*start, *end)],
+            Self::Polyline(vertices) => {
+                let mut sides: Vec<_> = vertices.windows(2).map(|v| (v[0], v[1])).collect();
+                if let (Entity::Polyline(p), [first, .., last]) = (entity, vertices.as_slice())
+                    && p.closed
+                {
+                    sides.push((*last, *first));
+                }
+                sides
+            }
+            Self::Circle(_) | Self::Point(_) => Vec::new(),
         }
     }
 
@@ -465,6 +487,42 @@ impl<'a> Prospect<'a> {
         }
     }
 
+    /// What `values` bring to nothing that had a length in `part`: two
+    /// constraints no side can meet, as level and plumb, are both met by
+    /// one with no length (#559). An arc whose ends meet is read as a full
+    /// turn, so it is no more an arc. One the drawing already has so is not
+    /// the edit's doing.
+    ///
+    /// The solver stops short of nothing. Where an equation is met to the
+    /// second order in the side's length `l`, as `l² / was` is, it may stop
+    /// as soon as that is a tolerance, so a side is gone when it is no
+    /// longer than the square root of the tolerance times what it was: from
+    /// 50, two ten-thousandths.
+    fn collapsed(&self, part: &Constrained, values: &[f64]) -> Option<&'static str> {
+        let before = &part.system.values;
+        let magnitude = values
+            .iter()
+            .chain(before)
+            .fold(0.0_f64, |most, v| most.max(v.abs()));
+        let tolerance = LENGTH.at_magnitude(magnitude).value();
+        let apart = |values: &[f64], (a, b): (PointVar, PointVar)| {
+            (values[b.x] - values[a.x]).hypot(values[b.y] - values[a.y])
+        };
+        part.vars.iter().find_map(|(id, v)| {
+            v.stretches(self.entity(*id)?)
+                .into_iter()
+                .any(|ends| {
+                    let was = apart(before, ends);
+                    was > tolerance && apart(values, ends) <= (tolerance * was).sqrt()
+                })
+                .then_some(match v {
+                    Vars::Arc { .. } => "The edit would bring the two ends of an arc together.",
+                    Vars::Polyline(_) => "The edit would leave a polyline segment with no length.",
+                    _ => "The edit would leave a line with no length.",
+                })
+        })
+    }
+
     /// Settles what `triggers` reach: the unknowns of `moved` entities
     /// that differ from the drawing's are held, and every unknown of
     /// `held` ones. The other entities that move, with their new geometry;
@@ -591,6 +649,9 @@ impl<'a> Prospect<'a> {
                     format!("The edit would break {} and {last}.", first.join(", "))
                 }
             });
+        }
+        if let Some(why) = self.collapsed(&part, &solution.values) {
+            return Err(why.to_owned());
         }
         Ok(part
             .vars
@@ -1193,6 +1254,103 @@ mod tests {
         .unwrap();
         assert_eq!(tx.commit().refused, None);
         assert_eq!(line_of(&drawing, line).end, Point2::new(10.0, 5.0));
+    }
+
+    #[test]
+    fn a_long_chain_that_closes_on_a_side_is_a_collapse_near_and_far() {
+        // #559: each coincidence may be a tolerance out, so thirty-one
+        // leave the ends of the side they close on more than one apart:
+        // 7e-9 near the origin, 2e-7 ten million out.
+        for off in [0.0, 1e7] {
+            let p = |x: f64, y: f64| Point2::new(off + x, off + y);
+            let mut drawing = Drawing::new();
+            let side = add(&mut drawing, LineEntity::new(p(0.0, 0.0), p(50.0, 20.0)));
+            let links: Vec<EntityId> = (0..30)
+                .map(|i| {
+                    let i = f64::from(i);
+                    let link = LineEntity::new(p(i * 3.0, 40.0), p(i * 7.0, -30.0));
+                    add(&mut drawing, link)
+                })
+                .collect();
+            let revision = drawing.revision();
+            let mut tx = drawing.transaction();
+            let mut last = at(side, Part::Start);
+            for next in links
+                .iter()
+                .map(|&link| at(link, Part::Start))
+                .chain([at(side, Part::End)])
+            {
+                tx.add_constraint(Constraint::geometric(Kind::Coincident, vec![last, next]))
+                    .unwrap();
+                last = next;
+            }
+            assert_eq!(
+                tx.commit().refused.as_deref(),
+                Some("The edit would leave a line with no length."),
+                "at {off}"
+            );
+            assert_eq!(drawing.revision(), revision);
+        }
+    }
+
+    #[test]
+    fn a_side_already_with_no_length_does_not_refuse_an_edit_of_its_part() {
+        // #559: a drawing saved before the rule may hold one; it is not the
+        // edit's doing.
+        let mut drawing = Drawing::new();
+        let p = Point2::new;
+        let mut tx = drawing.transaction();
+        let path = tx
+            .insert(PolylineEntity::new(
+                vec![p(0.0, 0.0), p(25.0, 0.0), p(25.0, 0.0), p(50.0, 50.0)],
+                false,
+            ))
+            .unwrap();
+        for kind in [Kind::Horizontal, Kind::Vertical] {
+            tx.add_constraint(Constraint::geometric(
+                kind,
+                vec![at(path, Part::Segment(1))],
+            ))
+            .unwrap();
+        }
+        assert_eq!(tx.commit().refused, None);
+        let moved = PolylineEntity::new(
+            vec![p(0.0, 0.0), p(25.0, 0.0), p(25.0, 0.0), p(60.0, 40.0)],
+            false,
+        );
+        let mut tx = drawing.transaction();
+        tx.replace(path, moved.clone()).unwrap();
+        assert_eq!(tx.commit().refused, None);
+        assert_eq!(drawing.entity(path), Some(&moved.into()));
+    }
+
+    #[test]
+    fn an_edit_that_would_drag_a_side_to_nothing_is_refused_in_the_preview_too() {
+        // #559: an upright with its top fixed, its foot dragged up to it by
+        // the line it is joined to.
+        let mut drawing = Drawing::new();
+        let foot = Point2::new(100.0, 0.0);
+        let top = Point2::new(100.0, 50.0);
+        let a = add(&mut drawing, LineEntity::new(Point2::ORIGIN, foot));
+        let b = add(&mut drawing, LineEntity::new(foot, top));
+        let mut tx = drawing.transaction();
+        for constraint in [
+            Constraint::geometric(Kind::Coincident, vec![at(a, Part::End), at(b, Part::Start)]),
+            Constraint::geometric(Kind::Fix { at: top }, vec![at(b, Part::End)]),
+        ] {
+            tx.add_constraint(constraint).unwrap();
+        }
+        assert_eq!(tx.commit().refused, None);
+        let why = "The edit would leave a line with no length.";
+        let dragged = LineEntity::new(Point2::ORIGIN, top);
+        assert_eq!(
+            drawing.settled_with(&[(a, dragged.into())], &[]).err(),
+            Some(why.to_owned())
+        );
+        let mut tx = drawing.transaction();
+        tx.replace(a, dragged).unwrap();
+        assert_eq!(tx.commit().refused.as_deref(), Some(why));
+        assert_eq!(line_of(&drawing, b), LineEntity::new(foot, top));
     }
 
     #[test]

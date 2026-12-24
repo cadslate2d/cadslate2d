@@ -446,3 +446,133 @@ fn the_overlay_shows_bars_and_constraint_dimensions_until_hidden() {
     assert_eq!(bars(&h).len(), 2);
     assert_eq!(dimensions(&h).len(), 1);
 }
+
+/// A square, its bottom side at (25, 0), its left at (0, 25).
+fn square() -> Entity {
+    let p = Point2::new;
+    PolylineEntity::new(
+        vec![p(0.0, 0.0), p(50.0, 0.0), p(50.0, 50.0), p(0.0, 50.0)],
+        true,
+    )
+    .into()
+}
+
+const NO_LINE: &str = "The edit would leave a line with no length.";
+const NO_SEGMENT: &str = "The edit would leave a polyline segment with no length.";
+
+/// Runs `command`, clicking `clicks` and typing `typed`, and holds that it
+/// is refused with `why`: the drawing and its constraints as they were.
+#[track_caller]
+fn refuses(h: &mut Harness, command: &str, clicks: &[(f64, f64)], typed: &[&str], why: &str) {
+    let (before, constraints) = (h.entities(), kinds(h));
+    let revision = h.session.drawing().revision();
+    h.enter(command);
+    for &(x, y) in clicks {
+        h.click_world(Point2::new(x, y));
+    }
+    h.enter_all(typed);
+    assert!(h.log().iter().any(|line| line == why), "{:?}", h.log());
+    assert_eq!(h.entities(), before);
+    assert_eq!(kinds(h), constraints);
+    assert_eq!(h.session.drawing().revision(), revision);
+    assert_eq!(h.prompt(), "Command:");
+}
+
+#[test]
+fn a_side_is_never_shrunk_to_nothing_to_meet_a_constraint() {
+    // #559: level and plumb at once are met only by a side with no length.
+    let mut h = Harness::with_entities([square()]);
+    h.enter("GCHORIZONTAL");
+    h.click_world(Point2::new(25.0, 0.0));
+    refuses(&mut h, "GCVERTICAL", &[(25.0, 0.0)], &[], NO_SEGMENT);
+    // The side that closes it is a side too.
+    refuses(&mut h, "GCHORIZONTAL", &[(0.0, 25.0)], &[], NO_SEGMENT);
+    // Nor do two neighbouring corners meet.
+    refuses(
+        &mut h,
+        "GCCOINCIDENT",
+        &[(0.0, 0.0), (0.0, 50.0)],
+        &[],
+        NO_SEGMENT,
+    );
+
+    // A corner on the line of a side it is not of: the solver stops where
+    // the two corners between them are 1e-5 apart.
+    h.enter("GCCOINCIDENT");
+    refuses(&mut h, "O", &[(0.0, 25.0)], &["50,50"], NO_SEGMENT);
+
+    // A line, level and then plumb; or exactly plumb and made level.
+    let mut h = lines(&[((0.0, 0.0), (50.0, 0.0)), ((100.0, 0.0), (100.0, 50.0))]);
+    h.enter("GCHORIZONTAL");
+    h.click_world(Point2::new(20.0, 0.0));
+    refuses(&mut h, "GCVERTICAL", &[(20.0, 0.0)], &[], NO_LINE);
+    refuses(&mut h, "GCHORIZONTAL", &[(100.0, 20.0)], &[], NO_LINE);
+    refuses(
+        &mut h,
+        "GCCOINCIDENT",
+        &[(1.0, 0.0), (49.0, 0.0)],
+        &[],
+        NO_LINE,
+    );
+    for command in ["DCLINEAR", "DCALIGNED"] {
+        let clicks = [(0.0, 0.0), (50.0, 0.0), (25.0, 10.0)];
+        refuses(&mut h, command, &clicks, &["0"], NO_LINE);
+    }
+
+    // A line's ends, symmetric about a line it lies along.
+    let mut h = lines(&[((0.0, 0.0), (50.0, 0.0)), ((-10.0, 0.0), (90.0, 0.0))]);
+    refuses(
+        &mut h,
+        "GCSYMMETRIC",
+        &[(0.0, 0.0), (50.0, 0.0), (80.0, 0.0)],
+        &[],
+        NO_LINE,
+    );
+}
+
+#[test]
+fn an_arcs_ends_are_never_brought_together() {
+    // #559: an arc whose ends meet is read as a full turn, so a short arc
+    // became a circle.
+    let arc = ArcEntity::new(Point2::ORIGIN, 10.0, 0.0, std::f64::consts::FRAC_PI_2);
+    let mut h = Harness::with_entities([arc.into()]);
+    refuses(
+        &mut h,
+        "GCCOINCIDENT",
+        &[(10.0, 0.0), (0.0, 10.0)],
+        &[],
+        "The edit would bring the two ends of an arc together.",
+    );
+}
+
+#[test]
+fn ends_of_different_objects_still_meet_and_an_open_polyline_still_closes() {
+    // #559 refuses a side with no length, not points that meet: two lines'
+    // ends, a zero distance between two objects, and an open polyline's
+    // two ends, between which there is no side.
+    let mut h = lines(&[((0.0, 0.0), (50.0, 0.0)), ((60.0, 5.0), (60.0, 50.0))]);
+    h.enter("GCCOINCIDENT");
+    h.click_world(Point2::new(50.0, 0.0));
+    h.click_world(Point2::new(60.0, 5.0));
+    assert!(near(line(&h, id(2)).start, Point2::new(50.0, 0.0)));
+
+    let mut h = lines(&[((0.0, 0.0), (50.0, 0.0)), ((60.0, 5.0), (60.0, 50.0))]);
+    h.enter("DCLINEAR");
+    for (x, y) in [(50.0, 0.0), (60.0, 5.0), (55.0, -10.0)] {
+        h.click_world(Point2::new(x, y));
+    }
+    h.enter("0");
+    let apart = line(&h, id(1)).end.x - line(&h, id(2)).start.x;
+    assert!(apart.abs() < 1e-7, "{apart} {:?}", h.log());
+
+    let p = Point2::new;
+    let open = PolylineEntity::new(
+        vec![p(0.0, 0.0), p(50.0, 0.0), p(50.0, 50.0), p(5.0, 10.0)],
+        false,
+    );
+    let mut h = Harness::with_entities([open.into()]);
+    h.enter("GCCOINCIDENT");
+    h.click_world(p(0.0, 0.0));
+    h.click_world(p(5.0, 10.0));
+    assert_eq!(kinds(&h), [Kind::Coincident], "{:?}", h.log());
+}
