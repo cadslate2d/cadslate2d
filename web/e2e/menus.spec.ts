@@ -81,6 +81,8 @@ test("Edit › Undo is greyed with nothing to undo; Help › About names the cor
 // own, and the drawing under way stays where it was.
 for (const [item, heading] of [
   ["Tutorial", "Learn to draw with CadSlate2D"],
+  ["For AutoCAD Users", "CadSlate2D for AutoCAD users"],
+  ["What It Does", "What CadSlate2D does"],
   ["Command Reference", "Command reference"],
   ["DWG and DXF Files", "Open and edit DWG and DXF files in the browser"],
   ["AI Assistant Guide", "The AI assistant"],

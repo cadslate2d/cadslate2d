@@ -1,6 +1,6 @@
 # Command reference
 
-Every command CadSlate2D has, what it asks, and what it does — the manual. The [README](../README.md) says what the program is for; this page says how to drive it. If you are new to CAD, begin with the [tutorial](tutorial/index.md), which teaches the first of these on a real part. What each modify command does to each kind of object is in [`modify-matrix.md`](modify-matrix.md); what every DXF record becomes is in [`dxf-matrix.md`](dxf-matrix.md), and DWG in [`dwg-matrix.md`](dwg-matrix.md).
+Every command CadSlate2D has, what it asks, and what it does — the manual. The [README](../README.md) says what the program is for; this page says how to drive it. To find a command by what it is for, see [the features](features.md); if you come from AutoCAD, [what differs](tutorial/autocad-users.md). If you are new to CAD, begin with the [tutorial](tutorial/index.md), which teaches the first of these on a real part. What each modify command does to each kind of object is in [`modify-matrix.md`](modify-matrix.md); what every DXF record becomes is in [`dxf-matrix.md`](dxf-matrix.md), and DWG in [`dwg-matrix.md`](dwg-matrix.md).
 
 ## Typing, menus, and keys
 

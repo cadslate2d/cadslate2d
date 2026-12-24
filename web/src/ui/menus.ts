@@ -408,6 +408,8 @@ const HELP: Menu = {
   label: "&Help",
   items: [
     page("&Tutorial", "tutorial/"),
+    page("For AutoCAD &Users", "tutorial/autocad-users/"),
+    page("&What It Does", "features/"),
     page("&Command Reference", "commands/"),
     page("&DWG and DXF Files", "dwg-editor/"),
     page("A&I Assistant Guide", "ai-assistant/"),

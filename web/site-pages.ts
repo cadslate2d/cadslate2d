@@ -10,7 +10,7 @@
  */
 import { readFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
-import { Marked } from "marked";
+import { Marked, type Token, type Tokens } from "marked";
 import type { HtmlTagDescriptor, Plugin } from "vite";
 import { requestsOf, stepsOf } from "./site/lesson.ts";
 import { askHash } from "./src/app/ask-link.ts";
@@ -26,6 +26,10 @@ interface SitePage {
   description: string;
   /** The page it is a chapter of, by its slug: its own is beneath that one's. */
   parent?: string;
+  /** Beneath its parent but none of its chapters: read on its own, in no order. */
+  aside?: true;
+  /** Whether a command it names leads to that command in the reference. */
+  linksCommands?: true;
 }
 
 /** In the order the navigation has them, and a tutorial's chapters are read. */
@@ -129,6 +133,26 @@ export const PAGES: SitePage[] = [
       "How to describe a drawing so that the AI gets it right: sizes and positions, parts that stay consistent, floor plans, and whole sheets, with requests to try.",
   },
   {
+    slug: "tutorial/autocad-users",
+    parent: "tutorial",
+    aside: true,
+    linksCommands: true,
+    source: "docs/tutorial/autocad-users.md",
+    name: "For AutoCAD users",
+    title: "Free Online CAD for AutoCAD Users: What Is the Same — CadSlate2D",
+    description:
+      "Coming from AutoCAD to CadSlate2D: the commands, aliases, and keys that are the same, the habits to change, what is missing with what to use, and what is new.",
+  },
+  {
+    slug: "features",
+    linksCommands: true,
+    source: "docs/features.md",
+    name: "Features",
+    title: "Free 2D CAD Features: Everything CadSlate2D Does",
+    description:
+      "Everything CadSlate2D does, free in your browser: drawing, editing, layers, dimensions, blocks, constraints, floor plans, sheets, PDF, DWG and DXF, and AI.",
+  },
+  {
     slug: "dwg-editor",
     source: "docs/dwg-editor.md",
     name: "DWG and DXF files",
@@ -190,6 +214,28 @@ const headingId = (text: string) =>
 /** Where the site has a drawing of docs/ that a page gives its reader to open. */
 const drawingAddress = (path: string) => path.replace(/^docs\//, "");
 
+/** The reference's document, a row of its tables to a command. */
+const REFERENCE = "docs/commands.md";
+const codes = (markdown: string) =>
+  [...markdown.matchAll(/`([^`]+)`/g)].map(([, code]) => code ?? "");
+
+/**
+ * What each command and alias is linked to by in the reference: the first
+ * command of its row, in small letters.
+ */
+export function commandAnchors(reference: string): Map<string, string> {
+  const anchors = new Map<string, string>();
+  // The commands' table is before the first page of prose about them.
+  const [table = ""] = reference.split("\n## Object snaps");
+  for (const [, named = "", aliases = ""] of table.matchAll(/^\| (`[^|]*) \| ([^|]*?) ?\| /gm)) {
+    const [first] = codes(named);
+    if (first === undefined || !/^-?[A-Z]+$/.test(first)) continue;
+    for (const name of [...codes(named), ...codes(aliases)])
+      if (!anchors.has(name)) anchors.set(name, first.toLowerCase());
+  }
+  return anchors;
+}
+
 /** Where a link in `source` leads, seen from a page `home` leads from. */
 function siteLink(href: string, source: string, home: string): string {
   if (href.startsWith(OFFICIAL)) return home + href.slice(OFFICIAL.length);
@@ -230,12 +276,23 @@ function askBlock(block: string, home: string): string {
   return `<ul class="ask">\n${items.join("\n")}\n</ul>\n`;
 }
 
-/** A document as HTML for a page `home` leads from, the pictures it shows, and the drawings it gives. */
-function render(source: string, home: string) {
+/** A page's document as HTML, the pictures it shows, and the drawings it gives. */
+function render({ source, slug, linksCommands }: SitePage) {
+  const home = homeOf(slug);
+  const anchors = commandAnchors(readFileSync(repositoryFile(REFERENCE), "utf8"));
+  /** The reference's own names for its commands, which links lead to. */
+  const places = new Map<Token, string>();
   const images: string[] = [];
   const drawings: string[] = [];
   const marked = new Marked({
     walkTokens(token) {
+      if (token.type === "table" && source === REFERENCE)
+        for (const [cell] of (token as Tokens.Table).rows) {
+          const name = cell?.tokens.find((each) => each.type === "codespan") as
+            Tokens.Codespan | undefined;
+          if (name && anchors.get(name.text) === name.text.toLowerCase())
+            places.set(name, name.text.toLowerCase());
+        }
       if (token.type === "link") {
         if (/^[\w-]+\.dxf$/.test(token.href)) drawings.push(`${dirname(source)}/${token.href}`);
         token.href = siteLink(token.href, source, home);
@@ -256,6 +313,13 @@ function render(source: string, home: string) {
         const beside = editor ? ` target="_blank" rel="noopener"` : "";
         const saved = href.endsWith(".dxf") ? " download" : "";
         return `<a href="${escapeHtml(href)}"${beside}${saved}>${this.parser.parseInline(tokens)}</a>`;
+      },
+      codespan(token) {
+        const { text } = token;
+        const place = places.get(token);
+        const code = `<code${place === undefined ? "" : ` id="${place}"`}>${escapeHtml(text)}</code>`;
+        const anchor = linksCommands && anchors.get(text);
+        return anchor ? `<a href="${home}commands/#${anchor}">${code}</a>` : code;
       },
       code({ text, lang }) {
         if (lang === "cad") return typedBlock(text);
@@ -281,11 +345,15 @@ ${links.join("\n")}
 </header>`;
 }
 
+/** The chapters of `book`, in the order they are read. */
+const chaptersOf = (book: Pick<SitePage, "slug">) =>
+  PAGES.filter((page) => page.parent === book.slug && !page.aside);
+
 /** Round a chapter: where it is above it; below, the ones either side, and all of them. */
 function chapter(page: SitePage, html: string, home: string): string {
   const book = PAGES.find((candidate) => candidate.slug === page.parent);
   if (!book) return html;
-  const chapters = PAGES.filter((candidate) => candidate.parent === book.slug);
+  const chapters = chaptersOf(book);
   const at = chapters.indexOf(page);
   const link = (to: SitePage, text = to.name, rel = "") =>
     `<a href="${home}${to.slug}/"${rel && ` rel="${rel}"`}>${text}</a>`;
@@ -294,13 +362,15 @@ function chapter(page: SitePage, html: string, home: string): string {
   const list = chapters.map((each) =>
     each === page ? `<li aria-current="page">${each.name}</li>` : `<li>${link(each)}</li>`,
   );
-  return `<nav class="crumbs" aria-label="Breadcrumb">${link(book)} › Chapter ${at + 1} of ${chapters.length}</nav>
-${html}
-<nav class="turn" aria-label="Previous and next">
+  const place = page.aside ? page.name : `Chapter ${at + 1} of ${chapters.length}`;
+  const turn = `<nav class="turn" aria-label="Previous and next">
 ${before ? link(before, `← ${before.name}`, "prev") : link(book, `← ${book.name}`)}
 ${after ? link(after, `${after.name} →`, "next") : ""}
 </nav>
-<nav class="chapters" aria-label="Chapters">
+`;
+  return `<nav class="crumbs" aria-label="Breadcrumb">${link(book)} › ${place}</nav>
+${html}
+${page.aside ? "" : turn}<nav class="chapters" aria-label="Chapters">
 <h2>All the chapters</h2>
 <ol>
 ${list.join("\n")}
@@ -375,7 +445,7 @@ export function sitePages(siteUrl: string | undefined): Plugin {
       const drawings = new Set<string>();
       for (const page of PAGES) {
         const home = homeOf(page.slug);
-        const { html, ...shown } = render(page.source, home);
+        const { html, ...shown } = render(page);
         for (const image of shown.images) images.add(image);
         for (const drawing of shown.drawings) drawings.add(drawing);
         const head = [

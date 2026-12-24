@@ -20,7 +20,7 @@ beforeAll(loadEngineForTests);
 const root = new URL("../../../", import.meta.url);
 const read = (path: string) => readFileSync(new URL(path, root), "utf8");
 
-const chapters = PAGES.filter((page) => page.parent === "tutorial");
+const chapters = PAGES.filter((page) => page.parent === "tutorial" && !page.aside);
 const pages = PAGES.filter((page) => page.slug.split("/")[0] === "tutorial");
 /** What of a chapter leaves the drawing other than it was. */
 type Doing = Extract<LessonPart, { kind: "cad" | "open" }>;
@@ -144,7 +144,7 @@ describe("the tutorial", () => {
       .filter((file) => file.endsWith(".md"))
       .map((file) => `docs/tutorial/${file}`);
     expect(pages.map((page) => page.source).sort()).toEqual(files.sort());
-    for (const { source } of chapters)
+    for (const { source } of pages.filter((page) => page.parent))
       expect(read("docs/tutorial/index.md")).toContain(`](${source.split("/").at(-1) ?? ""})`);
     expect(lessons.length).toBeGreaterThanOrEqual(9);
   });
@@ -177,7 +177,7 @@ describe("the tutorial", () => {
 
   test("every command a page names is one the core knows", () => {
     const names = new Set(
-      pages.flatMap(({ source }) =>
+      [...chapters, ...pages.filter((page) => !page.parent)].flatMap(({ source }) =>
         [...read(source).matchAll(/`([A-Z]{2,})`/g)].map(([, name]) => name ?? ""),
       ),
     );

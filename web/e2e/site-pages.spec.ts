@@ -18,9 +18,16 @@ const CHAPTERS = [
   "constraints/",
   "ai/",
 ].map((chapter) => `tutorial/${chapter}`);
-const TOP = ["tutorial/", "dwg-editor/", "commands/", "ai-assistant/", "flange-dxf-generator/"];
+const TOP = [
+  "tutorial/",
+  "features/",
+  "dwg-editor/",
+  "commands/",
+  "ai-assistant/",
+  "flange-dxf-generator/",
+];
 /** In the sitemap's order. */
-const PAGES = ["tutorial/", ...CHAPTERS, ...TOP.slice(1)];
+const PAGES = ["tutorial/", ...CHAPTERS, "tutorial/autocad-users/", ...TOP.slice(1)];
 
 test("the page says what the program is before any script runs", async ({ browser }) => {
   const context = await browser.newContext({ javaScriptEnabled: false });
@@ -136,6 +143,31 @@ test("a chapter gives its reader the drawing it starts from", async ({ page }) =
   const drawing = await saved;
   expect(drawing.suggestedFilename()).toBe("plate.dxf");
   expect(await readFile(await drawing.path(), "utf8")).toContain("LWPOLYLINE");
+});
+
+test("the page for AutoCAD users is beside the chapters, and a command leads to its entry", async ({
+  page,
+}) => {
+  await page.goto("./tutorial/");
+  await page.getByRole("main").getByRole("link", { name: "For AutoCAD users" }).click();
+  await expect(page).toHaveURL(/\/tutorial\/autocad-users\/$/);
+  await expect(page.getByRole("navigation", { name: "Breadcrumb" })).toHaveText(
+    "Tutorial › For AutoCAD users",
+  );
+  await expect(page.getByRole("navigation", { name: "Previous and next" })).toHaveCount(0);
+  // An alias leads where its command does: the command's own row, not a mention of it before.
+  await page.getByRole("link", { name: "LA", exact: true }).click();
+  await expect(page).toHaveURL(/\/commands\/#layer$/);
+  const row = page.getByRole("row").filter({ has: page.locator("#layer") });
+  await expect(row).toBeInViewport();
+  await expect(row.getByRole("cell").first()).toHaveText("LAYER");
+
+  await page
+    .getByRole("navigation", { name: "Site" })
+    .getByRole("link", { name: "Features" })
+    .click();
+  await page.getByRole("link", { name: "FLOORPLAN", exact: true }).click();
+  await expect(page.locator("#floorplan")).toBeInViewport();
 });
 
 test("robots.txt, the sitemap, and the canonical links agree on the site", async ({

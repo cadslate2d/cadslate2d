@@ -127,6 +127,8 @@ describe("the menus of the classic workspace (#247)", () => {
     );
     expect(pages).toEqual([
       ["Help › Tutorial", "tutorial/"],
+      ["Help › For AutoCAD Users", "tutorial/autocad-users/"],
+      ["Help › What It Does", "features/"],
       ["Help › Command Reference", "commands/"],
       ["Help › DWG and DXF Files", "dwg-editor/"],
       ["Help › AI Assistant Guide", "ai-assistant/"],

@@ -31,16 +31,12 @@ Each takes ten to twenty minutes. Keep two tabs open: this page in one and [the 
 
 ## You know AutoCAD already?
 
-Then you can draw here now. [Open the editor](https://cadslate2d.com/) and type what you would type there: `L`, `TR`, `O`, `F`, `DLI`. The commands ask the same questions, the menus are those of AutoCAD 2007 and 2008's classic workspace, and F3 and F8 do what you expect. These are the places to look next:
+Then you can draw here now. [Open the editor](https://cadslate2d.com/) and type what you would type there: `L`, `TR`, `O`, `F`, `DLI`. The menus are those of AutoCAD 2007 and 2008's classic workspace, and F3 and F8 do what you expect.
 
-| You want to know | Read |
-| --- | --- |
-| Whether a command is there, and its options | [The command reference](../commands.md) |
-| Which DWG and DXF files open and save | [DWG and DXF files](../dwg-editor.md) |
-| What is new here | [Drawing with the AI](ai.md): parts, floor plans, and whole sheets from a description. [Ready-made parts](constraints.md#ready-made-parts) that change size by a number |
-| How to print at a scale without setting up viewports | [Printing to PDF](plotting.md): `TITLEBLOCK`, then `SHEETLAYOUT` |
-| What is not here | 3D. CadSlate2D draws in two dimensions only |
+Before you go far, spend five minutes on [For AutoCAD users](autocad-users.md): the habits that do not carry over, what is missing and what to use for it, and what is here that AutoCAD does not have.
 
 ## You would rather describe it?
 
 Say what you want in plain words, and the AI drafts it for you to accept or reject. It is optional, and needs an account. [Drawing with the AI](ai.md) shows what to write so that it comes out right. The first three chapters still help: what the AI draws is ordinary geometry, and you will want to change it.
+
+To see everything the program can do, by what it is for, read [the features](../features.md).
