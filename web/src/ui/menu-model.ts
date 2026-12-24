@@ -15,6 +15,8 @@ export type MenuAction =
   | { readonly macro: Macro }
   | { readonly panel: Panel }
   | { readonly dialog: Dialog }
+  /** A page beside the app (site-pages.ts), by its address from the app's: in a tab of its own. */
+  | { readonly page: string }
   /** Typed into the command line as it is, to the command asking: `""` is Enter. */
   | { readonly input: string }
   /** Escape: the command cancelled, or the selection cleared. */

@@ -26,6 +26,15 @@ export function Header({ coreVersion, account }: HeaderProps) {
       <div className="header__end">
         <a
           className="header__link"
+          href="commands/"
+          target="_blank"
+          rel="noopener"
+          title="Every command, its aliases, and its options"
+        >
+          Commands
+        </a>
+        <a
+          className="header__link"
           href={REPOSITORY}
           target="_blank"
           rel="noreferrer"

@@ -77,6 +77,24 @@ test("Edit › Undo is greyed with nothing to undo; Help › About names the cor
   await expect(about).toHaveCount(0);
 });
 
+// The pages beside the app are found from it: each opens in a tab of its
+// own, and the drawing under way stays where it was.
+for (const [item, heading] of [
+  ["Command Reference", "Command reference"],
+  ["DWG and DXF Files", "Open and edit DWG and DXF files in the browser"],
+  ["AI Assistant Guide", "The AI assistant"],
+  ["Flange DXF Generator", "Flange DXF generator"],
+] as const) {
+  test(`Help › ${item} opens its page beside the drawing`, async ({ page }) => {
+    await openApp(page);
+    await enter(page, "L", "0,0");
+    const opened = page.waitForEvent("popup");
+    await chooseMenu(page, "Help", item);
+    await expect((await opened).getByRole("heading", { level: 1 })).toHaveText(heading);
+    await expect(prompt(page)).toHaveText(/^Specify next point/);
+  });
+}
+
 test("the menus' keys: Ctrl+A selects all, Ctrl+Shift+S saves as, Ctrl+P plots", async ({
   page,
 }) => {

@@ -785,7 +785,7 @@ body {
   margin-left: auto;
 }
 
-/* The source on GitHub, beside the account. */
+/* The command reference and the source on GitHub, beside the account. */
 .header__link {
   display: flex;
   align-items: center;

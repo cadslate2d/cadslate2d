@@ -29,6 +29,11 @@ function panel(label: string, part: Panel): MenuItem {
   };
 }
 
+/** An item that opens a page beside the app, in a tab of its own: the drawing stays. */
+function page(label: string, address: string): MenuItem {
+  return { kind: "item", label, action: { page: address } };
+}
+
 const FILE: Menu = {
   label: "&File",
   items: [
@@ -403,6 +408,11 @@ const HELP: Menu = {
   label: "&Help",
   items: [
     { kind: "item", label: "&Tutorial...", action: { dialog: "tutorial" } },
+    page("&Command Reference", "commands/"),
+    page("&DWG and DXF Files", "dwg-editor/"),
+    page("A&I Assistant Guide", "ai-assistant/"),
+    SEPARATOR,
+    page("&Flange DXF Generator", "flange-dxf-generator/"),
     SEPARATOR,
     { kind: "item", label: "&About CadSlate2D...", action: { dialog: "about" } },
   ],
