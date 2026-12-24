@@ -16,6 +16,10 @@
  * place in brackets at the line's end. What is said may be cut short by `…`.
  *
  * A block tagged `ask` is requests for the AI, one to a line.
+ *
+ * A line that begins with a link to a drawing beside the chapter,
+ * `[The plate](plate.dxf)`, has the reader open it: a chapter whose start
+ * would take long to type has it ready.
  */
 
 /** One line of a `cad` block. */
@@ -62,14 +66,17 @@ export interface Shot {
 export type LessonPart =
   | { readonly kind: "cad"; readonly steps: readonly Step[] }
   | { readonly kind: "ask"; readonly requests: readonly string[] }
-  | { readonly kind: "shot"; readonly shot: Shot };
+  | { readonly kind: "shot"; readonly shot: Shot }
+  /** The drawing's file name, in docs/tutorial/. */
+  | { readonly kind: "open"; readonly file: string };
 
 const PART =
-  /^```(cad|ask)\n([\s\S]*?)^```$|^(?:<!-- shot: (.*?) -->\n)?!\[[^\]]*\]\(\S*?(tutorial-[\w-]+\.png)\)/gm;
+  /^```(cad|ask)\n([\s\S]*?)^```$|^(?:<!-- shot: (.*?) -->\n)?!\[[^\]]*\]\(\S*?(tutorial-[\w-]+\.png)\)|^\[[^\]]*\]\(([\w-]+\.dxf)\)/gm;
 
 /** A chapter's blocks and pictures, in the order it has them. */
 export function lessonOf(markdown: string): LessonPart[] {
-  return [...markdown.matchAll(PART)].map(([, tag, block = "", directions, image = ""]) => {
+  return [...markdown.matchAll(PART)].map(([, tag, block = "", directions, image = "", file]) => {
+    if (file !== undefined) return { kind: "open", file };
     if (tag === "cad") return { kind: "cad", steps: stepsOf(block) };
     if (tag === "ask") return { kind: "ask", requests: requestsOf(block) };
     return {

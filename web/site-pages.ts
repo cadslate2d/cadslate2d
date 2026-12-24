@@ -9,7 +9,7 @@
  * and sitemap.xml. A copy hosted elsewhere has none of them.
  */
 import { readFileSync } from "node:fs";
-import { basename } from "node:path";
+import { basename, dirname } from "node:path";
 import { Marked } from "marked";
 import type { HtmlTagDescriptor, Plugin } from "vite";
 import { requestsOf, stepsOf } from "./site/lesson.ts";
@@ -64,6 +64,60 @@ export const PAGES: SitePage[] = [
     title: "Edit a CAD Drawing: Select, Move, Trim, Fillet, Array — CadSlate2D",
     description:
       "How to change a CAD drawing: select objects and use grips, then erase, move, copy, mirror, trim, offset, round corners with FILLET, and repeat with ARRAY.",
+  },
+  {
+    slug: "tutorial/layers",
+    parent: "tutorial",
+    source: "docs/tutorial/layers.md",
+    name: "Layers",
+    title: "CAD Layers Explained: Colours, Linetypes, Lineweights — CadSlate2D",
+    description:
+      "How CAD layers work, on a real part: make layers, give them a colour, a linetype, and a lineweight, move objects to them, and hide or lock them.",
+  },
+  {
+    slug: "tutorial/annotation",
+    parent: "tutorial",
+    source: "docs/tutorial/annotation.md",
+    name: "Dimensions, notes, and hatching",
+    title: "How to Dimension a CAD Drawing, with Notes and Hatching — CadSlate2D",
+    description:
+      "How to dimension a CAD drawing: widths, heights, hole positions, and diameters, then leaders, text, and a hatched section, on a mounting plate.",
+  },
+  {
+    slug: "tutorial/plotting",
+    parent: "tutorial",
+    source: "docs/tutorial/plotting.md",
+    name: "Printing to PDF",
+    title: "Print a CAD Drawing to PDF at Scale, with a Title Block — CadSlate2D",
+    description:
+      "How to print a CAD drawing to PDF at an exact scale: a border and title block, a layout with a viewport, and a sheet you can check with a ruler.",
+  },
+  {
+    slug: "tutorial/files",
+    parent: "tutorial",
+    source: "docs/tutorial/files.md",
+    name: "Saving and sharing files",
+    title: "Save and Convert DXF and DWG Files in the Browser — CadSlate2D",
+    description:
+      "How to save a CAD drawing as DXF or DWG, which to send to a laser cutter, how to open files from others, and how a closed tab gives its drawing back.",
+  },
+  {
+    slug: "tutorial/blocks",
+    parent: "tutorial",
+    source: "docs/tutorial/blocks.md",
+    name: "Blocks",
+    title: "CAD Blocks and Attributes: Draw Once, Use Everywhere — CadSlate2D",
+    description:
+      "How to use CAD blocks: make one, place it many times, change every copy at once, and add attributes that ask for the words of a label.",
+  },
+  {
+    slug: "tutorial/constraints",
+    parent: "tutorial",
+    source: "docs/tutorial/constraints.md",
+    name: "Constraints and parts",
+    title: "Parametric 2D CAD: Constraints and Parts by Numbers — CadSlate2D",
+    description:
+      "How parametric 2D drawing works: a plate that changes size by one number, geometric and dimensional constraints, and ready-made slots and flanges.",
   },
   {
     slug: "tutorial/ai",
@@ -133,6 +187,9 @@ const headingId = (text: string) =>
     .trim()
     .replace(/\s/g, "-");
 
+/** Where the site has a drawing of docs/ that a page gives its reader to open. */
+const drawingAddress = (path: string) => path.replace(/^docs\//, "");
+
 /** Where a link in `source` leads, seen from a page `home` leads from. */
 function siteLink(href: string, source: string, home: string): string {
   if (href.startsWith(OFFICIAL)) return home + href.slice(OFFICIAL.length);
@@ -141,6 +198,7 @@ function siteLink(href: string, source: string, home: string): string {
   const url = new URL(href, root + source);
   if (!url.href.startsWith(root)) return href;
   const path = url.pathname.slice(1);
+  if (path.endsWith(".dxf")) return home + drawingAddress(path);
   const page = PAGES.find((candidate) => candidate.source === path);
   return page ? `${home}${page.slug}/${url.hash}` : `${REPOSITORY}/blob/main/${path}${url.hash}`;
 }
@@ -172,12 +230,16 @@ function askBlock(block: string, home: string): string {
   return `<ul class="ask">\n${items.join("\n")}\n</ul>\n`;
 }
 
-/** A document as HTML for a page `home` leads from, and the pictures it shows. */
-function render(source: string, home: string): { html: string; images: string[] } {
+/** A document as HTML for a page `home` leads from, the pictures it shows, and the drawings it gives. */
+function render(source: string, home: string) {
   const images: string[] = [];
+  const drawings: string[] = [];
   const marked = new Marked({
     walkTokens(token) {
-      if (token.type === "link") token.href = siteLink(token.href, source, home);
+      if (token.type === "link") {
+        if (/^[\w-]+\.dxf$/.test(token.href)) drawings.push(`${dirname(source)}/${token.href}`);
+        token.href = siteLink(token.href, source, home);
+      }
       if (token.type === "image") {
         const path = new URL(token.href, `https://repository.invalid/${source}`).pathname.slice(1);
         images.push(path);
@@ -192,7 +254,8 @@ function render(source: string, home: string): { html: string; images: string[] 
       link({ href, tokens }) {
         const editor = href === home || href.startsWith(`${home}#`);
         const beside = editor ? ` target="_blank" rel="noopener"` : "";
-        return `<a href="${escapeHtml(href)}"${beside}>${this.parser.parseInline(tokens)}</a>`;
+        const saved = href.endsWith(".dxf") ? " download" : "";
+        return `<a href="${escapeHtml(href)}"${beside}${saved}>${this.parser.parseInline(tokens)}</a>`;
       },
       code({ text, lang }) {
         if (lang === "cad") return typedBlock(text);
@@ -202,7 +265,7 @@ function render(source: string, home: string): { html: string; images: string[] 
     },
   });
   const html = marked.parse(readFileSync(repositoryFile(source), "utf8"), { async: false });
-  return { html, images };
+  return { html, images, drawings };
 }
 
 /** The navigation every page has; `home` is how the page reaches the app. */
@@ -309,10 +372,12 @@ export function sitePages(siteUrl: string | undefined): Plugin {
       const emit = (fileName: string, source: string | Uint8Array) =>
         this.emitFile({ type: "asset", fileName, source });
       const images = new Set([PREVIEW_IMAGE]);
+      const drawings = new Set<string>();
       for (const page of PAGES) {
         const home = homeOf(page.slug);
-        const { html, images: shown } = render(page.source, home);
-        for (const image of shown) images.add(image);
+        const { html, ...shown } = render(page.source, home);
+        for (const image of shown.images) images.add(image);
+        for (const drawing of shown.drawings) drawings.add(drawing);
         const head = [
           `<meta name="description" content="${escapeHtml(page.description)}">`,
           `<meta property="og:type" content="article">`,
@@ -327,6 +392,9 @@ export function sitePages(siteUrl: string | undefined): Plugin {
       }
       for (const image of images) {
         emit(`images/${basename(image)}`, readFileSync(repositoryFile(image)));
+      }
+      for (const drawing of drawings) {
+        emit(drawingAddress(drawing), readFileSync(repositoryFile(drawing)));
       }
       // Served for any address that is not there, at any depth, so its links
       // start from the root. With it, Cloudflare Pages answers 404 rather
