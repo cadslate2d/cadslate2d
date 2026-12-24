@@ -1,11 +1,23 @@
 // What a reader without a canvas gets (site-pages.ts): the page's own text
 // before any script, the static pages beside the app, and what tells search
 // engines where they are.
+import { readFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
 
 /** The address `pnpm build:e2e` builds the site for. */
 const SITE = "https://site.e2e.invalid/";
-const CHAPTERS = ["first-drawing/", "precision/", "editing/", "ai/"].map((c) => `tutorial/${c}`);
+const CHAPTERS = [
+  "first-drawing/",
+  "precision/",
+  "editing/",
+  "layers/",
+  "annotation/",
+  "plotting/",
+  "files/",
+  "blocks/",
+  "constraints/",
+  "ai/",
+].map((chapter) => `tutorial/${chapter}`);
 const TOP = ["tutorial/", "dwg-editor/", "commands/", "ai-assistant/", "flange-dxf-generator/"];
 /** In the sitemap's order. */
 const PAGES = ["tutorial/", ...CHAPTERS, ...TOP.slice(1)];
@@ -115,6 +127,15 @@ test("a chapter shows what to type beside what is said to it, and opens the edit
   await page.getByRole("main").getByRole("link", { name: "Open the editor" }).click();
   await expect((await opened).locator("header")).toHaveAttribute("data-core-version", /.+/);
   await expect(page).toHaveURL(/first-drawing/);
+});
+
+test("a chapter gives its reader the drawing it starts from", async ({ page }) => {
+  await page.goto("./tutorial/layers/");
+  const saved = page.waitForEvent("download");
+  await page.getByRole("link", { name: "plate.dxf" }).click();
+  const drawing = await saved;
+  expect(drawing.suggestedFilename()).toBe("plate.dxf");
+  expect(await readFile(await drawing.path(), "utf8")).toContain("LWPOLYLINE");
 });
 
 test("robots.txt, the sitemap, and the canonical links agree on the site", async ({

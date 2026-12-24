@@ -220,6 +220,6 @@ You can also select first and give the command after; it then uses what you sele
 
 ## What you can do now
 
-The plate is finished, and you can draw and change most flat parts. What each command does to each kind of object is in the [command reference](../commands.md). Its menus are also a good way to explore: Draw, Modify, and Dimension hold what comes next.
+The shape is finished, and you can draw and change most flat parts. What each command does to each kind of object is in the [command reference](../commands.md).
 
-To print the plate, choose File › Plot. To have it cut, choose File › Save As and DXF, which is the format most laser and plasma shops ask for.
+Leave the plate open. Next you sort it into [layers](layers.md), and then add its dimensions and print it. If all you need is a file for a laser cutter, go straight to [saving and sharing files](files.md).

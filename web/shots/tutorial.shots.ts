@@ -4,14 +4,17 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { enter, mapping, openApp, settle } from "../e2e/support";
-import { lessonOf, type Shot, type Step } from "../site/lesson";
+import { agrees, lessonOf, type Shot, type Step } from "../site/lesson";
 import { PAGES } from "../site-pages";
 
 const root = new URL("../../", import.meta.url);
+/** A small laptop's. */
+const WINDOW = { width: 1280, height: 760 };
 
 /**
- * Where the view has each place of the drawing, read once after each ZOOM:
- * the readout it is read from follows ORTHO and the snaps during a command.
+ * Where the view has each place of the drawing, read once after each ZOOM,
+ * and between commands: during one, the readout it is read from follows
+ * ORTHO and the snaps.
  */
 const views = new WeakMap<Page, Awaited<ReturnType<typeof mapping>>>();
 
@@ -40,8 +43,37 @@ async function perform(page: Page, canvas: Locator, step: Step): Promise<void> {
     }
   } else if (step.typed === "Escape" || step.typed === "F8") await page.keyboard.press(step.typed);
   else await enter(page, step.typed ?? "");
-  if (step.typed === "ZOOM") views.delete(page);
+  // What moves the view, or shows another drawing or sheet of it.
+  if (/^(ZOOM|NEW|LAYOUT|SHEETLAYOUT|MODEL|MSPACE|PSPACE)$/.test(step.typed ?? ""))
+    views.delete(page);
   await settle(page);
+  const asks = (await page.getByTestId("prompt").textContent()) ?? "";
+  const { says } = step;
+  if (says !== undefined && !agrees(says, asks)) {
+    const said = (await page.getByTestId("log-line").last().textContent()) ?? "";
+    if (!agrees(says, said))
+      throw new Error(`${step.shown}: the page says “${says}”, the app “${said}” and “${asks}”`);
+  }
+  if (asks === "Command:" && !views.has(page)) views.set(page, await mapping(page, canvas));
+}
+
+async function open(page: Page, file: string): Promise<void> {
+  const chooser = page.waitForEvent("filechooser");
+  await enter(page, "OPEN");
+  await (await chooser).setFiles(new URL(`docs/tutorial/${file}`, root).pathname);
+  await expect(page.getByRole("contentinfo", { name: "Status bar" })).toContainText(file);
+  // As the page tells its reader: it lies over the drawing.
+  await page.getByRole("button", { name: "Dismiss the import report" }).click();
+  views.delete(page);
+}
+
+/** The window, and the Layers panel in it, tall enough for a few more rows. */
+async function showAllLayers(page: Page): Promise<void> {
+  await page.setViewportSize({ ...WINDOW, height: 900 });
+  const divider = page.getByRole("separator", { name: /^Height of Layers and/ });
+  await divider.focus();
+  for (let press = 0; press < 5; press += 1) await page.keyboard.press("ArrowDown");
+  await divider.blur();
 }
 
 async function take(page: Page, canvas: Locator, shot: Shot): Promise<void> {
@@ -52,11 +84,16 @@ async function take(page: Page, canvas: Locator, shot: Shot): Promise<void> {
     const [, x, y] = /^hover (-?[\d.]+),(-?[\d.]+)$/.exec(direction) ?? [];
     if (x !== undefined && y !== undefined) await pointAt(page, canvas, Number(x), Number(y));
     else if (direction === "window") whole = true;
+    else if (direction === "layers") await showAllLayers(page);
     else throw new Error(`${shot.image}: “${direction}” is no direction`);
   }
   await settle(page);
   const path = new URL(`docs/images/${shot.image}`, root).pathname;
   await (whole ? page.screenshot({ path }) : canvas.screenshot({ path }));
+  if (page.viewportSize()?.height === WINDOW.height) return;
+  await page.setViewportSize(WINDOW);
+  await settle(page);
+  views.set(page, await mapping(page, canvas));
 }
 
 for (const { name, source, parent } of PAGES) {
@@ -64,9 +101,10 @@ for (const { name, source, parent } of PAGES) {
   if (!parts.some((part) => part.kind === "shot")) continue;
   test(name, async ({ page }) => {
     test.setTimeout(120_000);
-    await page.setViewportSize({ width: 1280, height: 760 });
+    await page.setViewportSize(WINDOW);
     const canvas = await openApp(page, { millimetres: true });
     for (const part of parts) {
+      if (part.kind === "open") await open(page, part.file);
       if (part.kind === "shot") await take(page, canvas, part.shot);
       if (part.kind === "cad") for (const step of part.steps) await perform(page, canvas, step);
     }
