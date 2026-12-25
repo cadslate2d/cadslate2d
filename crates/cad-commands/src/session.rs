@@ -1018,23 +1018,7 @@ impl Session {
             }
             // A command asking for one object gets the entity under the cursor.
             PointerButton::Primary if self.expected().kind == InputKind::Object => {
-                match self.pick(at) {
-                    // A command acts on what it picks, and nothing acts on
-                    // an object on a locked layer — but a command may
-                    // change the layer itself (#213).
-                    Some(entity) if !self.would_take(entity) => {
-                        self.log.push(self.locked_message(entity));
-                        Dirty::UI
-                    }
-                    Some(entity) => self.feed(CommandInput::Pick {
-                        entity,
-                        at: self.view.screen_to_world(at),
-                    }),
-                    None => {
-                        self.log.push("No object there.".to_owned());
-                        Dirty::UI
-                    }
-                }
+                self.take_picked(self.pick(at), self.view.screen_to_world(at))
             }
             PointerButton::Primary => match self.aim() {
                 Some(aim) => self.feed_point(aim.point).unwrap_or(Dirty::NONE),
@@ -1055,6 +1039,26 @@ impl Session {
                 }
             }
             PointerButton::Secondary => Dirty::NONE,
+        }
+    }
+
+    /// Hands the object picked to the command asking for one, or says why
+    /// it cannot be: the click's way, and an intent's, which names the
+    /// object rather than finding it (#593).
+    pub(crate) fn take_picked(&mut self, picked: Option<EntityId>, at: Point2) -> Dirty {
+        match picked {
+            // A command acts on what it picks, and nothing acts on an
+            // object on a locked layer — but a command may change the
+            // layer itself (#213).
+            Some(entity) if !self.would_take(entity) => {
+                self.log.push(self.locked_message(entity));
+                Dirty::UI
+            }
+            Some(entity) => self.feed(CommandInput::Pick { entity, at }),
+            None => {
+                self.log.push("No object there.".to_owned());
+                Dirty::UI
+            }
         }
     }
 
