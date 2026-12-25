@@ -1107,6 +1107,26 @@ describe("saving to a file", () => {
     }
   });
 
+  test("a record whose name is not its file's is written to neither without asking (#575)", async () => {
+    const { app, host, tick, enter } = harness();
+    host.files.writesBack = true;
+    host.autosave.record = {
+      name: "A.dxf",
+      handle: { name: "B.dxf" } as unknown as FileSystemFileHandle,
+      format: "dxf",
+      bytes: encode(cleanFile),
+      savedAt: 1,
+      exported: false,
+    };
+    await app.start();
+    app.recover();
+    await tick();
+    enter("SAVE");
+    await tick();
+    expect(host.files.written).toHaveLength(0);
+    expect(host.files.saved.map((save) => save.name)).toEqual(["A.dxf"]);
+  });
+
   test("a write the browser refuses falls back to asking where", async () => {
     const { host, tick, enter } = harness();
     host.files.writesBack = true;
@@ -1601,6 +1621,48 @@ describe("the autosave in slices", () => {
     expect(kept).toContain("CIRCLE");
     expect(kept.split("\nAcDbLine\n").length - 1).toBe(SNAPSHOT_SLICE + 1);
     expect(app.ui.getSnapshot().unsavedChanges).toBe(true);
+  });
+
+  test("a SAVEAS while the autosave is in slices never pairs one file's name with the other (#575)", async () => {
+    // Only a real handle is kept: these are, to the app.
+    class Handle {
+      constructor(readonly name: string) {}
+    }
+    vi.stubGlobal("FileSystemFileHandle", Handle);
+    const target = (name: string): FileTarget => ({
+      name,
+      handle: new Handle(name) as unknown as FileSystemFileHandle,
+    });
+    const { app, host, tick, timers, enter } = harness();
+    host.files.writesBack = true;
+    host.files.fileToPick = { name: "A.dxf", bytes: encode(cleanFile), target: target("A.dxf") };
+    enter("OPEN");
+    await tick();
+    enter("L");
+    for (let i = 0; i <= SNAPSHOT_SLICE + 1; i += 1) enter(`${i},0`);
+    enter("");
+    await tick();
+    const kept = vi.spyOn(host.autosave, "save");
+    // The pause ends: the autosave's first slice runs and schedules the next.
+    timers.splice(0).forEach((timer) => timer.callback());
+    expect(timers.map((timer) => timer.ms)).toContain(0);
+
+    // Saved to B before the slices are done.
+    vi.spyOn(host.files, "saveAs").mockResolvedValue(target("B.dxf"));
+    enter("SAVEAS", "");
+    await tick();
+    expect(app.ui.getSnapshot().documentName).toBe("B.dxf");
+    for (let round = 0; round < 100 && timers.length > 0; round += 1) {
+      timers.splice(0).forEach((timer) => timer.callback());
+      await tick();
+    }
+    await tick();
+    const pairs = kept.mock.calls.map(([record]) => [record.name, record.handle?.name]);
+    expect(pairs).toEqual([
+      ["A.dxf", "A.dxf"],
+      ["B.dxf", "B.dxf"],
+    ]);
+    vi.unstubAllGlobals();
   });
 
   test("a save while the autosave is in slices leaves the drawing kept as exported (#407)", async () => {

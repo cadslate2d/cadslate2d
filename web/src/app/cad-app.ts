@@ -567,9 +567,11 @@ export class CadApp {
     this.#replaced();
     // A record from before the format was kept may be of a DWG: its file is
     // written back only when it is named as what would be written (#575).
+    // One whose name is not its file's was kept while the drawing went from
+    // one file to another: which is meant, nothing says, and SAVE asks.
     const { documentFormat } = this.engine.uiState();
     this.#target =
-      record.handle && isNamedAs(name, documentFormat)
+      record.handle?.name === name && isNamedAs(name, documentFormat)
         ? { name, handle: record.handle }
         : undefined;
     // What was recovered is still unexported: it stays recoverable.
@@ -661,6 +663,9 @@ export class CadApp {
   async #keepNow(exported: boolean): Promise<void> {
     if (this.#failed) return;
     const state = this.engine.uiState();
+    // The file goes with the name read here: a SAVEAS done while the
+    // snapshot is written gives the drawing another of both (#575).
+    const handle = this.#target?.handle;
     // Whether a file holds what is kept is read now, with the drawing it
     // keeps: a keep that waited may find the drawing changed since the
     // file was written (#407).
@@ -676,7 +681,6 @@ export class CadApp {
     }
     try {
       // Only a real handle survives the structured clone into storage.
-      const handle = this.#target?.handle;
       const storable =
         typeof FileSystemFileHandle !== "undefined" && handle instanceof FileSystemFileHandle;
       const savedAt = Date.now();
