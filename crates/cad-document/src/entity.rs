@@ -1240,6 +1240,22 @@ impl Entity {
         }
     }
 
+    /// Whether a file can hold the entity and give it back (#563), or why
+    /// an edit that would leave it so is refused: its numbers finite
+    /// ([`Self::is_finite`]), and a wipeout, whose corners are written as
+    /// fractions of its size, of a size.
+    pub fn check_writable(&self, tables: Tables<'_>) -> Result<(), &'static str> {
+        if !self.is_finite(tables) {
+            return Err("The edit would put geometry out of range.");
+        }
+        match self {
+            Entity::Wipeout(wipeout) if wipeout.check().is_err() => {
+                Err("The edit would leave a wipeout with no area.")
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Whether the entity runs for ever (ADR-0031): an xline or a ray,
     /// kept out of the spatial index's tree and the extents, and drawn
     /// clipped to the view.

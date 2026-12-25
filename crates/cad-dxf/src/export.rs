@@ -3572,6 +3572,52 @@ mod tests {
         }
     }
 
+    /// #563: a wipeout's corners are written as fractions of its size, which
+    /// one scaled until they are one point has not. Its edit is refused, on
+    /// its own and in a definition, and the file still holds the wipeout.
+    #[test]
+    fn a_wipeout_scaled_to_nothing_never_reaches_a_file() {
+        use cad_document::WipeoutEntity;
+        let p = Point2::new;
+        let corners = vec![p(1.0, 1.0), p(2.0, 1.0), p(1.0, 2.0)];
+        let wipeout = WipeoutEntity::new(corners).unwrap();
+        // From one point, to too near for a reader to tell apart, to small.
+        for (factor, refused) in [(1e-20, true), (1e-10, true), (1e-6, false)] {
+            // As SCALE leaves it, which moves each corner and checks nothing.
+            let corners = wipeout.vertices.iter();
+            let scaled = WipeoutEntity {
+                vertices: corners
+                    .map(|corner| p(1.0, 1.0) + (*corner - p(1.0, 1.0)) * factor)
+                    .collect(),
+            };
+
+            let mut drawing = Drawing::from_entities([wipeout.clone().into()]);
+            let (id, _) = drawing.entities().next().unwrap();
+            let mut tx = drawing.transaction();
+            tx.replace_whole(id, scaled.clone()).unwrap();
+            assert_eq!(tx.commit().refused.is_some(), refused, "{factor}");
+
+            let mut defined = Drawing::new();
+            let mut tx = defined.transaction();
+            let record = EntityRecord::new(scaled, Properties::default());
+            tx.define_block(Block::new("COVER", p(0.0, 0.0), vec![record]))
+                .unwrap();
+            assert_eq!(tx.commit().refused.is_some(), refused, "{factor}");
+            assert_eq!(
+                defined.blocks().iter().any(|(_, b)| b.name == "COVER"),
+                !refused
+            );
+
+            for drawing in [&drawing, &defined] {
+                let text = export(drawing);
+                assert!(!text.contains("NaN"), "{factor}: {text}");
+                let back = crate::import(text.as_bytes()).expect("our own file");
+                assert_eq!(back.drawing.len(), drawing.len(), "{:?}", back.report);
+                assert_eq!(export(&back.drawing), text, "{factor}");
+            }
+        }
+    }
+
     /// #563: a style is a few sound numbers, and may put what is drawn by it
     /// out of range all the same. An edit of the style alone is refused for a
     /// dimension or a multileader drawn before it, one in a definition too,

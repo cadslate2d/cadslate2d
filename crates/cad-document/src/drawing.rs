@@ -4051,11 +4051,11 @@ impl TransactionBuilder<'_> {
         // moved more.
         let constrained = !self.drawing.constraints.is_empty()
             || (self.others()).any(|change| matches!(change, Change::Constraint(_)));
-        let mut settled = self.check_range();
+        let mut settled = self.check_writable().map_err(str::to_owned);
         if settled.is_ok() && constrained {
             settled = self.settle().and_then(|()| {
                 self.follow_dimensions();
-                self.check_range()
+                self.check_writable().map_err(str::to_owned)
             });
         }
         if let Err(why) = settled {
@@ -4082,13 +4082,14 @@ impl TransactionBuilder<'_> {
         report
     }
 
-    /// Refuses what would leave a number in the drawing that is not finite
-    /// (#563): the last line, whatever command made it. Every entity this
+    /// Refuses what would leave an entity in the drawing that a file cannot
+    /// hold ([`Entity::check_writable`], #563), as one with a number that is
+    /// not finite: the last line, whatever command made it. Every entity this
     /// transaction makes, in the drawing or in a definition, is read through
     /// the tables as it leaves them; and so is every one it does not touch
     /// that is laid out by a row it changes, for a style may put a dimension
     /// drawn long ago out of range.
-    fn check_range(&self) -> Result<(), String> {
+    fn check_writable(&self) -> Result<(), &'static str> {
         let mut blocks = Cow::Borrowed(&self.drawing.blocks);
         let mut dim_styles = Cow::Borrowed(&self.drawing.dim_styles);
         let mut mleader_styles = Cow::Borrowed(&self.drawing.mleader_styles);
@@ -4117,30 +4118,34 @@ impl TransactionBuilder<'_> {
             ..self.drawing.tables()
         };
         let changed = |entity: &Entity| rows.iter().any(|row| entity.refers_to(*row));
-        let made = self.changes.iter().all(|change| match change {
+        let made = self.changes.iter().filter_map(|change| match change {
             Change::Entity(
                 EntityChange::Insert { record, .. } | EntityChange::Replace { after: record, .. },
-            ) => record.entity.is_finite(tables),
-            _ => true,
+            ) => Some(&*record.entity),
+            _ => None,
         });
-        let finite = made
-            && (rows.is_empty()
-                || blocks.iter().all(|(id, block)| {
-                    let redefined = rows.contains(&TableRow::Block(id));
-                    let mut entities = block.entities.iter().map(|record| &record.entity);
-                    entities.all(|e| !(redefined || changed(e)) || e.is_finite(tables))
-                }) && self
-                    .drawing
-                    .dependents_through(&blocks, changed)
-                    .into_iter()
-                    .filter(|id| !self.touched.contains(id))
-                    .filter_map(|id| self.drawing.entity(id))
-                    .all(|entity| entity.is_finite(tables)));
-        if finite {
-            Ok(())
-        } else {
-            Err("The edit would put geometry out of range.".to_owned())
+        for entity in made {
+            entity.check_writable(tables)?;
         }
+        if rows.is_empty() {
+            return Ok(());
+        }
+        for (id, block) in blocks.iter() {
+            let redefined = rows.contains(&TableRow::Block(id));
+            for record in block.entities.iter() {
+                if redefined || changed(&record.entity) {
+                    record.entity.check_writable(tables)?;
+                }
+            }
+        }
+        for id in self.drawing.dependents_through(&blocks, changed) {
+            if !self.touched.contains(&id)
+                && let Some(entity) = self.drawing.entity(id)
+            {
+                entity.check_writable(tables)?;
+            }
+        }
+        Ok(())
     }
 
     fn insert_record(&mut self, record: EntityRecord) -> EntityId {

@@ -375,6 +375,27 @@ fn an_edit_that_would_overflow_is_refused_whole() {
     assert_ne!(h.session.drawing().revision(), before);
 }
 
+/// A wipeout shrunk until its corners are one point masks nothing, and has
+/// no size for a file to hold its corners as fractions of.
+#[test]
+fn a_wipeout_is_not_scaled_to_nothing() {
+    let mut h = Harness::new();
+    h.enter_all(&["WIPEOUT", "1,1", "2,1", "1,2", ""]);
+    assert_eq!(h.session.drawing().len(), 1);
+    let before = h.session.drawing().revision();
+    h.enter_all(&["SCALE", "ALL", "", "1,1", "1e-20"]);
+    assert_eq!(h.session.drawing().revision(), before);
+    let log = h.log();
+    assert!(
+        log.iter()
+            .any(|line| line == "The edit would leave a wipeout with no area."),
+        "{log:?}"
+    );
+    // One still of a size is a wipeout.
+    h.enter_all(&["SCALE", "ALL", "", "1,1", "1e-3"]);
+    assert_ne!(h.session.drawing().revision(), before);
+}
+
 /// A style is a few sound numbers: what they do to the dimensions drawn by
 /// it is what is checked.
 #[test]
