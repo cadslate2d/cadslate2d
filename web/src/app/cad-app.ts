@@ -540,13 +540,17 @@ export class CadApp {
     if (this.#recoverable) this.#offerRecovery(this.#recoverable);
   }
 
-  /** Recovering is a normal open: the kept drawing replaces the current one. */
+  /**
+   * Recovering is a normal open: the kept drawing replaces the current one.
+   * One that cannot be read leaves the drawing, its file, and the offer as
+   * they were, and the log says why (#575).
+   */
   recover(): void {
-    this.#part = undefined;
     const record = this.#recoverable;
-    this.#recoverable = undefined;
-    this.ui.setRecovery(undefined);
-    if (!record || this.#failed) return;
+    if (!record || this.#failed) {
+      this.#endRecovery();
+      return;
+    }
     const name = record.name ?? RECOVERED_FILE_NAME;
     const dirty = this.engine.recoverDrawing(
       record.bytes,
@@ -555,6 +559,8 @@ export class CadApp {
       record.losses ?? [],
     );
     this.loop.invalidate(dirty);
+    if ((dirty & Dirty.Scene) === 0) return;
+    this.#endRecovery();
     this.#document += 1;
     // A record from before the format was kept may be of a DWG: its file is
     // written back only when it is named as what would be written (#575).
@@ -565,6 +571,13 @@ export class CadApp {
         : undefined;
     // What was recovered is still unexported: it stays recoverable.
     this.#keptRevision = this.engine.uiState().revision;
+  }
+
+  /** The offer is answered, and a part that waited for the answer is let go. */
+  #endRecovery(): void {
+    this.#part = undefined;
+    this.#recoverable = undefined;
+    this.ui.setRecovery(undefined);
   }
 
   /** The kept drawing is not wanted: it goes, and the slot is free. */

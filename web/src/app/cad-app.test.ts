@@ -889,6 +889,47 @@ describe("saving to a file", () => {
     expect(app.ui.getSnapshot().unsavedChanges).toBe(false);
   });
 
+  test("a kept drawing that cannot be read changes nothing: not the drawing, its file, or the offer (#575)", async () => {
+    const { app, host, tick, elapse, enter, segmentCount } = harness();
+    host.files.writesBack = true;
+    host.autosave.record = {
+      name: "B.dxf",
+      handle: { name: "B.dxf" } as unknown as FileSystemFileHandle,
+      format: "dxf",
+      bytes: encode("not a drawing"),
+      savedAt: 1,
+      exported: false,
+    };
+    await app.start();
+    host.files.fileToPick = {
+      name: "A.dxf",
+      bytes: encode(cleanFile),
+      target: { name: "A.dxf" },
+    };
+    enter("OPEN");
+    await tick();
+    enter("C", "5,5", "123.25");
+    await tick();
+    app.recover();
+    await tick();
+    expect(app.ui.getSnapshot().log.at(-1)).toMatch(/^Cannot recover B\.dxf/);
+    expect(app.ui.getSnapshot()).toMatchObject({
+      documentName: "A.dxf",
+      unsavedChanges: true,
+      recovery: { name: "B.dxf" },
+    });
+    expect(segmentCount()).toBe(1);
+    // What was drawn is not taken for kept: the autosave keeps it still.
+    await elapse();
+    expect(host.autosave.record).toMatchObject({ name: "A.dxf", exported: false });
+
+    enter("SAVE");
+    await tick();
+    expect(host.files.written.map((write) => write.name)).toEqual(["A.dxf"]);
+    expect(host.files.written[0]?.text).toContain("123.25");
+    expect(app.ui.getSnapshot().unsavedChanges).toBe(false);
+  });
+
   test("a record that does not say its format is not written into a file named as another (#575)", async () => {
     for (const [name, written] of [
       ["house.dwg", []],
