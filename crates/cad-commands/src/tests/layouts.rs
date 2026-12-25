@@ -570,3 +570,49 @@ fn a_part_in_millimetres_on_a_sheet_in_inches_is_its_size_in_inches() {
         .find(|bounds| (bounds.max().x - bounds.min().x - 2.0).abs() < 1e-9);
     assert!(front.is_some(), "no edge 2 in long in {extents:?}");
 }
+
+/// An intent's part is drawn on a sheet at the size of its rectangle: both
+/// in the document's unit, on a paper whose unit is not the model's.
+#[test]
+fn a_parts_views_by_intent_on_a_sheet_in_inches_are_the_rectangles_size() {
+    let on_the_sheet = |operation: &str| {
+        let mut h = on_an_inch_sheet(Some(LengthUnit::Millimetres));
+        let intent = cad_intent::parse(&format!(
+            r#"{{"version": {}, "units": "mm", "operations": [{operation}]}}"#,
+            cad_intent::VERSION
+        ))
+        .unwrap();
+        h.session.run_intent(&intent).unwrap();
+        h
+    };
+    let rectangle =
+        on_the_sheet(r#"{"op": "rectangle", "corner": [0, 0], "opposite": [25.4, 12.7]}"#);
+    let views = on_the_sheet(
+        r#"{"op": "part_views", "at": [0, 0], "part":
+            {"profile": [[0, 0], [25.4, 0], [25.4, 12.7], [0, 12.7]], "depth": 50.8}}"#,
+    );
+    let sheet = rectangle.session.space();
+    let extents = rectangle.session.drawing().extents_in(sheet).unwrap();
+    assert!(
+        (extents.max() - p(1.0, 0.5)).length() < 1e-12,
+        "{extents:?}"
+    );
+    // The front view stands at `at`, its edges those of the rectangle.
+    let drawing = views.session.drawing();
+    let front: Vec<_> = drawing
+        .shown_in(sheet)
+        .filter(|(_, entity)| !matches!(entity, Entity::Text(_)))
+        .map(|(_, entity)| entity.bounds(drawing.tables()))
+        .filter(|edge| {
+            let slack = extents.expanded(1e-9);
+            slack.contains_point(edge.min()) && slack.contains_point(edge.max())
+        })
+        .collect();
+    let covered = front.iter().copied().reduce(|a, b| a.union(&b));
+    let covered = covered.expect("the front view's edges");
+    assert!(
+        (covered.max() - extents.max()).length() < 1e-9
+            && (covered.min() - extents.min()).length() < 1e-9,
+        "{covered:?} is not {extents:?}"
+    );
+}
