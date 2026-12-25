@@ -565,23 +565,27 @@ impl Session {
                     self.submit_text(&text);
                 }
                 // Where an end, a centre, or a vertex is asked for, the
-                // pick is the point it is at: typed, as exact as a snap.
+                // pick is the point it is at: typed, as exact as a snap. One
+                // that is a part of an object is a part of the object named,
+                // whatever else has a part there (#593).
                 Step::Pick(pick) if self.expected().kind == InputKind::Point => {
                     let at = match pick.near {
                         Some(near) => drawn(Point2::new(near[0], near[1])),
                         None => self.pick_point(operation, pick, scale, place.offset)?,
                     };
-                    self.entity_id(operation, pick.id)?;
-                    self.submit_text(&format_answer(&Answer::Point(at), 1.0));
+                    let id = self.entity_id(operation, pick.id)?;
+                    if self.asks_for_a_part() {
+                        self.take_named(id, at);
+                    } else {
+                        self.submit_text(&format_answer(&Answer::Point(at), 1.0));
+                    }
                 }
                 // The object named, and no other the point is on as well: a
-                // corner is two lines' (#593). What a click would not find —
-                // on a layer that is off, in another space — is not there.
+                // corner is two lines' (#593).
                 Step::Pick(pick) if self.expected().kind == InputKind::Object => {
                     let at = self.pick_point(operation, pick, scale, place.offset)?;
                     let id = self.entity_id(operation, pick.id)?;
-                    let shown = self.drawing().is_shown_in(id, self.space());
-                    self.take_picked(shown.then_some(id), at);
+                    self.take_named(id, at);
                 }
                 Step::Pick(pick) => {
                     let at = self.pick_point(operation, pick, scale, place.offset)?;
@@ -592,6 +596,13 @@ impl Session {
             }
         }
         Ok(())
+    }
+
+    /// Hands the command the object an intent names. What a click would not
+    /// find — on a layer that is off, in another space — is not there.
+    fn take_named(&mut self, id: EntityId, at: Point2) {
+        let shown = self.drawing().is_shown_in(id, self.space());
+        self.take_picked(shown.then_some(id), at);
     }
 
     /// Where `point`, in the placed view `view`'s own coordinates, is on

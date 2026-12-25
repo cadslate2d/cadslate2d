@@ -3,7 +3,7 @@
 //! cannot run is refused typed; any valid document runs without a panic.
 
 use cad_core::{EntityId, Point2};
-use cad_document::{CircleEntity, Entity, LineEntity};
+use cad_document::{CircleEntity, Entity, LineEntity, Part, Reference};
 use cad_intent::{COMMANDS, Intent, VERSION, parse};
 use proptest::prelude::*;
 
@@ -412,6 +412,65 @@ fn a_pick_is_the_object_named_where_another_shares_its_point() {
         panic!("{:?}", made[1]);
     };
     assert_eq!(dimension.measure.points()[0], p(20.0, 0.0), "its centre");
+}
+
+/// #593: a constraint on a point holds the point of the object named, and
+/// not of another that ends there too.
+#[test]
+fn a_constraint_on_a_point_holds_the_object_named() {
+    let p = Point2::new;
+    let corner = || {
+        Harness::with_entities([
+            Entity::Line(LineEntity::new(p(0.0, 0.0), p(100.0, 0.0))),
+            Entity::Line(LineEntity::new(p(0.0, 0.0), p(0.0, 50.0))),
+        ])
+    };
+    let held = |h: &Harness| -> Vec<Reference> {
+        let constraints = h.session.drawing().constraints().iter();
+        constraints
+            .flat_map(|(_, row)| row.references.clone())
+            .collect()
+    };
+    let part = |id, part| Reference::new(EntityId::from_raw(id), part);
+    for (operation, references) in [
+        (
+            r#"{"op": "constrain", "relation": "fix", "first": {"id": 1, "near": [0, 0]}}"#,
+            vec![part(1, Part::Start)],
+        ),
+        (
+            r#"{"op": "constrain", "relation": "fix", "first": {"id": 2, "near": [0, 0]}}"#,
+            vec![part(2, Part::Start)],
+        ),
+        (
+            r#"{"op": "constrain", "relation": "coincident",
+                "first": {"id": 2, "near": [0, 0]}, "second": {"id": 1, "near": [0, 0]}}"#,
+            vec![part(2, Part::Start), part(1, Part::Start)],
+        ),
+    ] {
+        let mut h = corner();
+        h.session.run_intent(&document(operation)).unwrap();
+        assert_eq!(held(&h), references, "{operation}");
+    }
+
+    // The object named is on a layer that is locked, or off: refused, and
+    // the one that is there is not taken in its place.
+    for state in ["LO", "OFF"] {
+        let mut h = Harness::new();
+        h.enter_all(&["LINE", "0,0", "100,0", ""]);
+        h.enter_all(&["LAYER", "N", "OTHER", "S", "OTHER", ""]);
+        h.enter_all(&["LINE", "0,0", "0,50", ""]);
+        h.enter_all(&["LAYER", "S", "0", state, "OTHER", ""]);
+        let ids = h.ids();
+        let id = ids[1].raw();
+        let outcome = h.session.run_intent(&document(&format!(
+            r#"{{"op": "constrain", "relation": "fix", "first": {{"id": {id}, "near": [0, 0]}}}}"#
+        )));
+        assert!(
+            matches!(outcome, Err(RunError::Refused { operation: 0, .. })),
+            "{state}: {outcome:?}"
+        );
+        assert_eq!(held(&h), [], "{state}");
+    }
 }
 
 /// #593: what a click would not find — on a layer that is off — an ID does

@@ -501,6 +501,13 @@ impl Session {
                 .is_some_and(|active| active.command.picks_locked_objects())
     }
 
+    /// Whether the point the active command asks for is a part of an object.
+    pub(crate) fn asks_for_a_part(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|active| active.command.picks_a_part())
+    }
+
     /// The grip being dragged, if a grip edit is in progress.
     pub fn active_grip(&self) -> Option<Grip> {
         self.active
