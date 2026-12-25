@@ -95,7 +95,7 @@ export interface AutosaveStore {
   clear(): Promise<void>;
   /** Makes what `load` gave this tab's drawing, in place of what it kept before. */
   adopt(): Promise<void>;
-  /** Forgets what `load` gave. */
+  /** Forgets what `load` gave; where it may be another open tab's, only stops offering it here. */
   discard(): Promise<void>;
 }
 
