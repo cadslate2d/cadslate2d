@@ -860,6 +860,80 @@ fn a_layouts_plot_settings_are_read_changed_and_written_back() {
     assert_eq!(export(&back.drawing), text, "stable on the second pass");
 }
 
+/// Whether two areas are one, to a rounding of the units they were in.
+fn same_area(a: Aabb, b: Aabb) -> bool {
+    a.min().distance_to(b.min()) < 1e-9 && a.max().distance_to(b.max()) < 1e-9
+}
+
+/// #628, #629, #630 (ADR-0044): another writer's layouts — a paper held
+/// upright with the drawing turned a quarter, one in inches, one with
+/// margins — lie where that writer put them.
+#[test]
+fn layouts_from_another_writer_lie_where_it_put_them() {
+    let drawing = load("valid", "ezdxf-r2010-layouts.dxf").unwrap().drawing;
+    let area = |x0, y0, x1, y1| Aabb::from_points(Point2::new(x0, y0), Point2::new(x1, y1));
+    let row = |name: &str| {
+        let found = drawing.layouts().iter().find(|(_, row)| row.name == name);
+        found.unwrap_or_else(|| panic!("no layout {name}")).1
+    };
+    // A4, 210 by 297, turned: a landscape sheet, its margins gone round.
+    let landscape = row("Landscape");
+    assert_eq!(landscape.sheet_size(), Vec2::new(297.0, 210.0));
+    assert!(same_area(landscape.sheet(), area(-5.0, -8.0, 292.0, 202.0)));
+    // Letter, 11 by 8.5 inches, with margins of a half and a quarter.
+    let letter = row("Letter");
+    assert!(same_area(letter.sheet(), area(-0.5, -0.25, 10.5, 8.25)));
+    assert!(same_area(
+        letter.printable_area(),
+        area(0.0, 0.0, 10.0, 8.0)
+    ));
+    // A3 with margins of 10: its border is round what is printed.
+    let bordered = row("Bordered");
+    assert!(same_area(
+        bordered.sheet(),
+        area(-10.0, -10.0, 410.0, 287.0)
+    ));
+    let (id, _) = drawing
+        .layouts()
+        .iter()
+        .find(|(_, row)| row.name == "Bordered")
+        .unwrap();
+    let border = drawing
+        .shown_in(id)
+        .find(|(_, entity)| matches!(entity, Entity::Polyline(_)))
+        .unwrap()
+        .1
+        .bounds(drawing.tables());
+    assert!(same_area(border, bordered.printable_area()));
+    let text = export(&drawing);
+    let again = cad_dxf::import(text.as_bytes()).unwrap().drawing;
+    assert_eq!(export(&again), text, "export → import → export");
+}
+
+/// ADR-0044: a layout version 0.4.0 made and saved lies where it did, on a
+/// sheet from the origin, and is saved in the words every program reads.
+#[test]
+fn a_layout_an_earlier_version_saved_keeps_its_sheet_where_it_was() {
+    use cad_document::LayoutArea;
+    let drawing = load("valid", "cadslate-0.4.0-layouts.dxf").unwrap().drawing;
+    let sheet = Aabb::from_points(Point2::ORIGIN, Point2::new(420.0, 297.0));
+    let rows: Vec<&Layout> = drawing.layouts().iter().skip(1).map(|(_, r)| r).collect();
+    let [plain, turned] = rows[..] else {
+        panic!("two layouts");
+    };
+    for row in [plain, turned] {
+        assert_eq!(row.sheet(), sheet);
+        assert_eq!(row.printable_area(), sheet);
+        // It turned the finished page; the sheet is as it was drawn on.
+        assert_eq!(row.plot_settings().turns, 0);
+    }
+    assert!(matches!(turned.plot_settings().area, LayoutArea::Window(_)));
+    assert_eq!(turned.plot_settings().scale, None);
+    let text = export(&drawing);
+    let again = cad_dxf::import(text.as_bytes()).unwrap().drawing;
+    assert_eq!(export(&again), text, "export → import → export");
+}
+
 /// #206: xlines and rays from another writer — on a layer of their own,
 /// coloured — read as construction lines, left out of the extents, and
 /// written back as XLINE and RAY with their unit directions.

@@ -41,31 +41,19 @@ pub const DEFAULT_WIDTH_MM: f64 = 0.25;
 /// many units on a side around the origin.
 const EMPTY_EXTENT: f64 = 100.0;
 
-/// Where drawing units land on the page, in points: `to + turned(point -
-/// from) * scale`. The page's own, or the model's through a viewport.
+/// Where drawing units land on the page, in points: `to + (point - from) *
+/// scale`. The page's own, or the model's through a viewport.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Placement {
     /// Points on the page per unit placed.
     pub scale: f64,
     pub from: Point2,
     pub to: Point2,
-    /// Quarter turns counter-clockwise: a layout plotted turned (#208).
-    pub turns: u8,
-}
-
-/// `offset` turned `turns` quarter turns counter-clockwise, exactly.
-fn turned(offset: Vec2, turns: u8) -> Vec2 {
-    match turns % 4 {
-        0 => offset,
-        1 => Vec2::new(-offset.y, offset.x),
-        2 => Vec2::new(-offset.x, -offset.y),
-        _ => Vec2::new(offset.y, -offset.x),
-    }
 }
 
 impl Placement {
     pub fn map(&self, point: Point2) -> Point2 {
-        self.to + turned(point - self.from, self.turns) * self.scale
+        self.to + (point - self.from) * self.scale
     }
 
     /// Where a length lands, in points: what a lineweight never is — a
@@ -76,7 +64,7 @@ impl Placement {
 
     /// The page point back where it came from.
     pub fn unmap(&self, point: Point2) -> Point2 {
-        self.from + turned(point - self.to, (4 - self.turns % 4) % 4) * (1.0 / self.scale)
+        self.from + (point - self.to) * (1.0 / self.scale)
     }
 }
 
@@ -94,8 +82,6 @@ pub struct Page {
     pub scale: f64,
     /// Where the area's centre lands.
     pub center: Point2,
-    /// Quarter turns counter-clockwise the area is turned on the page.
-    pub turns: u8,
     /// What of the page is printed, in points: a layout's printable area
     /// within its margins (#208); for the model's, the area itself.
     pub printable: Option<Aabb>,
@@ -112,14 +98,14 @@ impl Page {
         }
     }
 
-    /// A layout's page is its sheet (#194), plotted by the layout's own
-    /// settings (#208): the paper its sheet is, turned a quarter turn on
-    /// the page when they say so; printed within the sheet's margins; the
-    /// area the sheet, what is on it (`extents`, or the sheet when it has
-    /// nothing), or a window of it; the scale its own — a paper millimetre
-    /// per `scale` units — or a fit within the margins. The sheet plots
-    /// where it lies on the paper; a window or the extents, centred in
-    /// the printable area.
+    /// A layout's page is its sheet as it is seen (#194, ADR-0044),
+    /// plotted by the layout's own settings (#208): printed within the
+    /// sheet's margins; the area the sheet, what is on it (`extents`, or
+    /// the sheet when it has nothing), or a window of it; the scale its
+    /// own — a unit of the paper, a millimetre or an inch, per `scale`
+    /// units — or a fit within the margins. The sheet plots where it lies
+    /// on the paper; a window or the extents, centred in the printable
+    /// area.
     pub fn of_layout(layout: &Layout, extents: Option<Aabb>) -> Self {
         let plot = layout.plot_settings();
         let sheet = layout.sheet();
@@ -128,36 +114,22 @@ impl Page {
             LayoutArea::Extents => (extents.unwrap_or(sheet), true),
             LayoutArea::Window(window) => (window, true),
         };
-        let paper = layout.sheet_size();
-        let turns = plot.turns % 4;
-        let upright = Vec2::new(paper.x * POINTS_PER_MM, paper.y * POINTS_PER_MM);
-        let (width, height) = if turns % 2 == 1 {
-            (upright.y, upright.x)
-        } else {
-            (upright.x, upright.y)
-        };
-        let page_center = Point2::new(width / 2.0, height / 2.0);
-        // The printable area on the upright sheet, turned with it.
-        let margins = layout.printable_area();
-        let sheet_center = Point2::new(upright.x / 2.0, upright.y / 2.0);
+        let size_mm = layout.sheet_size();
+        let (width, height) = (size_mm.x * POINTS_PER_MM, size_mm.y * POINTS_PER_MM);
+        let points_per_unit = layout.unit_mm() * POINTS_PER_MM;
         let on_page = |point: Point2| {
-            page_center
-                + turned(
-                    Point2::new(point.x * POINTS_PER_MM, point.y * POINTS_PER_MM) - sheet_center,
-                    turns,
-                )
+            let from_corner = point - sheet.min();
+            Point2::new(
+                from_corner.x * points_per_unit,
+                from_corner.y * points_per_unit,
+            )
         };
+        let margins = layout.printable_area();
         let printable = Aabb::from_points(on_page(margins.min()), on_page(margins.max()));
         let size = area.max() - area.min();
         let scale = match plot.scale {
-            Some(millimetres) => millimetres * POINTS_PER_MM,
-            None => {
-                let room = margins.max() - margins.min();
-                Self::fit(
-                    Vec2::new(room.x * POINTS_PER_MM, room.y * POINTS_PER_MM),
-                    size,
-                )
-            }
+            Some(paper) => paper * points_per_unit,
+            None => Self::fit(printable.max() - printable.min(), size),
         };
         let center = if centred {
             printable.center()
@@ -171,7 +143,6 @@ impl Page {
             area,
             scale,
             center,
-            turns,
             printable: Some(printable),
         }
     }
@@ -231,7 +202,6 @@ impl Page {
             area,
             scale,
             center: Point2::new(width / 2.0, height / 2.0),
-            turns: 0,
             printable: None,
         }
     }
@@ -242,7 +212,6 @@ impl Page {
             scale: self.scale,
             from: self.area.center(),
             to: self.center,
-            turns: self.turns,
         }
     }
 
@@ -278,7 +247,6 @@ impl Page {
             scale: viewport.scale * self.scale,
             from: viewport.view_center,
             to: self.to_page(viewport.center),
-            turns: self.turns,
         }
     }
 

@@ -878,7 +878,7 @@ fn layout_groups_as_now(
     }
     // A sheet set here (#194) replaces the plot settings' paper size.
     if layout.paper_size.is_some() {
-        let size = layout.sheet_size();
+        let size = layout.paper();
         for (code, value) in [(44, size.x), (45, size.y)] {
             match out.iter_mut().find(|(c, _)| *c == code) {
                 Some(slot) => slot.1 = format_real(value),
@@ -2472,7 +2472,7 @@ impl Writer {
             "Model",
             structure.model_space,
             0,
-            (Vec2::new(420.0, 297.0), LayoutPlot::default()),
+            &Layout::named(Layout::MODEL),
         );
         if structure.sheets.is_empty() {
             self.layout(
@@ -2481,7 +2481,7 @@ impl Writer {
                 "Layout1",
                 structure.paper_space,
                 1,
-                (Vec2::new(420.0, 297.0), LayoutPlot::default()),
+                &Layout::named("Layout1"),
             );
         }
         // A layout the file gave its LAYOUT object keeps it, under the
@@ -2497,7 +2497,7 @@ impl Writer {
                     &layout.name,
                     sheet.record,
                     index as i64 + 1,
-                    (layout.sheet_size(), layout.plot_settings()),
+                    layout,
                 );
             } else {
                 self.group(0, "LAYOUT");
@@ -2977,11 +2977,11 @@ impl Writer {
         self.group(281, "1");
     }
 
-    /// A LAYOUT: A3 plot settings nobody uses, and the layout proper,
-    /// which names its block record. `order` is the tab's place; 0 is
-    /// the model's.
-    /// A LAYOUT object of this file's own: a sheet of `sheet` millimetres
-    /// with the margins a layout made here has.
+    /// A LAYOUT object of this file's own, for a layout made here: its plot
+    /// settings, then the layout proper, which names its block record. It
+    /// has no margins, so that the paper's origin is the sheet's corner
+    /// for every program (ADR-0044). `order` is the tab's place; 0 is the
+    /// model's.
     fn layout(
         &mut self,
         handle: Handle,
@@ -2989,8 +2989,11 @@ impl Writer {
         name: &str,
         space: Handle,
         order: i64,
-        (sheet, plot): (Vec2, LayoutPlot),
+        layout: &Layout,
     ) {
+        let paper_mm = layout.paper();
+        let sheet = layout.sheet();
+        let plot = layout.plot_settings();
         let model = order == 0;
         let groups = plot_groups(&plot, &[(70, if model { "1024" } else { "0" }.to_owned())]);
         let group_of = |code: i32| {
@@ -3005,20 +3008,24 @@ impl Writer {
         self.handle(330, owner);
         self.group(100, "AcDbPlotSettings");
         self.group(1, "");
-        let paper = if sheet == Vec2::new(420.0, 297.0) {
+        let paper = if paper_mm == Vec2::new(420.0, 297.0) {
             "A3".to_owned()
         } else {
-            format!("{}_x_{}_mm", format_real(sheet.x), format_real(sheet.y))
+            format!(
+                "{}_x_{}_mm",
+                format_real(paper_mm.x),
+                format_real(paper_mm.y)
+            )
         };
         self.group(4, &paper);
         self.group(6, "");
         for (code, value) in [
-            (40, 7.5),
-            (41, 20.0),
-            (42, 7.5),
-            (43, 20.0),
-            (44, sheet.x),
-            (45, sheet.y),
+            (40, 0.0),
+            (41, 0.0),
+            (42, 0.0),
+            (43, 0.0),
+            (44, paper_mm.x),
+            (45, paper_mm.y),
             (46, 0.0),
             (47, 0.0),
         ] {
@@ -3044,10 +3051,11 @@ impl Writer {
         self.group(1, name);
         self.group(70, "1");
         self.int(71, order);
-        self.real(10, 0.0);
-        self.real(20, 0.0);
-        self.real(11, sheet.x);
-        self.real(21, sheet.y);
+        // The paper's limits: where the sheet lies.
+        self.real(10, sheet.min().x);
+        self.real(20, sheet.min().y);
+        self.real(11, sheet.max().x);
+        self.real(21, sheet.max().y);
         self.point(12, Point2::ORIGIN);
         // Extents not yet computed, as every writer leaves them.
         for code in [14, 24, 34] {

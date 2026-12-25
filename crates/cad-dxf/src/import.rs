@@ -2484,7 +2484,6 @@ impl<'a> Reader<'a> {
         ))
     }
 
-    /// Resolves every name against the tables and builds the drawing.
     /// The layouts the file carried, other than the model's, in tab order
     /// (#184, #191): each LAYOUT object with the paper-space block its
     /// record names, paired by the record's handle — the block's entities
@@ -2550,7 +2549,7 @@ impl<'a> Reader<'a> {
                     name,
                     paper_size: None,
                     plot: None,
-                    kept: groups,
+                    kept: placed_by_its_origin(groups),
                     block_record_handle,
                     block_name,
                     kept_entities: block.kept,
@@ -3203,6 +3202,53 @@ impl<'a> Reader<'a> {
             report: self.report,
         })
     }
+}
+
+/// Whether a LAYOUT is one a version of this program to 0.4.0 wrote for a
+/// layout made in it: no plotter's name (2), margins of 7.5 and 20, and
+/// limits from the origin, which no other program puts together.
+fn an_earlier_versions_own(groups: &[RawGroup]) -> bool {
+    const WROTE: [(i32, f64); 6] = [
+        (40, 7.5),
+        (41, 20.0),
+        (42, 7.5),
+        (43, 20.0),
+        (10, 0.0),
+        (20, 0.0),
+    ];
+    let first = |code: i32| {
+        groups
+            .iter()
+            .find(|(c, _)| *c == code)
+            .map(|(_, value)| value.trim())
+    };
+    // As the writer put them, to the digit.
+    first(2).is_none_or(str::is_empty)
+        && WROTE
+            .iter()
+            .all(|(code, wrote)| first(*code).and_then(|v| v.parse().ok()) == Some(*wrote))
+}
+
+/// The groups of a LAYOUT with its paper where every program puts it
+/// (ADR-0044): its origin at the printable area's corner. Our earlier
+/// versions took the sheet's corner for it, and the rotation (73) for a
+/// turn of the finished page. With no margins and no turn, the same sheet
+/// lies where it did, and nothing on it moves.
+fn placed_by_its_origin(mut groups: Vec<RawGroup>) -> Vec<RawGroup> {
+    if an_earlier_versions_own(&groups) {
+        for (code, value) in [
+            (40, "0.0"),
+            (41, "0.0"),
+            (42, "0.0"),
+            (43, "0.0"),
+            (73, "0"),
+        ] {
+            if let Some(slot) = groups.iter_mut().find(|(c, _)| *c == code) {
+                slot.1 = value.to_owned();
+            }
+        }
+    }
+    groups
 }
 
 #[derive(Clone, Copy, Debug)]
