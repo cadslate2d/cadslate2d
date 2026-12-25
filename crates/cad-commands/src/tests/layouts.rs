@@ -2,8 +2,8 @@
 //! PSPACE, MSPACE; a view per space; what a command makes is in the
 //! space the session is on; the model worked through a viewport.
 
-use cad_core::Point2;
-use cad_document::{Entity, LayoutId, ViewportEntity};
+use cad_core::{LengthUnit, Point2};
+use cad_document::{Drawing, Entity, Layout, LayoutId, ViewportEntity};
 
 use crate::testing::Harness;
 use crate::{Dirty, OverlayItem};
@@ -450,4 +450,105 @@ fn leaving_a_viewport_for_another_space_keeps_each_spaces_view() {
     assert_eq!(view_of(&h), paper);
     h.enter("MODEL");
     assert_eq!(view_of(&h), model_now);
+}
+
+/// A drawing in `unit` with a sheet whose plot settings are in inches, a
+/// letter's: the session on it.
+fn on_an_inch_sheet(unit: Option<LengthUnit>) -> Harness {
+    let mut drawing = Drawing::new().with_unit(unit);
+    let groups = [
+        (40, "0"),
+        (41, "0"),
+        (42, "0"),
+        (43, "0"),
+        (44, "215.9"),
+        (45, "279.4"),
+        (72, "0"),
+    ];
+    let mut tx = drawing.transaction();
+    let sheet = tx
+        .add_layout(Layout {
+            kept: groups
+                .map(|(code, value)| (code, value.to_owned()))
+                .to_vec(),
+            ..Layout::named("Letter")
+        })
+        .unwrap();
+    tx.commit();
+    let mut h = Harness::with_drawing(drawing);
+    h.enter_all(&["L", "0,0", "1000,500", ""]);
+    h.session.set_space(sheet);
+    h
+}
+
+/// #630: a paper in inches has units of its own, whatever the model is in.
+#[test]
+fn a_length_typed_on_a_sheet_is_in_the_papers_unit() {
+    let ends = |h: &Harness| {
+        let space = h.session.space();
+        let drawing = h.session.drawing();
+        let lines = drawing
+            .shown_in(space)
+            .filter_map(|(_, entity)| match entity {
+                Entity::Line(line) => Some(line.end),
+                _ => None,
+            });
+        lines.last().expect("a line")
+    };
+    for unit in [
+        Some(LengthUnit::Millimetres),
+        Some(LengthUnit::Metres),
+        Some(LengthUnit::Inches),
+        None,
+    ] {
+        let mut h = on_an_inch_sheet(unit);
+        h.enter_all(&["L", "0,0", "1in,50.8mm", ""]);
+        let end = ends(&h);
+        assert!(
+            end.distance_to(Point2::new(1.0, 2.0)) < 1e-12,
+            "{unit:?}: {end:?}"
+        );
+        h.enter_all(&["DIST", "0,0", "3,0"]);
+        assert!(
+            h.log().last().unwrap().contains("= 3.0000 in"),
+            "{:?}",
+            h.log()
+        );
+
+        // Through a viewport the model is worked in, and in its own unit.
+        h.enter_all(&["MVIEW", "1,1", "5,5", "MSPACE"]);
+        assert_eq!(h.session.space(), LayoutId::MODEL);
+        if let Some(unit) = unit {
+            h.enter_all(&["L", "0,0", "1in,0", ""]);
+            let inch = LengthUnit::Inches.convert(1.0, unit);
+            assert!(
+                (ends(&h).x - inch).abs() < 1e-12,
+                "{unit:?}: {:?}",
+                ends(&h)
+            );
+        }
+        h.enter_all(&["PSPACE", "L", "0,0", "2in,0", ""]);
+        assert!((ends(&h).x - 2.0).abs() < 1e-12, "{unit:?}");
+    }
+
+    // A sheet in millimetres, of a model in inches.
+    let mut h = Harness::with_drawing(Drawing::new().with_unit(Some(LengthUnit::Inches)));
+    h.enter_all(&["LAYOUT", "N", "Sheet1", "L", "0,0", "1in,0", ""]);
+    assert!((ends(&h).x - 25.4).abs() < 1e-12);
+}
+
+/// What a command knows in millimetres or metres of its own — a sheet's
+/// border, a stair's width — is drawn in the paper's unit too.
+#[test]
+fn a_title_block_on_a_sheet_in_inches_is_its_size_in_inches() {
+    let mut h = on_an_inch_sheet(Some(LengthUnit::Millimetres));
+    h.enter_all(&["TITLEBLOCK", "A4", "P", "BRACKET", "", "", "", "", "T", ""]);
+    let space = h.session.space();
+    let drawing = h.session.drawing();
+    let extents = drawing.extents_in(space).unwrap();
+    let size = extents.max() - extents.min();
+    assert!((size.x - 210.0 / 25.4).abs() < 1e-9 && (size.y - 297.0 / 25.4).abs() < 1e-9);
+    let (_, group) = drawing.groups().iter().next().unwrap();
+    let frame = crate::titleblock::SheetFrame::read(&group.description).unwrap();
+    assert!((frame.scale() - 1.0).abs() < 1e-12);
 }

@@ -194,7 +194,7 @@ impl Session {
     ) -> Result<Vec<Ran>, RunError> {
         let scale = unit_scale(
             intent.units.map(cad_intent::Unit::length_unit),
-            self.drawing().unit(),
+            self.drawing().unit_in(self.space()),
         );
         let mut ran = Vec::new();
         // What each view's operations made, for its VIEWFRAME (#351).
@@ -236,7 +236,7 @@ impl Session {
         let held = self.drawing().extents();
         let unit_per_mm = self
             .drawing()
-            .unit()
+            .unit_in(self.space())
             .map_or(1.0, |unit| 0.001 / unit.metres());
         let beside = |op: &cad_intent::Operation| -> Option<Vec2> {
             let cad_intent::Operation::TitleBlock {

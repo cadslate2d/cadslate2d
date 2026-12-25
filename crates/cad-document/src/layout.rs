@@ -6,7 +6,7 @@
 //! records of its paper the drawing has no entity for, kept as they were
 //! and written back (ADR-0025, narrowed).
 
-use cad_core::{Aabb, Point2, Vec2};
+use cad_core::{Aabb, LengthUnit, Point2, Vec2};
 
 use crate::kept::{RawEntity, RawGroup};
 use crate::names::Named;
@@ -217,15 +217,20 @@ impl Layout {
         self.other_way(self.paper())
     }
 
-    /// The millimetres of a unit of the paper: 25.4 when the file's plot
-    /// settings are in inches (72, 0), and one otherwise. The paper's size
-    /// and margins are in millimetres either way.
-    pub fn unit_mm(&self) -> f64 {
+    /// The unit of the paper's coordinates: inches when the file's plot
+    /// settings are in them (72, 0), and millimetres otherwise. The paper's
+    /// size and margins are in millimetres either way.
+    pub fn unit(&self) -> LengthUnit {
         const INCHES: i64 = 0;
         match self.kept_number(72) {
-            Some(units) if units as i64 == INCHES => 25.4,
-            _ => 1.0,
+            Some(units) if units as i64 == INCHES => LengthUnit::Inches,
+            _ => LengthUnit::Millimetres,
         }
+    }
+
+    /// The millimetres of a unit of the paper: 25.4 or one.
+    pub fn unit_mm(&self) -> f64 {
+        self.unit().convert(1.0, LengthUnit::Millimetres)
     }
 
     /// The sheet's margins as it is seen, in millimetres: left, bottom,

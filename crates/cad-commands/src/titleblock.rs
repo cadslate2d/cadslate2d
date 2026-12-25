@@ -64,8 +64,8 @@ pub struct SheetFrame {
     pub first_angle: bool,
     pub units_per_mm: f64,
     /// Drawing units to a millimetre of the object: 1 in a drawing in
-    /// millimetres, 0.1 in one in centimetres. 1 on a layout's paper, and
-    /// for a sheet drawn before it was recorded.
+    /// millimetres, 0.1 in one in centimetres. On a layout, the same of the
+    /// paper's unit. 1 for a sheet drawn before it was recorded.
     pub units_per_real_mm: f64,
 }
 

@@ -720,7 +720,7 @@ impl Session {
     /// What a request to the AI may carry, shown before the user consents
     /// to send it (ADR-0037, #260).
     pub fn ai_context(&self) -> crate::summary::AiContext {
-        crate::summary::AiContext::of(&self.drawing, &self.selection)
+        crate::summary::AiContext::of(&self.drawing, &self.selection, self.space)
     }
 
     /// The layer table as the Layers panel shows it.
@@ -1166,7 +1166,7 @@ impl Session {
             text,
             &self.expected(),
             self.registry.aliases(),
-            self.drawing.unit(),
+            self.drawing.unit_in(self.space),
         );
         let dirty = match resolved {
             Ok(input) => self

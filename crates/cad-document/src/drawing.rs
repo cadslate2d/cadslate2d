@@ -1611,6 +1611,15 @@ impl Drawing {
         self.settings.unit
     }
 
+    /// The unit of the coordinates in `space`: a layout's paper has its own
+    /// (ADR-0044), whatever the model is in.
+    pub fn unit_in(&self, space: LayoutId) -> Option<LengthUnit> {
+        match self.layouts.get(space) {
+            Some(layout) if space != LayoutId::MODEL => Some(layout.unit()),
+            _ => self.unit(),
+        }
+    }
+
     /// The same drawing with its unit set, and still no history: for a
     /// drawing being put together from a file.
     #[must_use]
