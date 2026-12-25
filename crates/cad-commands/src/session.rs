@@ -220,8 +220,9 @@ pub struct Session {
     document_name: Option<String>,
     /// The format that file came in (#318).
     document_format: FileFormat,
-    /// The drawing's revision when it was opened or last exported.
-    saved_revision: Revision,
+    /// The revision a file holds: the drawing's when it was opened, or the
+    /// one last written.
+    saved_revision: u64,
     /// The drawing came from a file with content that could not be imported.
     /// What an export will not include: the losses of the last import.
     export_losses: Vec<String>,
@@ -274,7 +275,7 @@ impl Session {
     /// A session with a caller-supplied set of commands.
     pub fn with_registry(drawing: Drawing, registry: CommandRegistry) -> Self {
         Self {
-            saved_revision: drawing.revision(),
+            saved_revision: drawing.revision().as_u64(),
             drawing,
             view: View::new(1.0, 1.0),
             previous_views: Vec::new(),
@@ -653,7 +654,7 @@ impl Session {
             user_aliases: self.registry.aliases().user_aliases(),
             document_name: self.document_name.clone(),
             document_format: self.document_format,
-            unsaved_changes: self.drawing.revision() != self.saved_revision,
+            unsaved_changes: self.drawing.revision().as_u64() != self.saved_revision,
             revision: self.drawing.revision().as_u64(),
             export_losses: self.export_losses.clone(),
             layouts: self
@@ -1411,10 +1412,10 @@ impl Session {
         // in millimetres (#358); one with content or history is what it is.
         if self.drawing.is_empty()
             && !self.drawing.can_undo()
-            && self.drawing.revision() == self.saved_revision
+            && self.drawing.revision().as_u64() == self.saved_revision
         {
             self.drawing = std::mem::replace(&mut self.drawing, Drawing::new()).with_unit(unit);
-            self.saved_revision = self.drawing.revision();
+            self.saved_revision = self.drawing.revision().as_u64();
         }
         for refusal in self.registry.aliases_mut().set_user_aliases(aliases) {
             self.log.push(refusal);
@@ -1639,7 +1640,7 @@ impl Session {
         messages: Vec<String>,
         losses: Vec<String>,
     ) -> Dirty {
-        self.saved_revision = drawing.revision();
+        self.saved_revision = drawing.revision().as_u64();
         self.drawing = drawing;
         self.document_name = name;
         self.document_format = format;
@@ -1678,11 +1679,18 @@ impl Session {
         Dirty::UI
     }
 
-    /// Records that the host has saved the drawing in its current state,
+    /// Records that the host has saved the drawing as it was at `revision`,
     /// as `format` — to `name`, when the drawing has a file now that it did
-    /// not before. The format is the drawing's from then on (#319).
-    pub fn mark_exported(&mut self, name: Option<&str>, format: FileFormat) -> Dirty {
-        self.saved_revision = self.drawing.revision();
+    /// not before. The format is the drawing's from then on (#319). What
+    /// was drawn since that revision, while the file was being written, is
+    /// still unsaved (#574).
+    pub fn mark_exported(
+        &mut self,
+        name: Option<&str>,
+        format: FileFormat,
+        revision: u64,
+    ) -> Dirty {
+        self.saved_revision = revision;
         if let Some(name) = name {
             self.document_name = Some(name.to_owned());
         }

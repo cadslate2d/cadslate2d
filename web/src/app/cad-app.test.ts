@@ -96,6 +96,8 @@ class FakeFiles implements FileAccess {
   /** What was written back to a target. */
   written: { name: string; text: string; bytes?: Uint8Array }[] = [];
   writeAnswer = true;
+  /** What a write waits for before it is done: a slow drive, a permission prompt (#574). */
+  held: Promise<void> | undefined;
   /** What the browser throws when it is asked to write: a full disk, say (#410). */
   refusal: Error | undefined;
 
@@ -114,7 +116,7 @@ class FakeFiles implements FileAccess {
     const text = textOf(content);
     const bytes = typeof content === "string" ? undefined : content;
     this.saved.push({ name, text, bytes, mimeType, format });
-    return Promise.resolve({ name });
+    return this.held ? this.held.then(() => ({ name })) : Promise.resolve({ name });
   }
 
   write(target: FileTarget, content: FileContent): Promise<boolean> {
@@ -123,7 +125,7 @@ class FakeFiles implements FileAccess {
     const text = textOf(content);
     const bytes = typeof content === "string" ? undefined : content;
     this.written.push({ name: target.name, text, bytes });
-    return Promise.resolve(true);
+    return this.held ? this.held.then(() => true) : Promise.resolve(true);
   }
 }
 
@@ -675,6 +677,55 @@ describe("saving to a file", () => {
     await tick();
     expect(host.files.saved).toHaveLength(1);
     expect(host.files.written.map((write) => write.name)).toEqual(["drawing.dxf"]);
+  });
+
+  // The write takes a while: a large file, a network drive, a permission prompt.
+  test("what is drawn while a file is being written stays unsaved, and is kept (#574)", async () => {
+    for (const saveAs of [false, true]) {
+      const { app, host, tick, elapse, enter, decode } = harness();
+      host.files.writesBack = true;
+      enter("C", "5,5", "1", "SAVE");
+      await tick();
+      enter("C", "5,5", "2");
+      await tick();
+      let release = () => {};
+      host.files.held = new Promise((resolve) => (release = resolve));
+      enter(...(saveAs ? ["SAVEAS", ""] : ["SAVE"]));
+      await tick();
+      enter("L", "3,3", "123.25,4", "");
+      await tick();
+      release();
+      await tick();
+      await tick();
+      await elapse();
+      const written = saveAs ? host.files.saved.at(-1) : host.files.written.at(-1);
+      expect(written?.text).toContain("AcDbCircle");
+      expect(written?.text).not.toContain("123.25");
+      expect(app.ui.getSnapshot().unsavedChanges).toBe(true);
+      expect(host.autosave.record?.exported).toBe(false);
+      expect(decode(host.autosave.record)).toContain("123.25");
+    }
+  });
+
+  test("a drawing opened while another is being written does not take its name or file (#574)", async () => {
+    const { app, host, tick, enter } = harness();
+    host.files.writesBack = true;
+    enter("L", "0,0", "10,0", "");
+    await tick();
+    let release = () => {};
+    host.files.held = new Promise((resolve) => (release = resolve));
+    enter("SAVE");
+    await tick();
+    enter("NEW");
+    await tick();
+    host.files.held = undefined;
+    release();
+    await tick();
+    expect(app.ui.getSnapshot()).toMatchObject({ documentName: undefined, unsavedChanges: false });
+    enter("C", "5,5", "1", "SAVE");
+    await tick();
+    expect(host.files.written).toHaveLength(0);
+    expect(host.files.saved).toHaveLength(2);
   });
 
   test("a write the browser refuses falls back to asking where", async () => {

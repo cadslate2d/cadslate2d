@@ -172,7 +172,7 @@ mod tests {
     fn a_new_drawing_is_empty_untitled_and_keeps_the_unit() {
         let drawing = imported().with_unit(Some(cad_core::LengthUnit::Millimetres));
         let mut h = Harness::with_drawing(drawing);
-        h.session.mark_exported(Some("plan.dxf"), FileFormat::Dxf);
+        h.mark_exported(Some("plan.dxf"), FileFormat::Dxf);
         h.enter_all(&["L", "0,0", "10,0", ""]);
         h.enter("ALL");
         h.enter("MOVE");
@@ -265,7 +265,7 @@ mod tests {
         h.enter_all(&["L", "0,0", "10,0", ""]);
         assert!(h.session.ui_state().unsaved_changes);
 
-        let dirty = h.session.mark_exported(None, FileFormat::Dxf);
+        let dirty = h.mark_exported(None, FileFormat::Dxf);
         assert!(dirty.contains(Dirty::UI));
         assert!(!h.session.ui_state().unsaved_changes);
         assert_eq!(h.log().last().unwrap(), "Drawing exported as DXF.");
@@ -275,6 +275,22 @@ mod tests {
             h.session.ui_state().unsaved_changes,
             "undo after export is a change too"
         );
+    }
+
+    /// #574: what is drawn while the file is being written is not in it.
+    #[test]
+    fn what_is_drawn_while_a_file_is_written_stays_unsaved() {
+        let mut h = Harness::new();
+        h.enter_all(&["L", "0,0", "10,0", ""]);
+        let written = h.session.ui_state().revision;
+        h.enter_all(&["L", "0,5", "10,5", ""]);
+        h.session
+            .mark_exported(Some("plan.dxf"), FileFormat::Dxf, written);
+        let state = h.session.ui_state();
+        assert_eq!(state.document_name.as_deref(), Some("plan.dxf"));
+        assert!(state.unsaved_changes);
+        h.mark_exported(None, FileFormat::Dxf);
+        assert!(!h.session.ui_state().unsaved_changes);
     }
 
     /// DESIGN §24.2: the user is warned before a potentially lossy export.
@@ -307,7 +323,7 @@ mod tests {
         // Editing and exporting do not make the original content come back;
         // dismissing the report keeps the losses.
         h.enter_all(&["L", "0,0", "1,1", ""]);
-        h.session.mark_exported(None, FileFormat::Dxf);
+        h.mark_exported(None, FileFormat::Dxf);
         h.session.dismiss_import_report();
         let state = h.session.ui_state();
         assert_eq!(state.export_losses, losses);
@@ -406,8 +422,7 @@ mod tests {
         assert_eq!(h.session.document_format(), FileFormat::Dwg2004);
         // Saved as another format, under a name with a space: that is the
         // drawing's format and name from then on.
-        h.session
-            .mark_exported(Some("my plan 2.dwg"), FileFormat::Dwg2007);
+        h.mark_exported(Some("my plan 2.dwg"), FileFormat::Dwg2007);
         let state = h.session.ui_state();
         assert_eq!(state.document_name.as_deref(), Some("my plan 2.dwg"));
         assert_eq!(state.document_format, FileFormat::Dwg2007);
