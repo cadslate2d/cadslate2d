@@ -964,8 +964,14 @@ export class CadApp {
 
   async #openFile(): Promise<void> {
     if (!this.#mayReplaceDrawing()) return;
+    const [document, { revision }] = [this.#document, this.engine.uiState()];
     const file = await this.#host.files.open(DRAWING_ACCEPT);
-    if (!file) return;
+    if (!file || this.#failed) return;
+    // The dialog and a slow read take a while: what the user agreed to let
+    // go was the drawing as it was then. Changed since, or another in its
+    // place, it is asked about again.
+    const same = document === this.#document && revision === this.engine.uiState().revision;
+    if (!same && !this.#mayReplaceDrawing()) return;
     const dirty = this.engine.loadDrawing(file.bytes, file.name);
     this.loop.invalidate(dirty);
     // A file that cannot be read leaves the drawing as it was (#406): it
