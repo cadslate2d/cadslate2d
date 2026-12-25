@@ -76,7 +76,9 @@ pub fn layer(
     let version = file.version();
     let (name, _) = row_head(streams, file)?;
     let values = streams.data.bs()?;
-    let color = streams.data.cmc(version, file.limits())?;
+    let color = streams
+        .data
+        .cmc(streams.strings.as_mut(), version, file.limits())?;
     let handles = file.object_handles(streams, common)?;
     let h = &mut streams.handles;
     h.handle()?; // the xref block
@@ -240,7 +242,7 @@ pub fn dim_style(
         let fxl = d.bd()?;
         let jogang = d.bd()?;
         let tfill = d.bs()?;
-        let tfillclr = d.cmc(version, limits)?;
+        let tfillclr = d.cmc(streams.strings.as_mut(), version, limits)?;
         groups.real(49, fxl);
         groups.degrees(50, jogang);
         groups.int(69, tfill);
@@ -271,7 +273,7 @@ pub fn dim_style(
         groups.int(code, i64::from(value));
     }
     for code in 176..=178 {
-        let color = d.cmc(version, limits)?;
+        let color = d.cmc(streams.strings.as_mut(), version, limits)?;
         groups.int(code, i64::from(color.index));
     }
     let adec = d.bs()?;

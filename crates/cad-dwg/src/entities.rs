@@ -494,7 +494,7 @@ fn text(
 fn mtext(
     groups: &mut Groups,
     d: &mut BitReader<'_>,
-    strings: Option<&mut BitReader<'_>>,
+    mut strings: Option<&mut BitReader<'_>>,
     version: Version,
     limits: &crate::ImportLimits,
 ) -> Result<(), DwgError> {
@@ -510,16 +510,18 @@ fn mtext(
     let drawing_direction = d.bs()?;
     d.bd()?; // the extents' height
     d.bd()?; // the extents' width
-    let value = text_field(d, strings, limits)?;
+    let value = text_field(d, strings.as_deref_mut(), limits)?;
     let spacing_style = d.bs()?;
     let spacing_factor = d.bd()?;
     d.bit()?;
     if version >= Version::R2004 {
         let background = d.bl()?;
         if background & 1 != 0 {
-            d.bl()?;
-            d.cmc(version, limits)?;
-            d.bl()?;
+            // A BD, where §20.4.46 says a BL (ADR-0036 errata): the
+            // file's default is 1.5.
+            d.bd()?; // the background's scale
+            d.cmc(strings, version, limits)?;
+            d.bl()?; // its transparency
         }
     }
     groups.point3(10, insertion, z);
@@ -1294,7 +1296,7 @@ fn leader(
 fn viewport(
     groups: &mut Groups,
     d: &mut BitReader<'_>,
-    strings: Option<&mut BitReader<'_>>,
+    mut strings: Option<&mut BitReader<'_>>,
     version: Version,
     limits: &crate::ImportLimits,
 ) -> Result<(), DwgError> {
@@ -1320,7 +1322,7 @@ fn viewport(
     }
     let frozen = count_within(d.bl()?, d, 0, limits)?;
     let status = d.bl()?;
-    let style_sheet = text_field(d, strings, limits)?;
+    let style_sheet = text_field(d, strings.as_deref_mut(), limits)?;
     let render_mode = d.rc()?;
     let ucs_at_origin = d.bit()?;
     let ucs_per_viewport = d.bit()?;
@@ -1338,7 +1340,7 @@ fn viewport(
         d.rc()?;
         d.bd()?;
         d.bd()?;
-        d.cmc(version, limits)?;
+        d.cmc(strings, version, limits)?;
     }
     let _ = frozen;
     groups.point3(10, center, z);
@@ -1481,10 +1483,10 @@ fn mleader(
         let height = d.bd()?;
         let spacing_factor = d.bd()?;
         let spacing_style = d.bs()?;
-        let color = d.cmc(version, limits)?;
+        let color = d.cmc(strings.as_deref_mut(), version, limits)?;
         let text_alignment = d.bs()?;
         let flow = d.bs()?;
-        let background = d.cmc(version, limits)?;
+        let background = d.cmc(strings.as_deref_mut(), version, limits)?;
         let background_scale = d.bd()?;
         let transparency = d.bl()?;
         let fill = d.bit()?;
@@ -1534,7 +1536,7 @@ fn mleader(
             let (location, lz) = d.bd3()?;
             let (scale, sz) = d.bd3()?;
             let rotation = d.bd()?;
-            let color = d.cmc(version, limits)?;
+            let color = d.cmc(strings.as_deref_mut(), version, limits)?;
             groups.point3(14, normal, nz);
             groups.point3(15, location, lz);
             groups.point3(16, scale, sz);
@@ -1560,7 +1562,7 @@ fn mleader(
     groups.handle(340, style);
     let overrides = d.bl()?;
     let leader_type = d.bs()?;
-    let line_color = d.cmc(version, limits)?;
+    let line_color = d.cmc(strings.as_deref_mut(), version, limits)?;
     let linetype = handles.handle()?.resolve(own);
     let lineweight = d.bl()?;
     let landing = d.bit()?;
@@ -1574,10 +1576,10 @@ fn mleader(
     let right = d.bs()?;
     let angle_type = d.bs()?;
     let text_alignment = d.bs()?;
-    let text_color = d.cmc(version, limits)?;
+    let text_color = d.cmc(strings.as_deref_mut(), version, limits)?;
     let frame = d.bit()?;
     let block_style = handles.handle()?.resolve(own);
-    let block_color = d.cmc(version, limits)?;
+    let block_color = d.cmc(strings.as_deref_mut(), version, limits)?;
     let (block_scale, bsz) = d.bd3()?;
     let block_rotation = d.bd()?;
     let attachment = d.bs()?;

@@ -428,8 +428,15 @@ impl<'a> BitReader<'a> {
     /// R2004 the long carries the colour with a method in its high byte:
     /// 0xC0 by layer, 0xC1 by block, 0xC2 a true colour in the low three
     /// bytes, 0xC3 an index in the low byte; the specification does not
-    /// say so (ADR-0036 errata).
-    pub fn cmc(&mut self, version: Version, limits: &ImportLimits) -> Result<Color, DwgError> {
+    /// say so (ADR-0036 errata). A colour of a colour book is followed by
+    /// its name and its book's: texts, so in R2007 in the string stream,
+    /// `strings`, as every text of an object is.
+    pub fn cmc(
+        &mut self,
+        mut strings: Option<&mut BitReader<'_>>,
+        version: Version,
+        limits: &ImportLimits,
+    ) -> Result<Color, DwgError> {
         let index = self.bs()?;
         let mut color = Color {
             index,
@@ -445,12 +452,15 @@ impl<'a> BitReader<'a> {
                 0xC3 => color.index = (value & 0xff) as i16,
                 _ => {}
             }
-            // Colour and book names, read and dropped.
-            if byte & 1 != 0 {
-                self.text(limits)?;
-            }
-            if byte & 2 != 0 {
-                self.text(limits)?;
+            // The colour's name and the book's, read and dropped.
+            for flag in [1, 2] {
+                if byte & flag == 0 {
+                    continue;
+                }
+                match strings.as_deref_mut() {
+                    Some(strings) => drop(strings.text_unicode(limits)?),
+                    None => drop(self.text(limits)?),
+                }
             }
         }
         Ok(color)
@@ -459,7 +469,9 @@ impl<'a> BitReader<'a> {
     /// ENC: a colour as an entity stores it (§2.11). In R2004 and later
     /// the high byte of the short carries flags: 0x80 an RGB value follows
     /// (a BL, not the BS the specification says), 0x40 a colour book
-    /// handle is in the handle stream, 0x20 a transparency follows.
+    /// handle is in the handle stream, 0x20 a transparency follows. A
+    /// colour book colour has 0x80 set too and no RGB value: that is in
+    /// the object the handle names (ADR-0036 errata).
     pub fn enc(&mut self, version: Version) -> Result<Color, DwgError> {
         let raw = self.bs()? as u16;
         if version < Version::R2004 {
@@ -473,10 +485,10 @@ impl<'a> BitReader<'a> {
             index: (raw & 0x1ff) as i16,
             ..Color::default()
         };
-        if flags & 0x80 != 0 {
+        color.has_book_handle = flags & 0x40 != 0;
+        if flags & 0x80 != 0 && !color.has_book_handle {
             color.rgb = Some(self.bl()? as u32 & 0x00ff_ffff);
         }
-        color.has_book_handle = flags & 0x40 != 0;
         if flags & 0x20 != 0 {
             color.transparency = Some(self.bl()? as u32);
         }
@@ -706,19 +718,67 @@ mod tests {
         // CMC in R2004: an index of 0, then the long with its method byte:
         // a true colour, then an index, then by layer.
         let data = bytes(&then("10 00", &[0x01, 0x02, 0x03, 0xc2, 0x00]));
-        let c = BitReader::new(&data).cmc(Version::R2004, &limits).unwrap();
+        let c = BitReader::new(&data)
+            .cmc(None, Version::R2004, &limits)
+            .unwrap();
         assert_eq!(c.index, 0);
         assert_eq!(c.rgb, Some(0x030201));
         let data = bytes(&then("10 00", &[0x07, 0x00, 0x00, 0xc3, 0x00]));
-        let c = BitReader::new(&data).cmc(Version::R2004, &limits).unwrap();
+        let c = BitReader::new(&data)
+            .cmc(None, Version::R2004, &limits)
+            .unwrap();
         assert_eq!((c.index, c.rgb), (7, None));
         let data = bytes(&then("10 00", &[0x00, 0x00, 0x00, 0xc0, 0x00]));
-        let c = BitReader::new(&data).cmc(Version::R2004, &limits).unwrap();
+        let c = BitReader::new(&data)
+            .cmc(None, Version::R2004, &limits)
+            .unwrap();
         assert_eq!((c.index, c.rgb), (256, None));
         let data = bytes("01 00000101");
-        let c = BitReader::new(&data).cmc(Version::R2000, &limits).unwrap();
+        let c = BitReader::new(&data)
+            .cmc(None, Version::R2000, &limits)
+            .unwrap();
         assert_eq!(c.index, 5);
         assert_eq!(c.rgb, None);
+    }
+
+    #[test]
+    fn a_colour_book_colour_of_an_entity_has_no_rgb_value() {
+        // As AutoCAD wrote it on a circle: 0xC02A, 0x80 set beside 0x40,
+        // and then not a colour but the entity's linetype scale, 1.
+        let data = bytes(&format!("{} 01", then("00", &[0x2a, 0xc0])));
+        let mut r = BitReader::new(&data);
+        let c = r.enc(Version::R2004).unwrap();
+        assert_eq!((c.index, c.rgb), (42, None));
+        assert!(c.has_book_handle);
+        assert_eq!(r.bd().unwrap(), 1.0);
+    }
+
+    #[test]
+    fn a_colour_books_names_are_read_from_the_stream_the_texts_are_in() {
+        let limits = ImportLimits::default();
+        // An index of 0, a true colour, and 3: the colour's name and the
+        // book's follow.
+        let colour = then("10 00", &[0x01, 0x02, 0x03, 0xc2, 0x03]);
+        // Before R2007 they follow in the data.
+        let named = then(&format!("{colour} 01 00000001"), b"a");
+        let named = then(&format!("{named} 01 00000001"), b"b");
+        let data = bytes(&format!("{named} 01 00000111"));
+        let mut r = BitReader::new(&data);
+        let c = r.cmc(None, Version::R2004, &limits).unwrap();
+        assert_eq!(c.rgb, Some(0x030201));
+        assert_eq!(r.bs().unwrap(), 7);
+        // In R2007 they are in the string stream, and what follows the
+        // colour in the data follows it at once.
+        let names = then("01 00000001", &[b'a', 0]);
+        let names = then(&format!("{names} 01 00000001"), &[b'b', 0]);
+        let names = bytes(&then(&format!("{names} 01 00000001"), &[b'c', 0]));
+        let mut strings = BitReader::new(&names);
+        let data = bytes(&format!("{colour} 01 00000111"));
+        let mut r = BitReader::new(&data);
+        let c = r.cmc(Some(&mut strings), Version::R2007, &limits).unwrap();
+        assert_eq!(c.rgb, Some(0x030201));
+        assert_eq!(r.bs().unwrap(), 7);
+        assert_eq!(strings.text_unicode(&limits).unwrap(), "c");
     }
 
     #[test]

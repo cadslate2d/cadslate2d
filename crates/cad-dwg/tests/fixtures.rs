@@ -94,7 +94,8 @@ fn every_valid_fixture_opens_with_its_sections_and_an_increasing_object_map() {
             );
         }
         for section in file.sections() {
-            if section.name != SectionName::Objects {
+            // AutoCAD, and acadrust from 0.6.9, write R2004's empty section.
+            if !matches!(section.name, SectionName::Objects | SectionName::Empty) {
                 assert!(
                     !section.data.is_empty(),
                     "{name}: {:?} is empty",
@@ -206,6 +207,55 @@ fn the_classes_of_every_fixture_name_their_dxf_kinds() {
                     "{name}: type {:#x} has no class among {classes:?}",
                     object.type_code
                 );
+            }
+        }
+    }
+}
+
+/// What AutoCAD writes and the other fixtures do not hold (the `.autocad`
+/// ones, `examples/fixtures.rs`): class versions above a byte, colour book
+/// colours of layers and entities, a multiline text's background. Each is
+/// there, and every object is read: one misread shifts what follows it, and
+/// a class misread refused the whole drawing.
+#[test]
+fn drawings_with_what_autocad_writes_are_read_whole() {
+    for version in ["AC1018", "AC1021"] {
+        for source in ["ezdxf-r2010-mixed-content", "ezdxf-r2010-mtext"] {
+            let name = format!("{source}.autocad.{version}.dwg");
+            let bytes = fixture(&name);
+            let file = File::open(&bytes).unwrap();
+            let classes = file.classes().unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(
+                classes.len() > 1 && classes.iter().all(|c| c.maintenance_version == 329),
+                "{name}: {classes:?}"
+            );
+            let (mut book_colours, mut layers, mut texts) = (0, 0, 0);
+            for object in file.objects() {
+                let object = object.unwrap();
+                let (_, mut streams) = file.open_object(&object).unwrap();
+                if object.type_code == types::LAYER {
+                    let common = file.object_common(&mut streams, &object).unwrap();
+                    cad_dwg::tables::layer(&file, &mut streams, &common, object.handle)
+                        .unwrap_or_else(|e| panic!("{name}: a layer: {e}"));
+                    layers += 1;
+                } else if fixed_type_is_entity(object.type_code) == Some(true) {
+                    let common = file.entity_common(&mut streams, &object).unwrap();
+                    book_colours += usize::from(common.color.has_book_handle);
+                    assert!(
+                        !common.color.has_book_handle || common.color.rgb.is_none(),
+                        "{name}: {common:?}"
+                    );
+                    let (_, mut streams) = file.open_object(&object).unwrap();
+                    cad_dwg::entities::decode(&file, &object, &mut streams, None)
+                        .unwrap_or_else(|e| panic!("{name}: {:#x}: {e}", object.type_code));
+                    texts += usize::from(object.type_code == types::MTEXT);
+                }
+            }
+            assert!(layers > 0, "{name}: no layer");
+            if source.ends_with("mtext") {
+                assert!(texts > 0, "{name}: no multiline text");
+            } else {
+                assert!(book_colours > 0, "{name}: no colour book colour");
             }
         }
     }
