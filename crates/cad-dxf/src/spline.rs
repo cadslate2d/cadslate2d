@@ -27,6 +27,10 @@ impl Groups<'_> {
             .and_then(|(_, v)| v.trim().parse().ok())
     }
 
+    pub(crate) fn real(&self, code: i32) -> Option<f64> {
+        self.reals(code).first().copied()
+    }
+
     /// The points whose x is `x` and y is `x + 10`, paired in order.
     pub(crate) fn points(&self, x: i32) -> Vec<Point2> {
         let xs = self.reals(x);

@@ -118,6 +118,13 @@ const TEXT_BACKWARDS: &str = "(text drawn backwards)";
 /// the right way up (#398).
 const TEXT_UPSIDE_DOWN: &str = "(text drawn upside down)";
 const INSERT_ARRAY: &str = "(INSERT array)";
+/// Report key for an MTEXT set in more columns than one, which release
+/// 2018 says in its embedded object (#625): its words are kept, in one.
+const MTEXT_COLUMNS: &str = "(MTEXT in columns)";
+/// Report key for an attribute, or its definition, whose words are a
+/// paragraph in its embedded object (#625): the ones of its own, a line at
+/// most, are kept.
+const ATTRIBUTE_PARAGRAPH: &str = "(attribute of several lines)";
 /// Report key for an XLINE or a RAY in a block's definition: a block
 /// cannot hold one, so it is left out (#415).
 const CONSTRUCTION_IN_BLOCK: &str = "(XLINE or RAY in a block)";
@@ -1237,7 +1244,13 @@ impl<'a> Reader<'a> {
                 embedded |= group.code == EMBEDDED_OBJECT;
                 attribute |= group.is(100, "AcDbAttributeDefinition");
                 let of_the_attribute = attribute && matches!(group.code, 71 | 72);
-                if !own && !embedded && !of_the_attribute {
+                if embedded {
+                    let value = match group.code {
+                        1 | 3 => group.raw,
+                        _ => group.value,
+                    };
+                    body.embedded.push((group.code, value.to_owned()));
+                } else if !own && !of_the_attribute {
                     body.absorb(group)?;
                 }
             }
@@ -1387,6 +1400,7 @@ impl<'a> Reader<'a> {
                     text,
                 );
                 definition.invisible = body.flags & 1 != 0;
+                self.report_attribute_paragraph(body);
                 let definition = self.text_in_world(
                     Entity::AttributeDefinition(definition),
                     anchor,
@@ -1401,6 +1415,7 @@ impl<'a> Reader<'a> {
                 let tag = body.name.clone().unwrap_or_default();
                 let (value, _) = plain_line(body.text.as_deref().unwrap_or(""));
                 self.attach_attribute(&tag, &value);
+                self.report_attribute_paragraph(body);
             }
             (_, "MTEXT") if entities => {
                 let Some((text, formatting)) = body.mtext(record.line)? else {
@@ -1417,6 +1432,9 @@ impl<'a> Reader<'a> {
                 }
                 if formatting {
                     self.report.formatting_dropped += 1;
+                }
+                if body.embedded_columns() {
+                    self.report.count_unsupported(MTEXT_COLUMNS);
                 }
                 self.push(Entity::MText(text), body.pending())?;
             }
@@ -2281,6 +2299,19 @@ impl<'a> Reader<'a> {
         };
         if let Some((Entity::BlockRef(reference), _)) = last {
             *reference = reference.clone().with_attribute(tag, value);
+        }
+    }
+
+    /// Reports what an attribute's paragraph holds that its own words, which
+    /// are what is kept, do not (#625).
+    fn report_attribute_paragraph(&mut self, body: &RecordBody) {
+        let (paragraph, formatting) = plain_mtext(&body.embedded_words());
+        let (kept, _) = plain_line(body.text.as_deref().unwrap_or(""));
+        if !paragraph.is_empty() && paragraph != kept {
+            self.report.count_unsupported(ATTRIBUTE_PARAGRAPH);
+        }
+        if formatting {
+            self.report.formatting_dropped += 1;
         }
     }
 
@@ -3217,6 +3248,9 @@ enum RecordContext {
 /// The groups of one record that matter to this reader.
 #[derive(Debug, Default)]
 struct RecordBody {
+    /// The groups of the object embedded in the record (101, #625), whose
+    /// codes have meanings of their own.
+    embedded: Vec<(i32, String)>,
     /// Every group in order, kept only for a record whose groups mean
     /// different things where they stand: a HATCH (`crate::hatch`).
     raw: Option<Vec<(i32, String)>>,
@@ -3620,6 +3654,30 @@ impl RecordBody {
         };
         text.insertion = insertion - frame.along * across + frame.up * down;
         Ok(Some((text, dropped)))
+    }
+
+    /// Whether an MTEXT's embedded object sets it in more columns than one:
+    /// a kind of columns (71), and their number (72) — or, where that is 0,
+    /// as it is for columns that find their own height, a width of them
+    /// all (42) with room for a second beside the first and the gap (44, 45).
+    fn embedded_columns(&self) -> bool {
+        let groups = crate::spline::Groups(&self.embedded);
+        let number = |code| groups.real(code).unwrap_or(0.0);
+        match (groups.int(71).unwrap_or(0), groups.int(72).unwrap_or(0)) {
+            (0, _) => false,
+            (_, 0) => number(42) > number(44) + number(45),
+            (_, count) => count > 1,
+        }
+    }
+
+    /// The words of an attribute's embedded paragraph, with their codes: in
+    /// pieces (3, then 1), as an MTEXT's own.
+    fn embedded_words(&self) -> String {
+        let pieces = self
+            .embedded
+            .iter()
+            .filter(|(code, _)| matches!(code, 1 | 3));
+        pieces.map(|(_, piece)| piece.as_str()).collect()
     }
 
     /// A POINT (#198): its place (10, 20).
