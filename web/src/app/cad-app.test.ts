@@ -112,9 +112,13 @@ class FakeFiles implements FileAccess {
   /** How often it was asked where to save, whatever came of it. */
   asked = 0;
 
+  /** What a pick waits for before it is read: a large file, a slow drive. */
+  reading: Promise<void> | undefined;
+
   open(): Promise<PickedFile | undefined> {
     this.picks += 1;
-    return Promise.resolve(this.fileToPick);
+    const file = this.fileToPick;
+    return this.reading ? this.reading.then(() => file) : Promise.resolve(file);
   }
 
   saveAs(
@@ -422,6 +426,38 @@ describe("autosave and recovery", () => {
     enter("L", "0,0", "1,1", "");
     await tick();
     expect(app.ui.getSnapshot().unsavedChanges).toBe(true);
+  });
+
+  test("recovering asks before it replaces what was drawn under the offer (#578)", async () => {
+    const { app, host, tick, enter, segmentCount, engine } = harness();
+    const circles = () => engine.readScene((frame) => frame.arcs.length / 5);
+    host.autosave.record = {
+      name: "plan.dxf",
+      bytes: encode(cleanFile),
+      savedAt: 1,
+      exported: false,
+    };
+    await app.start();
+    enter("C", "10,10", "5");
+    await tick();
+    host.confirmAnswer = false;
+    app.recover();
+    await tick();
+    expect(host.confirmations).toEqual([DISCARD_CHANGES_MESSAGE]);
+    expect([circles(), segmentCount()]).toEqual([1, 0]);
+    // The offer stays, to be answered later.
+    expect(app.ui.getSnapshot().recovery?.name).toBe("plan.dxf");
+
+    host.confirmAnswer = true;
+    app.recover();
+    await tick();
+    expect([circles(), segmentCount()]).toEqual([0, 1]);
+    expect(app.ui.getSnapshot().recovery).toBeUndefined();
+
+    // Recovered, it is unsaved: opening another asks too.
+    enter("OPEN");
+    await tick();
+    expect(host.confirmations).toHaveLength(3);
   });
 
   test("a kept drawing can be declined, which frees the slot", async () => {
@@ -1288,6 +1324,45 @@ describe("menu macros (ADR-0034)", () => {
 });
 
 describe("open", () => {
+  test("a file read slowly asks before it replaces what was drawn meanwhile", async () => {
+    // What the user does while the file is read, and whether that is asked about.
+    for (const [meanwhile, asks] of [
+      [["L", "0,0", "10,0", ""], true],
+      [["NEW", "L", "0,0", "10,0", ""], true],
+      [[], false],
+    ] as const) {
+      const { app, host, tick, enter } = harness();
+      let read = () => {};
+      host.files.reading = new Promise((resolve) => (read = resolve));
+      host.files.fileToPick = { name: "plan.dxf", bytes: encode(cleanFile) };
+      enter("OPEN");
+      await tick();
+      enter(...meanwhile);
+      await tick();
+      expect(host.confirmations).toEqual([]);
+      host.confirmAnswer = false;
+      read();
+      await tick();
+      await tick();
+      expect(host.confirmations).toEqual(asks ? [DISCARD_CHANGES_MESSAGE] : []);
+      expect(app.ui.getSnapshot()).toMatchObject(
+        asks
+          ? { documentName: undefined, unsavedChanges: true }
+          : { documentName: "plan.dxf", unsavedChanges: false },
+      );
+      if (!asks) continue;
+
+      // Asked again, and agreed to: the file takes the drawing's place.
+      host.confirmAnswer = true;
+      enter("OPEN");
+      await tick();
+      await tick();
+      expect(app.ui.getSnapshot().documentName).toBe("plan.dxf");
+      // Agreed to once, and nothing drawn since: not asked twice.
+      expect(host.confirmations).toHaveLength(2);
+    }
+  });
+
   test("OPEN replaces the drawing with the picked file", async () => {
     const { app, host, tick, enter, segmentCount } = harness();
     host.files.fileToPick = { name: "plan.dxf", bytes: encode(cleanFile) };

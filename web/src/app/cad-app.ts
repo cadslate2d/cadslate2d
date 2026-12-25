@@ -544,7 +544,8 @@ export class CadApp {
   }
 
   /**
-   * Recovering is a normal open: the kept drawing replaces the current one.
+   * Recovering is a normal open: the kept drawing replaces the current one,
+   * once its unsaved changes may go; until they may, the offer stays (#578).
    * One that cannot be read leaves the drawing, its file, and the offer as
    * they were, and the log says why (#575).
    */
@@ -554,6 +555,7 @@ export class CadApp {
       this.#endRecovery();
       return;
     }
+    if (!this.#mayReplaceDrawing()) return;
     const name = record.name ?? RECOVERED_FILE_NAME;
     const dirty = this.engine.recoverDrawing(
       record.bytes,
@@ -944,13 +946,20 @@ export class CadApp {
   }
 
   /**
+   * Whether another drawing may take this one's place: what puts one there
+   * asks here first, and the user says whether unsaved changes may go.
+   */
+  #mayReplaceDrawing(): boolean {
+    return !this.engine.uiState().unsavedChanges || this.#host.confirm(DISCARD_CHANGES_MESSAGE);
+  }
+
+  /**
    * File › New (#245): an empty drawing, once unsaved work may go. Nothing
    * is left to recover, so the kept drawing goes too, and there is no file
    * to save back to.
    */
   async #newDrawing(): Promise<void> {
-    if (this.engine.uiState().unsavedChanges && !this.#host.confirm(DISCARD_CHANGES_MESSAGE))
-      return;
+    if (!this.#mayReplaceDrawing()) return;
     this.loop.invalidate(this.engine.newDrawing());
     this.ui.refresh(this.engine);
     this.#replaced();
@@ -961,10 +970,15 @@ export class CadApp {
   }
 
   async #openFile(): Promise<void> {
-    if (this.engine.uiState().unsavedChanges && !this.#host.confirm(DISCARD_CHANGES_MESSAGE))
-      return;
+    if (!this.#mayReplaceDrawing()) return;
+    const [document, { revision }] = [this.#document, this.engine.uiState()];
     const file = await this.#host.files.open(DRAWING_ACCEPT);
-    if (!file) return;
+    if (!file || this.#failed) return;
+    // The dialog and a slow read take a while: what the user agreed to let
+    // go was the drawing as it was then. Changed since, or another in its
+    // place, it is asked about again.
+    const same = document === this.#document && revision === this.engine.uiState().revision;
+    if (!same && !this.#mayReplaceDrawing()) return;
     const dirty = this.engine.loadDrawing(file.bytes, file.name);
     this.loop.invalidate(dirty);
     // A file that cannot be read leaves the drawing as it was (#406): it
