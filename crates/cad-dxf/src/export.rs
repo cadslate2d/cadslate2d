@@ -855,7 +855,10 @@ fn plot_groups(plot: &LayoutPlot, groups: &[(i32, String)]) -> Vec<(i32, String)
 /// marker. The place is the layout's in the table, not the file's, which
 /// another layout written beside it — a paper block no LAYOUT named, read
 /// as a layout of its own — may have taken, so the file read again puts
-/// them in the order they were written.
+/// them in the order they were written. Its limits (10, 20, 11, 21) are
+/// where the sheet lies, once the paper is another or held another way than
+/// the file had it: a reader may take them for the paper, as a plot takes
+/// the plot settings (ADR-0044).
 fn layout_groups_as_now(
     groups: &[(i32, String)],
     layout: &Layout,
@@ -888,6 +891,20 @@ fn layout_groups_as_now(
             match out.iter_mut().find(|(c, _)| *c == code) {
                 Some(slot) => slot.1 = format_real(value),
                 None => out.push((code, format_real(value))),
+            }
+        }
+    }
+    let as_read = Layout {
+        plot: None,
+        paper_size: None,
+        ..layout.clone()
+    };
+    let sheet = layout.sheet();
+    if sheet != as_read.sheet() {
+        let (min, max) = (sheet.min(), sheet.max());
+        for (code, value) in [(10, min.x), (20, min.y), (11, max.x), (21, max.y)] {
+            if let Some(slot) = out[start..].iter_mut().find(|(c, _)| *c == code) {
+                slot.1 = format_real(value);
             }
         }
     }
