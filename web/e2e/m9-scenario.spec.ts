@@ -76,8 +76,13 @@ test("the M9 scenario: a file's layouts shown, a viewport added and scaled, a ti
   // the paper, and the model as it was.
   const file = await downloadFrom(page, () => enter(page, "DXFOUT"));
   const viewports = entities(file.text, "VIEWPORT", "BLOCKS");
-  expect(viewports).toHaveLength(3);
-  expect(viewports.map((viewport) => group(viewport, 40))).toEqual(["420.0", "277.0", "50.0"]);
+  // Layout1's own, its two windows, and Layout2's own, which has no window.
+  expect(viewports.map((viewport) => [group(viewport, 69), group(viewport, 40)])).toEqual([
+    ["1", "420.0"],
+    ["2", "277.0"],
+    ["3", "50.0"],
+    ["1", "420.0"],
+  ]);
   const text = entities(file.text, "TEXT", "BLOCKS")[0];
   expect([group(text, 1), group(text, 67)]).toEqual(["Plan", "1"]);
   expect(entities(file.text, "LWPOLYLINE", "BLOCKS")).toHaveLength(2);
