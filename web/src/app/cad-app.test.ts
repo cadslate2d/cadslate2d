@@ -1298,14 +1298,14 @@ describe("saving to a file", () => {
   test("a record whose name is not its file's is written to neither without asking (#575)", async () => {
     const { app, host, tick, enter } = harness();
     host.files.writesBack = true;
-    host.autosave.record = {
+    host.autosave.leftBehind.push({
       name: "A.dxf",
       handle: { name: "B.dxf" } as unknown as FileSystemFileHandle,
       format: "dxf",
       bytes: encode(cleanFile),
       savedAt: 1,
       exported: false,
-    };
+    });
     await app.start();
     app.recover();
     await tick();

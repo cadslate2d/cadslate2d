@@ -1,5 +1,11 @@
-import { expect, test } from "vitest";
-import { RELOAD_WAIT_MS, SlotAutosave, type SlotClaims, type SlotStorage } from "./autosave";
+import { expect, test, vi } from "vitest";
+import {
+  RELOAD_WAIT_MS,
+  SlotAutosave,
+  webLockClaims,
+  type SlotClaims,
+  type SlotStorage,
+} from "./autosave";
 import type { AutosaveRecord } from "./host-services";
 
 /** A browser: its storage, and who holds each slot. */
@@ -215,5 +221,31 @@ test("without locks, another tab's drawing is offered and never changed (#579)",
     expect(browser.names()).toEqual(["a", "saved"]);
     await a.autosave.save(drawing("a, changed"));
     expect((await b.autosave.load())?.name).toBe("a, changed");
+  }
+});
+
+test("without locks, an answer holds where the tab's storage refuses it (#579)", async () => {
+  const refuse = () => {
+    throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+  };
+  vi.stubGlobal("navigator", {});
+  vi.stubGlobal("sessionStorage", { getItem: () => null, setItem: refuse });
+  try {
+    for (const answer of ["adopt", "discard"] as const) {
+      const browser = new FakeBrowser();
+      browser.locks = false;
+      const a = open(browser);
+      await a.autosave.save(drawing("a"));
+      const b = new SlotAutosave(browser, webLockClaims);
+      expect((await b.load())?.name).toBe("a");
+      await b[answer]();
+      const offered = await b.load();
+      expect(offered, answer).toBeUndefined();
+      // What A draws next is another drawing.
+      await a.autosave.save(drawing("a, changed"));
+      expect((await b.load())?.name).toBe("a, changed");
+    }
+  } finally {
+    vi.unstubAllGlobals();
   }
 });
