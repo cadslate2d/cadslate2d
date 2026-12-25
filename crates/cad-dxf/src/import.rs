@@ -44,6 +44,8 @@ const BYTE_ORDER_MARK: &[u8] = b"\xEF\xBB\xBF";
 /// Records that follow another and are read with it: none, now that
 /// ATTRIB is read for its INSERT (#183).
 const SUBORDINATE_RECORDS: [&str; 0] = [];
+/// The group an embedded object begins with, up to the record's end.
+const EMBEDDED_OBJECT: i32 = 101;
 /// POLYLINE flag bits for 3D polylines, meshes, and polyface meshes.
 const POLYLINE_NOT_2D: i64 = 8 | 16 | 32 | 64;
 /// Polyline flag bit: closed.
@@ -1205,6 +1207,14 @@ impl<'a> Reader<'a> {
             // coordinates of their own, which are not the entity's
             // elevation: they are read from the raw groups alone.
             let mut own = false;
+            // An embedded object (101), which release 2018 puts after an
+            // MTEXT's, an ATTRIB's, or an ATTDEF's own groups, has the
+            // same codes with meanings of its own (#625).
+            let mut embedded = false;
+            // After an attribute's own marker, 71 says whether it has more
+            // lines than one and 72 is unknown: neither is the text's
+            // mirroring or justification, which come before it.
+            let mut attribute = false;
             while let Some(group) = next()? {
                 groups += 1;
                 if groups > self.limits.max_record_groups {
@@ -1224,7 +1234,10 @@ impl<'a> Reader<'a> {
                     raw.push((group.code, value.to_owned()));
                 }
                 own |= record.value == "MULTILEADER" && group.is(100, "AcDbMLeader");
-                if !own {
+                embedded |= group.code == EMBEDDED_OBJECT;
+                attribute |= group.is(100, "AcDbAttributeDefinition");
+                let of_the_attribute = attribute && matches!(group.code, 71 | 72);
+                if !own && !embedded && !of_the_attribute {
                     body.absorb(group)?;
                 }
             }
