@@ -16,7 +16,7 @@ use super::ltscale::display;
 use super::modify::selection_expected;
 use crate::log::sentence;
 use crate::partviews::{
-    GROUP, LAYERS, Projection, description, entities, ltscale_for, parse, size,
+    GROUP, LAYERS, Projection, description, entities, ltscale_for, parse_in, size,
 };
 use crate::views::draw_group_styled;
 use crate::{Command, CommandContext, CommandInput, OverlayItem, Prompt, Step};
@@ -228,7 +228,7 @@ impl Command for PartViewsCommand {
         self.state = match (self.state, input) {
             (State::How, CommandInput::Keyword(k)) if k == SELECT => State::Select,
             (State::How, CommandInput::Keyword(_) | CommandInput::Accept) => State::Json,
-            (State::Json, CommandInput::Text(text)) => match parse(&text) {
+            (State::Json, CommandInput::Text(text)) => match parse_in(&text, ctx.drawing.unit()) {
                 Ok(part) => self.checked(part, ctx, State::Json),
                 Err(why) => {
                     ctx.message(why);
