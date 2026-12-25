@@ -14,6 +14,7 @@
 
 use std::collections::HashMap;
 
+use cad_core::tolerance::{LinearTolerance, ParametricTolerance};
 use cad_core::{EntityId, LengthUnit, Point2, Vec2};
 use cad_document::{
     ArcEntity, AttributeDefinitionEntity, Axis, Block, BlockId, BlockReferenceEntity, BlockTable,
@@ -500,6 +501,8 @@ struct Pending {
     dropped: bool,
     /// Group 67: the entity is in paper space (#191).
     paper: bool,
+    /// Group 69: a viewport's number, 1 for the paper's own (#631).
+    viewport_number: Option<i64>,
     /// Group 5: the record's own handle, by which a leader names its
     /// note (#205).
     handle: Option<String>,
@@ -522,6 +525,7 @@ impl Default for Pending {
             mleader_style: None,
             dropped: false,
             paper: false,
+            viewport_number: None,
             handle: None,
             annotation: None,
             image_def: None,
@@ -532,6 +536,9 @@ impl Default for Pending {
 /// The header variables the drawing has settings for.
 #[derive(Debug, Default)]
 struct Header {
+    /// `$ACADMAINTVER` is there, which every program that writes layouts
+    /// writes but ours: a viewport numbered 1 is the paper's own (#631).
+    of_another_program: bool,
     current_layer: Option<String>,
     current_dim_style: Option<String>,
     /// `$TEXTSTYLE`: the style new texts take, by name (#221).
@@ -1066,6 +1073,7 @@ impl<'a> Reader<'a> {
                         self.declare_unit(code);
                     }
                 }
+                ("$ACADMAINTVER", _) => self.header.of_another_program = true,
                 ("$CLAYER", 8) => self.header.current_layer = Some(group.value.to_owned()),
                 ("$DIMSTYLE", 2) => self.header.current_dim_style = Some(group.value.to_owned()),
                 ("$TEXTSTYLE", 7) => {
@@ -2541,7 +2549,12 @@ impl<'a> Reader<'a> {
             let at = paper_blocks
                 .iter()
                 .position(|block| block.name.eq_ignore_ascii_case(&block_name));
-            let block = at.map(|at| paper_blocks.remove(at)).unwrap_or_default();
+            let mut block = at.map(|at| paper_blocks.remove(at)).unwrap_or_default();
+            // The first window of a layout an earlier version made was
+            // numbered 1, and may show the model at itself.
+            if !an_earlier_versions_own(&groups) {
+                self.leave_out_the_papers_own_viewport(&mut block.entities);
+            }
             let order = after(71).and_then(|v| v.parse().ok()).unwrap_or(0);
             kept.push((
                 order,
@@ -2565,7 +2578,8 @@ impl<'a> Reader<'a> {
         // A paper block no LAYOUT object names — an R12 file's, or a
         // file without an OBJECTS section — is a layout of its own when
         // something is on it, named like a writer would name it.
-        for block in paper_blocks {
+        for mut block in paper_blocks {
+            self.leave_out_the_papers_own_viewport(&mut block.entities);
             if block.entities.is_empty() && block.kept.is_empty() {
                 continue;
             }
@@ -2591,6 +2605,37 @@ impl<'a> Reader<'a> {
             ));
         }
         layouts
+    }
+
+    /// Takes out the viewport through which a paper is itself seen, which
+    /// programs write first and number 1 (69), and which is no window on
+    /// it (#631). A DWG has no numbers: there it is the first, when it
+    /// shows the paper at itself — the point at its centre its own, at one
+    /// to one. A file of ours to 0.4.0 numbered windows from 1, so that a 1
+    /// in it is the paper's only when it shows the paper so.
+    fn leave_out_the_papers_own_viewport(&mut self, entities: &mut PaperEntities) {
+        let mut viewports = entities
+            .iter()
+            .enumerate()
+            .filter_map(|(at, (entity, pending))| match entity {
+                Entity::Viewport(viewport) => Some((at, *viewport, pending.viewport_number)),
+                _ => None,
+            });
+        let own = viewports
+            .clone()
+            .find(|(.., number)| *number == Some(1))
+            .or_else(|| viewports.next().filter(|(.., number)| number.is_none()));
+        let Some((at, viewport, number)) = own else {
+            return;
+        };
+        let of_the_paper = LinearTolerance::DEFAULT
+            .around(&[viewport.center, viewport.view_center])
+            .coincident(viewport.center, viewport.view_center)
+            && ParametricTolerance::DEFAULT.eq(viewport.scale, 1.0);
+        if of_the_paper || (number.is_some() && self.header.of_another_program) {
+            entities.remove(at);
+            self.report.viewports -= 1;
+        }
     }
 
     /// A GROUP object as a group (#214): its name from its dictionary
@@ -3359,6 +3404,7 @@ struct RecordBody {
     view_center_y: Option<f64>,
     view_height: Option<f64>,
     status: Option<i64>,
+    viewport_number: Option<i64>,
 }
 
 impl RecordBody {
@@ -3494,6 +3540,7 @@ impl RecordBody {
             22 => self.view_center_y = Some(real(group)?),
             45 => self.view_height = Some(real(group)?),
             68 => self.status = group.value.trim().parse().ok(),
+            69 => self.viewport_number = group.value.trim().parse().ok(),
             420 => self.true_color = group.value.parse::<i64>().ok(),
             49 => self.elements.push(real(group)?),
             74 => self.has_shapes |= group.value.parse::<i64>().unwrap_or(0) != 0,
@@ -3533,6 +3580,7 @@ impl RecordBody {
         Pending {
             handle: self.handle.clone(),
             annotation: self.annotation.clone(),
+            viewport_number: self.viewport_number,
             image_def: None,
             layer: self.layer.clone().unwrap_or_else(|| Layer::ZERO.to_owned()),
             color: color.unwrap_or(Color::ByLayer),
