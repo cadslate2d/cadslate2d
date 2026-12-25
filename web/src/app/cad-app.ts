@@ -405,10 +405,16 @@ export class CadApp {
    */
   async start(): Promise<void> {
     this.#restoreSettings();
+    await this.#offerLeftBehind();
+  }
+
+  /** Offers the newest drawing a tab no longer open left behind; whether there was one. */
+  async #offerLeftBehind(): Promise<boolean> {
     const record = await this.#host.autosave.load().catch(() => undefined);
-    if (!record || record.exported) return;
+    if (!record) return false;
     this.#recoverable = record;
     this.#offerRecovery(record);
+    return true;
   }
 
   // ── settings (#186) ──
@@ -554,6 +560,8 @@ export class CadApp {
       record.losses ?? [],
     );
     this.loop.invalidate(dirty);
+    // One that cannot be read leaves the drawing as it was, like a file.
+    if ((dirty & Dirty.Scene) === 0) return;
     this.#document += 1;
     // A record from before the format was kept may be of a DWG: its file is
     // written back only when it is named as what would be written (#575).
@@ -562,16 +570,29 @@ export class CadApp {
       record.handle && isNamedAs(name, documentFormat)
         ? { name, handle: record.handle }
         : undefined;
-    // What was recovered is still unexported: it stays recoverable.
+    // What was recovered is still unexported: it stays recoverable, and is
+    // this tab's to keep from now on.
+    this.#cancelAutosave?.();
     this.#keptRevision = this.engine.uiState().revision;
+    void this.#host.autosave.adopt().catch(() => undefined);
   }
 
-  /** The kept drawing is not wanted: it goes, and the slot is free. */
+  /**
+   * The kept drawing is not wanted: it goes, and it alone — what was drawn
+   * under the offer is kept apart (#577). Another left behind is offered
+   * next; with none, a part that waited is drawn.
+   */
   discardRecovery(): void {
     if (!this.#failed) this.#dropOvertakenPart();
     this.#recoverable = undefined;
     this.ui.setRecovery(undefined);
-    void this.#host.autosave.clear().catch(() => undefined);
+    void this.#discardAndGoOn();
+  }
+
+  async #discardAndGoOn(): Promise<void> {
+    await this.#host.autosave.discard().catch(() => undefined);
+    if (this.#failed || (await this.#offerLeftBehind())) return;
+    this.#dropOvertakenPart();
     const part = this.#part;
     this.#part = undefined;
     if (part) this.openPart(part.runs);
@@ -618,7 +639,6 @@ export class CadApp {
     }, this.#autosaveDelay);
   }
 
-  /** Writes the drawing to the autosave slot; `exported` says a file holds it too. */
   /**
    * Keeps the drawing in the browser, `exported` when a file holds it. One
    * keep at a time (#407): the engine writes one snapshot at a time, so a
@@ -933,8 +953,8 @@ export class CadApp {
 
   /**
    * File › New (#245): an empty drawing, once unsaved work may go. Nothing
-   * is left to recover, so the kept drawing goes too, and there is no file
-   * to save back to.
+   * of it is left to recover, so what was kept of it goes too, and there is
+   * no file to save back to.
    */
   async #newDrawing(): Promise<void> {
     if (!this.#mayReplaceDrawing()) return;

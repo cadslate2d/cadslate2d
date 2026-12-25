@@ -54,12 +54,12 @@ export async function probeMainThread(text: string): Promise<MainThreadReport> {
     }
 
     const put = (bytes: Uint8Array) =>
-      indexedDbAutosave.save({ name: "probe.dxf", bytes, savedAt: Date.now(), exported: true });
+      indexedDbAutosave().save({ name: "probe.dxf", bytes, savedAt: Date.now(), exported: true });
     const timed = async (work: () => Promise<void>): Promise<Autosave> => {
       const start = performance.now();
       const watched = await withFrameWatch(work);
       const totalMs = performance.now() - start;
-      await indexedDbAutosave.clear();
+      await indexedDbAutosave().clear();
       return { totalMs, longestFrameGapMs: watched.gap };
     };
     const autosave = await timed(() => put(engine.snapshotFile("dxf")));

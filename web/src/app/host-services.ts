@@ -5,6 +5,7 @@
 import { type DocumentFormat } from "../cad/engine";
 import { browserPdfReader } from "../renderer/pdf-reader";
 import { browserPictureDecoder } from "../renderer/picture-decoder";
+import { SlotAutosave, webLockClaims, type SlotStorage } from "./autosave";
 import { countEvent, type Count } from "./counts";
 import type { PdfReader, PictureDecoder } from "./pictures";
 
@@ -73,11 +74,21 @@ export interface AutosaveRecord {
   readonly exported: boolean;
 }
 
-/** One slot of browser storage for the autosave. */
+/**
+ * Browser storage for the autosave: a slot for this tab's drawing, and those
+ * that tabs no longer open left behind (#577, #579).
+ */
 export interface AutosaveStore {
+  /** The newest drawing left behind that no file holds; it is this tab's to adopt or discard. */
   load(): Promise<AutosaveRecord | undefined>;
+  /** Keeps this tab's drawing, in place of what it kept before. */
   save(record: AutosaveRecord): Promise<void>;
+  /** Forgets this tab's drawing. */
   clear(): Promise<void>;
+  /** Makes what `load` gave this tab's drawing, in place of what it kept before. */
+  adopt(): Promise<void>;
+  /** Forgets what `load` gave. */
+  discard(): Promise<void>;
 }
 
 /** The look of the shell and the drawing area (DESIGN §7.1: theme is UI state). */
@@ -304,11 +315,10 @@ export function fileAccessForThisBrowser(): FileAccess {
     : downloadFiles;
 }
 
-// ── the autosave slot ──
+// ── the autosave's slots ──
 
 const DB_NAME = "cadslate2d";
 const AUTOSAVE_STORE = "autosave";
-const AUTOSAVE_KEY = "current";
 
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -339,16 +349,20 @@ async function autosaveTransaction<T>(
 }
 
 /**
- * The autosave in IndexedDB (ADR-0019): one record under one key, written
- * whole. Available on every browser's main thread, which the OPFS writable
- * stream is not; a 16 MB drawing is written in well under a frame's worth of
+ * The autosave in IndexedDB (ADR-0019): one record per slot, written whole.
+ * Available on every browser's main thread, which the OPFS writable stream
+ * is not; a 16 MB drawing is written in well under a frame's worth of
  * main-thread time. A file handle in the record survives the reload with it.
  */
-export const indexedDbAutosave: AutosaveStore = {
-  async load() {
+const indexedDbSlots: SlotStorage = {
+  async keys() {
+    const keys = await autosaveTransaction("readonly", (store) => store.getAllKeys());
+    return keys.filter((key) => typeof key === "string");
+  },
+  async get(key) {
     const stored = await autosaveTransaction<
       (AutosaveRecord & { readonly text?: string }) | undefined
-    >("readonly", (store) => store.get(AUTOSAVE_KEY));
+    >("readonly", (store) => store.get(key));
     if (!stored) return undefined;
     // A record kept before the snapshot was bytes holds the DXF as text.
     if (stored.bytes === undefined && typeof stored.text === "string") {
@@ -356,13 +370,20 @@ export const indexedDbAutosave: AutosaveStore = {
     }
     return stored;
   },
-  async save(record) {
-    await autosaveTransaction("readwrite", (store) => store.put(record, AUTOSAVE_KEY));
+  async put(key, record) {
+    await autosaveTransaction("readwrite", (store) => store.put(record, key));
   },
-  async clear() {
-    await autosaveTransaction("readwrite", (store) => store.delete(AUTOSAVE_KEY));
+  async delete(key) {
+    await autosaveTransaction("readwrite", (store) => store.delete(key));
   },
 };
+
+let autosave: AutosaveStore | undefined;
+/** This tab's autosave, made on first use, when there is a tab. */
+export function indexedDbAutosave(): AutosaveStore {
+  autosave ??= new SlotAutosave(indexedDbSlots, webLockClaims);
+  return autosave;
+}
 
 let chosenFiles: FileAccess | undefined;
 
@@ -421,7 +442,9 @@ export const browserHost: HostServices = {
     return window.confirm(message);
   },
 
-  autosave: indexedDbAutosave,
+  get autosave() {
+    return indexedDbAutosave();
+  },
   settings: localStorageSettings,
   pictures: browserPictureDecoder,
   pdf: browserPdfReader,
