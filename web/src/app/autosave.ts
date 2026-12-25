@@ -180,6 +180,9 @@ export class SlotAutosave implements AutosaveStore {
 const REMEMBERED_KEY = "cadslate2d.autosave-slots";
 const ANSWERED_KEY = "cadslate2d.autosave-answered";
 
+/** What this page has answered, by slot: storage may refuse to hold it, and the answer still stands. */
+const answers = new Map<string, number>();
+
 /**
  * Claims as Web Locks, which the browser lets go of when a page is gone,
  * however it went. A browser without them cannot say which tab is open: the
@@ -231,6 +234,7 @@ export const webLockClaims: SlotClaims = {
 
   // This tab's alone: what one tab is done with may be all another has.
   answered(slot, savedAt) {
+    if (answers.get(slot) === savedAt) return true;
     try {
       return sessionStorage.getItem(`${ANSWERED_KEY}.${slot}`) === String(savedAt);
     } catch {
@@ -239,10 +243,11 @@ export const webLockClaims: SlotClaims = {
   },
 
   answer(slot, savedAt) {
+    answers.set(slot, savedAt);
     try {
       sessionStorage.setItem(`${ANSWERED_KEY}.${slot}`, String(savedAt));
     } catch {
-      // Storage that refuses: it is offered again.
+      // Storage that refuses: it is offered again after a reload, and not before.
     }
   },
 };
