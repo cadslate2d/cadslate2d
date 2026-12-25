@@ -9,7 +9,7 @@
 use std::fmt;
 
 use cad_core::{EntityId, LengthUnit, Point2, Vec2};
-use cad_document::ImageDef;
+use cad_document::{ImageDef, Part};
 use cad_geometry::Transform;
 use cad_intent::{Answer, Compiled, Intent, Pick, Step, Targets};
 
@@ -564,21 +564,25 @@ impl Session {
                     };
                     self.submit_text(&text);
                 }
-                // Where an end, a centre, or a vertex is asked for, the
-                // pick is the point it is at: typed, as exact as a snap. One
-                // that is a part of an object is a part of the object named,
-                // whatever else has a part there (#593).
+                // An end, a centre, or a vertex a constraint holds is a
+                // part of the object named, whatever else has a part there
+                // (#593): the one nearest `near`, however far, or its first.
+                Step::Pick(pick) if self.asks_for_a_part() => {
+                    let id = self.entity_id(operation, pick.id)?;
+                    let at = match pick.near {
+                        Some(near) => drawn(Point2::new(near[0], near[1])),
+                        None => self.first_part(id),
+                    };
+                    self.take_named(id, at);
+                }
+                // Where another point is asked for, the pick is the point it
+                // is at: typed, as exact as a snap.
                 Step::Pick(pick) if self.expected().kind == InputKind::Point => {
                     let at = match pick.near {
                         Some(near) => drawn(Point2::new(near[0], near[1])),
                         None => self.pick_point(operation, pick, scale, place.offset)?,
                     };
-                    let id = self.entity_id(operation, pick.id)?;
-                    if self.asks_for_a_part() {
-                        self.take_named(id, at);
-                    } else {
-                        self.submit_text(&format_answer(&Answer::Point(at), 1.0));
-                    }
+                    self.submit_text(&format_answer(&Answer::Point(at), 1.0));
                 }
                 // The object named, and no other the point is on as well: a
                 // corner is two lines' (#593).
@@ -697,6 +701,17 @@ impl Session {
         } else {
             Err(RunError::UnknownEntity { operation, id })
         }
+    }
+
+    /// Where the first of the points a constraint may hold on `id` is: a
+    /// line's or an arc's start, a circle's centre, a polyline's first
+    /// vertex, a point itself. An object with none is refused by the command
+    /// wherever it is picked.
+    fn first_part(&self, id: EntityId) -> Point2 {
+        self.drawing()
+            .entity(id)
+            .and_then(|entity| Part::points_of(entity).first()?.position_on(entity))
+            .unwrap_or(Point2::ORIGIN)
     }
 
     /// Where a pick lands: the object's point nearest `near`, or the start

@@ -2,8 +2,10 @@
 //! catalogue makes the drawing a user typing the same would make; what
 //! cannot run is refused typed; any valid document runs without a panic.
 
-use cad_core::{EntityId, Point2};
-use cad_document::{CircleEntity, Entity, LineEntity, Part, Reference};
+use cad_core::{EntityId, Point2, Vec2};
+use cad_document::{
+    CircleEntity, EllipseEntity, Entity, LineEntity, Part, PointEntity, PolylineEntity, Reference,
+};
 use cad_intent::{COMMANDS, Intent, VERSION, parse};
 use proptest::prelude::*;
 
@@ -451,6 +453,77 @@ fn a_constraint_on_a_point_holds_the_object_named() {
         h.session.run_intent(&document(operation)).unwrap();
         assert_eq!(held(&h), references, "{operation}");
     }
+
+    // The part is the object's own, whatever the zoom: a point, which has no
+    // curve; the centre of a circle far wider than the pick box, by itself
+    // or by a point nowhere near it; the nearest vertex, and the first.
+    let parts = [
+        (Entity::from(PointEntity::new(p(7.0, 9.0))), "", Part::Point),
+        (PointEntity::new(p(7.0, 9.0)).into(), "[7, 9]", Part::Point),
+        (CircleEntity::new(p(0.0, 0.0), 5e3).into(), "", Part::Center),
+        (
+            CircleEntity::new(p(0.0, 0.0), 5e3).into(),
+            "[5000, 0]",
+            Part::Center,
+        ),
+        (
+            LineEntity::new(p(0.0, 0.0), p(100.0, 0.0)).into(),
+            "",
+            Part::Start,
+        ),
+        (
+            LineEntity::new(p(0.0, 0.0), p(100.0, 0.0)).into(),
+            "[70, 0]",
+            Part::End,
+        ),
+        (
+            PolylineEntity::new(vec![p(0.0, 0.0), p(100.0, 0.0), p(100.0, 80.0)], false).into(),
+            "[90, 60]",
+            Part::Vertex(2),
+        ),
+        (
+            PolylineEntity::new(vec![p(0.0, 0.0), p(100.0, 0.0), p(100.0, 80.0)], false).into(),
+            "",
+            Part::Vertex(0),
+        ),
+    ];
+    for (entity, near, expected) in parts {
+        let near = if near.is_empty() {
+            String::new()
+        } else {
+            format!(r#", "near": {near}"#)
+        };
+        let mut h = Harness::with_entities([entity.clone()]);
+        h.session
+            .run_intent(&document(&format!(
+                r#"{{"op": "constrain", "relation": "fix", "first": {{"id": 1{near}}}}}"#
+            )))
+            .unwrap_or_else(|e| panic!("{entity:?}{near}: {e:?}"));
+        assert_eq!(held(&h), [part(1, expected)], "{entity:?}{near}");
+    }
+
+    // A point joined to a circle's centre, neither with `near`.
+    let mut h = Harness::with_entities([
+        Entity::from(PointEntity::new(p(500.0, 0.0))),
+        CircleEntity::new(p(0.0, 0.0), 300.0).into(),
+    ]);
+    h.session
+        .run_intent(&document(
+            r#"{"op": "constrain", "relation": "coincident", "first": {"id": 1}, "second": {"id": 2}}"#,
+        ))
+        .unwrap();
+    assert_eq!(held(&h), [part(1, Part::Point), part(2, Part::Center)]);
+
+    // One with no such part says so.
+    let mut h =
+        Harness::with_entities([EllipseEntity::new(p(0.0, 0.0), Vec2::new(40.0, 0.0), 0.5).into()]);
+    let outcome = h.session.run_intent(&document(
+        r#"{"op": "constrain", "relation": "fix", "first": {"id": 1}}"#,
+    ));
+    assert!(
+        matches!(outcome, Err(RunError::Refused { operation: 0, .. })),
+        "{outcome:?}"
+    );
 
     // The object named is on a layer that is locked, or off: refused, and
     // the one that is there is not taken in its place.

@@ -340,7 +340,7 @@ impl Command for DimConstraintCommand {
                 }
             }
             (State::Picking { mut references }, CommandInput::Point(at)) if self.wants_points() => {
-                match point_near(ctx, at, None, &references) {
+                match point_near(ctx, at, &references) {
                     Some(reference) => references.push(reference),
                     None => ctx.message("No end, centre, or vertex there."),
                 }
