@@ -697,3 +697,37 @@ fn a_wipeout_in_a_block_is_written_in_every_version() {
         assert_eq!(block_kinds(&theirs), expected, "{version:?}");
     }
 }
+
+/// #627: what a DWG loses of a block is named before the save, as what it
+/// loses of the model is.
+#[test]
+fn an_image_and_a_fitted_spline_in_a_block_are_named_lost() {
+    let path = root().join("test-data/dxf/valid/image-embedded.dxf");
+    let mut drawing = cad_dxf::import(&fs::read(path).unwrap()).unwrap().drawing;
+    let mut spline = SplineEntity::through(&[
+        Point2::new(0.0, 0.0),
+        Point2::new(10.0, 5.0),
+        Point2::new(20.0, -3.0),
+    ])
+    .unwrap();
+    spline.control[1] = Point2::new(11.0, 6.0);
+    let mut tx = drawing.transaction();
+    tx.insert(Entity::Spline(spline)).unwrap();
+    tx.commit();
+    let drawing = in_a_block(drawing);
+    for version in VERSIONS {
+        let losses = cad_dwg::export_losses(&drawing, version);
+        for named in [
+            "1 spline with control points of their own",
+            "1 image is not written",
+        ] {
+            assert!(
+                losses.iter().any(|loss| loss.starts_with(named)),
+                "{losses:?}"
+            );
+        }
+        let bytes = cad_dwg::export(&drawing, version).unwrap();
+        let back = cad_dwg::import(&bytes).unwrap().drawing;
+        assert!(!block_kinds(&back).contains(&"Image"), "{version:?}");
+    }
+}
