@@ -11,7 +11,7 @@ The writer's output is not a fixture: `crates/cad-dwg/tests/writer.rs` writes ev
 
 ## valid/
 
-Every valid fixture is written by an independent writer, acadrust 0.6.5, from a DXF fixture under [`test-data/dxf/valid/`](../dxf/README.md), in the three versions, by `crates/cad-dwg/examples/fixtures.rs`:
+Every valid fixture but those named below is written by an independent writer, acadrust 0.6.5, from a DXF fixture under [`test-data/dxf/valid/`](../dxf/README.md), in the three versions, by `crates/cad-dwg/examples/fixtures.rs`:
 
 ```bash
 cargo run -p cad-dwg --example fixtures -- minimal-line ezdxf-r2010-mixed-content
@@ -44,6 +44,12 @@ Three fixtures are crafted from `ezdxf-r2010-draw-order.AC1015.dwg` by rewriting
 | `crafted-proxy-entity.AC1015.dwg` | The `WIPEOUT` entity's type rewritten to `0x1F2`, a proxy entity: reported by its kind, never guessed at. |
 | `crafted-unknown-class.AC1015.dwg` | The same entity's type rewritten to 999, a class the drawing does not define: reported, never guessed at. |
 | `crafted-mline-entity.AC1015.dwg` | The same entity's type rewritten to `0x2F`, an `MLINE`, a fixed type this crate does not decode: reported as `MLINE` (#314). |
+
+Three were saved by this program's own version 0.4.0 (commit 2122439), which a later one cannot write again; not to be regenerated:
+
+| File | What it covers |
+| --- | --- |
+| `cadslate-0.4.0-window-at-itself.AC1015.dwg`, `….AC1018.dwg`, `….AC1021.dwg` | `ezdxf-r2010-layouts.dxf` opened in that version, every viewport it read erased, and one window drawn on `Bordered` that shows the model at itself, at 1:1. That version wrote no viewport for the paper, so the first on the sheet is a window (#631, [ADR-0044](../../docs/adr/0044-where-a-layouts-paper-lies.md)). |
 
 ## malformed/
 

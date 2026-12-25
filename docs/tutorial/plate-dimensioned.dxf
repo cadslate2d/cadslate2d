@@ -49,7 +49,7 @@ $EXTMAX
   9
 $HANDSEED
   5
-74
+75
   0
 ENDSEC
   0
@@ -759,9 +759,111 @@ AcDbBlockBegin
   1
 
   0
-ENDBLK
+VIEWPORT
   5
 2A
+330
+9
+100
+AcDbEntity
+ 67
+1
+  8
+0
+100
+AcDbViewport
+ 10
+210.0
+ 20
+148.5
+ 30
+0.0
+ 40
+420.0
+ 41
+297.0
+ 68
+1
+ 69
+1
+ 12
+210.0
+ 22
+148.5
+ 13
+0.0
+ 23
+0.0
+ 14
+0.5
+ 24
+0.5
+ 15
+0.5
+ 25
+0.5
+ 16
+0.0
+ 26
+0.0
+ 36
+1.0
+ 17
+0.0
+ 27
+0.0
+ 37
+0.0
+ 42
+50.0
+ 43
+0.0
+ 44
+0.0
+ 45
+297.0
+ 50
+0.0
+ 51
+0.0
+ 72
+1000
+ 90
+32768
+  1
+
+281
+0
+ 71
+1
+ 74
+0
+110
+0.0
+120
+0.0
+130
+0.0
+111
+1.0
+121
+0.0
+131
+0.0
+112
+0.0
+122
+1.0
+132
+0.0
+ 79
+0
+146
+0.0
+  0
+ENDBLK
+  5
+2B
 330
 9
 100
@@ -773,7 +875,7 @@ AcDbBlockEnd
   0
 BLOCK
   5
-2B
+2C
 330
 A
 100
@@ -799,7 +901,7 @@ AcDbBlockBegin
   0
 LINE
   5
-2C
+2D
 330
 A
 100
@@ -823,7 +925,7 @@ AcDbLine
   0
 LINE
   5
-2D
+2E
 330
 A
 100
@@ -847,7 +949,7 @@ AcDbLine
   0
 LINE
   5
-2E
+2F
 330
 A
 100
@@ -871,7 +973,7 @@ AcDbLine
   0
 LWPOLYLINE
   5
-2F
+30
 330
 A
 100
@@ -899,7 +1001,7 @@ AcDbPolyline
   0
 LWPOLYLINE
   5
-30
+31
 330
 A
 100
@@ -927,7 +1029,7 @@ AcDbPolyline
   0
 TEXT
   5
-31
+32
 330
 A
 100
@@ -959,7 +1061,7 @@ AcDbText
   0
 ENDBLK
   5
-32
+33
 330
 A
 100
@@ -971,7 +1073,7 @@ AcDbBlockEnd
   0
 BLOCK
   5
-33
+34
 330
 B
 100
@@ -997,7 +1099,7 @@ AcDbBlockBegin
   0
 LINE
   5
-34
+35
 330
 B
 100
@@ -1021,7 +1123,7 @@ AcDbLine
   0
 LINE
   5
-35
+36
 330
 B
 100
@@ -1045,7 +1147,7 @@ AcDbLine
   0
 LINE
   5
-36
+37
 330
 B
 100
@@ -1069,7 +1171,7 @@ AcDbLine
   0
 LWPOLYLINE
   5
-37
+38
 330
 B
 100
@@ -1097,7 +1199,7 @@ AcDbPolyline
   0
 LWPOLYLINE
   5
-38
+39
 330
 B
 100
@@ -1125,7 +1227,7 @@ AcDbPolyline
   0
 TEXT
   5
-39
+3A
 330
 B
 100
@@ -1159,7 +1261,7 @@ AcDbText
   0
 ENDBLK
   5
-3A
+3B
 330
 B
 100
@@ -1171,7 +1273,7 @@ AcDbBlockEnd
   0
 BLOCK
   5
-3B
+3C
 330
 C
 100
@@ -1197,7 +1299,7 @@ AcDbBlockBegin
   0
 LINE
   5
-3C
+3D
 330
 C
 100
@@ -1221,7 +1323,7 @@ AcDbLine
   0
 LINE
   5
-3D
+3E
 330
 C
 100
@@ -1245,7 +1347,7 @@ AcDbLine
   0
 LINE
   5
-3E
+3F
 330
 C
 100
@@ -1269,7 +1371,7 @@ AcDbLine
   0
 LWPOLYLINE
   5
-3F
+40
 330
 C
 100
@@ -1297,7 +1399,7 @@ AcDbPolyline
   0
 LWPOLYLINE
   5
-40
+41
 330
 C
 100
@@ -1325,7 +1427,7 @@ AcDbPolyline
   0
 TEXT
   5
-41
+42
 330
 C
 100
@@ -1357,7 +1459,7 @@ AcDbText
   0
 ENDBLK
   5
-42
+43
 330
 C
 100
@@ -1369,7 +1471,7 @@ AcDbBlockEnd
   0
 BLOCK
   5
-43
+44
 330
 D
 100
@@ -1395,7 +1497,7 @@ AcDbBlockBegin
   0
 LINE
   5
-44
+45
 330
 D
 100
@@ -1419,7 +1521,7 @@ AcDbLine
   0
 LINE
   5
-45
+46
 330
 D
 100
@@ -1443,7 +1545,7 @@ AcDbLine
   0
 LINE
   5
-46
+47
 330
 D
 100
@@ -1467,7 +1569,7 @@ AcDbLine
   0
 LWPOLYLINE
   5
-47
+48
 330
 D
 100
@@ -1495,7 +1597,7 @@ AcDbPolyline
   0
 LWPOLYLINE
   5
-48
+49
 330
 D
 100
@@ -1523,7 +1625,7 @@ AcDbPolyline
   0
 TEXT
   5
-49
+4A
 330
 D
 100
@@ -1557,7 +1659,7 @@ AcDbText
   0
 ENDBLK
   5
-4A
+4B
 330
 D
 100
@@ -1569,7 +1671,7 @@ AcDbBlockEnd
   0
 BLOCK
   5
-4B
+4C
 330
 E
 100
@@ -1595,7 +1697,7 @@ AcDbBlockBegin
   0
 LINE
   5
-4C
+4D
 330
 E
 100
@@ -1619,7 +1721,7 @@ AcDbLine
   0
 LWPOLYLINE
   5
-4D
+4E
 330
 E
 100
@@ -1647,7 +1749,7 @@ AcDbPolyline
   0
 TEXT
   5
-4E
+4F
 330
 E
 100
@@ -1681,7 +1783,7 @@ AcDbText
   0
 ENDBLK
   5
-4F
+50
 330
 E
 100
@@ -1693,7 +1795,7 @@ AcDbBlockEnd
   0
 BLOCK
   5
-50
+51
 330
 F
 100
@@ -1719,7 +1821,7 @@ AcDbBlockBegin
   0
 LINE
   5
-51
+52
 330
 F
 100
@@ -1743,7 +1845,7 @@ AcDbLine
   0
 LWPOLYLINE
   5
-52
+53
 330
 F
 100
@@ -1771,7 +1873,7 @@ AcDbPolyline
   0
 TEXT
   5
-53
+54
 330
 F
 100
@@ -1805,7 +1907,7 @@ AcDbText
   0
 ENDBLK
   5
-54
+55
 330
 F
 100
@@ -1817,7 +1919,7 @@ AcDbBlockEnd
   0
 BLOCK
   5
-55
+56
 330
 10
 100
@@ -1843,30 +1945,6 @@ AcDbBlockBegin
   0
 LINE
   5
-56
-330
-10
-100
-AcDbEntity
-  8
-Notes
-100
-AcDbLine
- 10
-150.0
- 20
--0.625
- 30
-0.0
- 11
-150.0
- 21
--10.250000000000007
- 31
-0.0
-  0
-LINE
-  5
 57
 330
 10
@@ -1877,6 +1955,30 @@ Notes
 100
 AcDbLine
  10
+150.0
+ 20
+-0.625
+ 30
+0.0
+ 11
+150.0
+ 21
+-10.250000000000007
+ 31
+0.0
+  0
+LINE
+  5
+58
+330
+10
+100
+AcDbEntity
+  8
+Notes
+100
+AcDbLine
+ 10
 156.0
  20
 -0.625
@@ -1891,7 +1993,7 @@ AcDbLine
   0
 LINE
   5
-58
+59
 330
 10
 100
@@ -1915,7 +2017,7 @@ AcDbLine
   0
 LWPOLYLINE
   5
-59
+5A
 330
 10
 100
@@ -1943,7 +2045,7 @@ AcDbPolyline
   0
 LWPOLYLINE
   5
-5A
+5B
 330
 10
 100
@@ -1971,7 +2073,7 @@ AcDbPolyline
   0
 TEXT
   5
-5B
+5C
 330
 10
 100
@@ -2003,7 +2105,7 @@ AcDbText
   0
 ENDBLK
   5
-5C
+5D
 330
 10
 100
@@ -2021,7 +2123,7 @@ ENTITIES
   0
 LWPOLYLINE
   5
-5D
+5E
 330
 8
 100
@@ -2077,7 +2179,7 @@ AcDbPolyline
   0
 CIRCLE
   5
-5E
+5F
 330
 8
 100
@@ -2097,7 +2199,7 @@ AcDbCircle
   0
 CIRCLE
   5
-5F
+60
 330
 8
 100
@@ -2117,7 +2219,7 @@ AcDbCircle
   0
 CIRCLE
   5
-60
+61
 330
 8
 100
@@ -2137,7 +2239,7 @@ AcDbCircle
   0
 CIRCLE
   5
-61
+62
 330
 8
 100
@@ -2157,7 +2259,7 @@ AcDbCircle
   0
 CIRCLE
   5
-62
+63
 330
 8
 100
@@ -2177,7 +2279,7 @@ AcDbCircle
   0
 LINE
   5
-63
+64
 330
 8
 100
@@ -2201,7 +2303,7 @@ AcDbLine
   0
 LINE
   5
-64
+65
 330
 8
 100
@@ -2225,7 +2327,7 @@ AcDbLine
   0
 DIMENSION
   5
-65
+66
 330
 8
 100
@@ -2277,7 +2379,7 @@ AcDbRotatedDimension
   0
 DIMENSION
   5
-66
+67
 330
 8
 100
@@ -2329,7 +2431,7 @@ AcDbRotatedDimension
   0
 DIMENSION
   5
-67
+68
 330
 8
 100
@@ -2381,7 +2483,7 @@ AcDbRotatedDimension
   0
 DIMENSION
   5
-68
+69
 330
 8
 100
@@ -2433,7 +2535,7 @@ AcDbRotatedDimension
   0
 DIMENSION
   5
-69
+6A
 330
 8
 100
@@ -2477,7 +2579,7 @@ AcDbDiametricDimension
   0
 DIMENSION
   5
-6A
+6B
 330
 8
 100
@@ -2523,7 +2625,7 @@ AcDbDiametricDimension
   0
 LEADER
   5
-6B
+6C
 330
 8
 100
@@ -2563,11 +2665,11 @@ Standard
  30
 0.0
 340
-6C
+6D
   0
 MTEXT
   5
-6C
+6D
 330
 8
 100
@@ -2593,7 +2695,7 @@ AcDbMText
   0
 LWPOLYLINE
   5
-6D
+6E
 330
 8
 100
@@ -2625,7 +2727,7 @@ AcDbPolyline
   0
 LINE
   5
-6E
+6F
 330
 8
 100
@@ -2649,7 +2751,7 @@ AcDbLine
   0
 LINE
   5
-6F
+70
 330
 8
 100
@@ -2673,7 +2775,7 @@ AcDbLine
   0
 HATCH
   5
-70
+71
 330
 8
 100
@@ -2757,7 +2859,7 @@ ANSI31
   0
 HATCH
   5
-71
+72
 330
 8
 100
@@ -2841,7 +2943,7 @@ ANSI31
   0
 DIMENSION
   5
-72
+73
 330
 8
 100
@@ -2893,7 +2995,7 @@ AcDbRotatedDimension
   0
 TEXT
   5
-73
+74
 330
 8
 100
@@ -3242,6 +3344,8 @@ Layout1
 1
 330
 9
+331
+2A
   0
 ENDSEC
   0

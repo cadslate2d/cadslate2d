@@ -901,12 +901,11 @@ fn the_papers_own_viewport_is_no_window_and_is_written_before_them() {
     assert_eq!((window[0].width, window[0].height), (300.0, 200.0));
     assert_eq!(window[0].view_center, Point2::new(500.0, 250.0));
 
+    // Each paper has its own, the two with no windows as well, which its
+    // LAYOUT names as active (331).
     let text = export(drawing);
-    assert_eq!(viewport_numbers(&text), ["1", "2"]);
-    // The LAYOUT's active viewport (331) is the paper's own.
-    let own = text.split("\n  0\nVIEWPORT\n  5\n").nth(1).unwrap();
-    let own = own.lines().next().unwrap();
-    assert!(text.contains(&format!("\n331\n{own}\n")));
+    assert_eq!(viewport_numbers(&text), ["1", "1", "1", "2"]);
+    assert_eq!(active_viewports(&text), papers_own_viewports(&text));
     let back = cad_dxf::import(text.as_bytes()).unwrap().drawing;
     assert_eq!(windows(&back, "Bordered"), window);
 
@@ -944,9 +943,75 @@ fn a_window_an_earlier_version_numbered_1_is_still_a_window() {
     );
     // Written now, it is the second, and read back it is there.
     let text = export(&drawing);
-    assert_eq!(viewport_numbers(&text), ["1", "2"]);
+    assert_eq!(viewport_numbers(&text), ["1", "2", "1"]);
     let back = cad_dxf::import(text.as_bytes()).unwrap().drawing;
     assert_eq!(windows(&back, "Sheet"), window);
+
+    // So is one on a layout that version read from another program's file,
+    // whose margins are not the ones it wrote on its own: nothing in the
+    // file says the window is the paper's.
+    let imported = at_itself.replace("\n 40\n7.5\n 41\n20.0\n", "\n 40\n10.0\n 41\n10.0\n");
+    assert_ne!(imported, at_itself);
+    let import = cad_dxf::import(imported.as_bytes()).unwrap();
+    assert_eq!(windows(&import.drawing, "Sheet"), window);
+    assert_eq!(import.report.viewports, 1);
+}
+
+/// The handles of the viewports numbered 1 in a file, in its order.
+fn papers_own_viewports(text: &str) -> Vec<&str> {
+    text.split("\n  0\nVIEWPORT\n  5\n")
+        .skip(1)
+        .filter(|record| record.split_once("\n 69\n").unwrap().1.starts_with("1\n"))
+        .map(|record| record.lines().next().unwrap())
+        .collect()
+}
+
+/// The active viewport (331) of each LAYOUT in a file that names one.
+fn active_viewports(text: &str) -> Vec<&str> {
+    text.split("\n  0\nLAYOUT\n")
+        .skip(1)
+        .filter_map(|record| {
+            let record = record.split("\n  0\n").next().unwrap();
+            let (_, rest) = record.split_once("\n331\n")?;
+            rest.lines().next()
+        })
+        .collect()
+}
+
+/// #631: every paper has a viewport of its own, numbered 1 and named by its
+/// LAYOUT, with no window on it, with nothing on it, and in a drawing with
+/// no layout, whose file has an empty `Layout1`. Read back it is nothing.
+#[test]
+fn a_paper_with_no_windows_is_written_with_its_own_viewport() {
+    let line = |x: f64| LineEntity::new(Point2::ORIGIN, Point2::new(x, 0.0));
+    let mut titled = Drawing::from_entities([line(100.0).into()]);
+    let mut tx = titled.transaction();
+    let sheet = tx.add_layout(Layout::named("Title")).unwrap();
+    tx.insert_in(sheet, line(50.0)).unwrap();
+    tx.add_layout(Layout::named("Bare")).unwrap();
+    tx.commit();
+    let plain = Drawing::from_entities([line(100.0).into()]);
+    for (drawing, papers) in [(titled, 2), (plain, 1)] {
+        let text = export(&drawing);
+        assert_eq!(viewport_numbers(&text), vec!["1"; papers]);
+        let own = papers_own_viewports(&text);
+        assert_eq!(own.len(), papers);
+        assert_eq!(active_viewports(&text), own);
+        // Straight down, each coordinate said once: a reader may take the
+        // first of two.
+        let (_, record) = text.split_once("\n100\nAcDbViewport\n").unwrap();
+        let record = record.split("\n  0\n").next().unwrap();
+        assert!(record.contains("\n 16\n0.0\n 26\n0.0\n 36\n1.0\n"));
+        let mut codes: Vec<&str> = record.lines().step_by(2).collect();
+        let written = codes.len();
+        codes.sort_unstable();
+        codes.dedup();
+        assert_eq!(codes.len(), written, "a group written twice");
+        let back = cad_dxf::import(text.as_bytes()).unwrap();
+        assert_eq!(back.report.viewports, 0);
+        assert_eq!(back.drawing.len(), drawing.len());
+        assert_eq!(export(&back.drawing), text, "stable on the second pass");
+    }
 }
 
 /// Whether two areas are one, to a rounding of the units they were in.

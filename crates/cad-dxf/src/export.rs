@@ -42,9 +42,13 @@ const CODEPAGE: &str = "ANSI_1252";
 const MTEXT_PIECE: usize = 250;
 /// The width-to-height ratio of the viewport that opens on the drawing.
 const VIEW_ASPECT: f64 = 1.5;
+/// The bit of a VIEWPORT's status (90) the format has always set. We set
+/// it on a paper's own viewport alone, and our versions to 0.4.0 on none,
+/// which is how the reader tells the two where there is no number (#631).
+pub(crate) const VIEWPORT_ENABLED: i64 = 0x8000;
 
 /// A record's handle: a hexadecimal number unique in the file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Handle(u64);
 
 impl Handle {
@@ -474,8 +478,7 @@ impl Export {
             dimensions_named: 0,
             paper: false,
             viewports_written: 0,
-            active_viewport: None,
-            viewport_links: HashMap::new(),
+            own_viewports: HashMap::new(),
             grouped: HashSet::new(),
             member_handles: HashMap::new(),
             group_handles,
@@ -608,8 +611,7 @@ impl Export {
             dimensions_named: 0,
             paper: false,
             viewports_written: 0,
-            active_viewport: None,
-            viewport_links: HashMap::new(),
+            own_viewports: HashMap::new(),
             grouped: HashSet::new(),
             member_handles: HashMap::new(),
             group_handles: Vec::new(),
@@ -701,14 +703,11 @@ struct Writer {
     /// Inside a layout's paper block: every entity is flagged as paper (67).
     paper: bool,
     /// VIEWPORT records written in the current paper block: the next
-    /// one's number (69), and the handle of the first, which the LAYOUT
-    /// names as its active viewport (331).
+    /// one's number (69).
     viewports_written: usize,
-    active_viewport: Option<Handle>,
-    /// The viewport a kept LAYOUT names as active (331), by the handle
-    /// the file gave it, to the handle of the first viewport written in
-    /// the layout's block (#192).
-    viewport_links: HashMap<String, Handle>,
+    /// The paper's own viewport written in each paper block, by the
+    /// block's record: the one its LAYOUT names as active (331).
+    own_viewports: HashMap<Handle, Handle>,
     /// The entities some group holds, and the handles they were written
     /// under, which their GROUP objects name (#214).
     grouped: HashSet<EntityId>,
@@ -1388,13 +1387,10 @@ impl Writer {
             |_| {},
         );
         if structure.sheets.is_empty() {
-            self.block(
-                "*Paper_Space",
-                Point2::ORIGIN,
-                0,
-                structure.paper_space,
-                |_| {},
-            );
+            let (record, layout) = (structure.paper_space, Layout::named("Layout1"));
+            self.paper_block("*Paper_Space", record, |w| {
+                w.papers_own_viewport(&layout, record, drawing);
+            });
         }
         // Each layout's paper block (#191): its entities, flagged as
         // paper (67), then the records kept on it as the file held them.
@@ -1402,20 +1398,11 @@ impl Writer {
             let Some(layout) = drawing.layouts().get(sheet.id) else {
                 continue;
             };
-            self.paper = true;
-            self.viewports_written = 0;
-            self.active_viewport = None;
-            self.block(&sheet.block_name, Point2::ORIGIN, 0, sheet.record, |w| {
+            self.paper_block(&sheet.block_name, sheet.record, |w| {
                 // The paper's own viewport goes before the windows on it,
-                // for a reader takes the first, numbered 1, for it (#631).
-                let has_windows = records_in(drawing, sheet.id).into_iter().any(|id| {
-                    drawing
-                        .record(id)
-                        .is_some_and(|record| matches!(&*record.entity, Entity::Viewport(_)))
-                });
-                if has_windows {
-                    w.papers_own_viewport(layout, sheet.record, drawing);
-                }
+                // for a reader takes the first, numbered 1, for it (#631);
+                // a paper with no windows has one too.
+                w.papers_own_viewport(layout, sheet.record, drawing);
                 for id in records_in(drawing, sheet.id) {
                     if let Some(record) = drawing.record(id) {
                         w.record_of(id, record, sheet.record, drawing);
@@ -1432,15 +1419,6 @@ impl Writer {
                     );
                 }
             });
-            self.paper = false;
-            let active = layout
-                .kept
-                .iter()
-                .find(|(code, _)| *code == 331)
-                .map(|(_, old)| old.trim().to_uppercase());
-            if let (Some(old), Some(handle)) = (active, self.active_viewport.take()) {
-                self.viewport_links.insert(old, handle);
-            }
         }
         let user = drawing
             .blocks()
@@ -1453,6 +1431,14 @@ impl Writer {
                 }
             });
         }
+    }
+
+    /// The block of a layout's paper, its entities flagged as paper (67).
+    fn paper_block(&mut self, name: &str, record: Handle, content: impl FnOnce(&mut Self)) {
+        self.paper = true;
+        self.viewports_written = 0;
+        self.block(name, Point2::ORIGIN, 0, record, content);
+        self.paper = false;
     }
 
     fn block(
@@ -1839,11 +1825,6 @@ impl Writer {
         self.point(10, point.position);
     }
 
-    /// A VIEWPORT (#192): its frame on paper — centre (10, 20), width
-    /// (40), height (41) — on or off (68), its number (69) in the order
-    /// written, the model point at its centre (12, 22), and the height of
-    /// the model's view (45); the rest as every writer lays it out: a view
-    /// straight down, no twist, no lens, no UCS.
     /// The viewport through which a layout's paper is itself seen: the
     /// sheet, at one to one, about its own centre.
     fn papers_own_viewport(&mut self, layout: &Layout, owner: Handle, drawing: &Drawing) {
@@ -1855,28 +1836,41 @@ impl Writer {
             owner,
             drawing,
         );
+        self.own_viewports.insert(owner, self.handles.last());
     }
 
+    /// A VIEWPORT (#192): its frame on paper — centre (10, 20), width
+    /// (40), height (41) — on or off (68), its number (69) in the order
+    /// written, the model point at its centre (12, 22), and the height of
+    /// the model's view (45); the rest as every writer lays it out: a view
+    /// straight down, no twist, no lens, no UCS. The first on a paper is
+    /// the paper's own, and its status (90) is what tells it in a DWG,
+    /// which has no numbers.
     fn viewport_entity(&mut self, viewport: &ViewportEntity) {
         self.viewports_written += 1;
-        if self.active_viewport.is_none() {
-            self.active_viewport = Some(self.handles.last());
-        }
+        let own = self.paper && self.viewports_written == 1;
         self.group(100, "AcDbViewport");
         self.point(10, viewport.center);
-        self.real(30, 0.0);
         self.real(40, viewport.width);
         self.real(41, viewport.height);
         self.int(68, if viewport.on { 1 } else { 0 });
         self.int(69, self.viewports_written as i64);
-        self.point(12, viewport.view_center);
-        self.point(13, Point2::ORIGIN);
-        self.point(14, Point2::new(0.5, 0.5));
-        self.point(15, Point2::new(0.5, 0.5));
-        self.point(16, Point2::ORIGIN);
-        self.real(36, 1.0);
+        // The view's centre, the snap base, and the spacings of the snap and
+        // the grid are points of the view's plane, with no Z.
+        for (code, point) in [
+            (12, viewport.view_center),
+            (13, Point2::ORIGIN),
+            (14, Point2::new(0.5, 0.5)),
+            (15, Point2::new(0.5, 0.5)),
+        ] {
+            self.real(code, point.x);
+            self.real(code + 10, point.y);
+        }
+        // The view's direction: straight down.
+        for (code, value) in [(16, 0.0), (26, 0.0), (36, 1.0)] {
+            self.real(code, value);
+        }
         self.point(17, Point2::ORIGIN);
-        self.real(37, 0.0);
         self.real(42, 50.0);
         self.real(43, 0.0);
         self.real(44, 0.0);
@@ -1884,17 +1878,14 @@ impl Writer {
         self.real(50, 0.0);
         self.real(51, 0.0);
         self.int(72, 1000);
-        self.int(90, 0);
+        self.int(90, if own { VIEWPORT_ENABLED } else { 0 });
         self.group(1, "");
         self.int(281, 0);
         self.int(71, 1);
         self.int(74, 0);
         self.point(110, Point2::ORIGIN);
-        self.real(130, 0.0);
         self.point(111, Point2::new(1.0, 0.0));
-        self.real(131, 0.0);
         self.point(112, Point2::new(0.0, 1.0));
-        self.real(132, 0.0);
         self.int(79, 0);
         self.real(146, 0.0);
     }
@@ -2896,7 +2887,9 @@ impl Writer {
     /// or to nothing, when that was not kept. A LAYOUT's block record —
     /// the first 330 of its `AcDbLayout` subclass, where the reader finds
     /// it — is `block_record`, the one written for its sheet, whatever the
-    /// file's named: two layouts a file gave one record have one each.
+    /// file's named: two layouts a file gave one record have one each. Its
+    /// active viewport (331) is that sheet's own, whether the file named
+    /// one or not.
     fn kept_groups(
         &mut self,
         groups: &[(i32, String)],
@@ -2912,18 +2905,29 @@ impl Writer {
             let at = groups[start..].iter().position(|(code, _)| *code == 330)?;
             Some((start + at, record))
         });
+        let own_viewport =
+            block_record.and_then(|(_, record)| self.own_viewports.get(&record).copied());
+        let subclass = block_record.map_or(groups.len(), |(at, _)| at);
+        let names_one = groups[subclass..].iter().any(|(code, _)| *code == 331);
         let mut owner_written = false;
         for (index, (code, value)) in groups.iter().enumerate() {
             match (*code, block_record) {
-                (330, Some((at, record))) if at == index => self.handle(330, record),
+                (330, Some((at, record))) if at == index => {
+                    self.handle(330, record);
+                    if let (Some(own), false) = (own_viewport, names_one) {
+                        self.handle(331, own);
+                    }
+                }
                 (5, _) => self.handle(5, own),
                 (330, _) if !owner_written => {
                     owner_written = true;
                     self.handle(330, owner);
                 }
+                (331, Some((at, _))) if at < index && own_viewport.is_some() => {
+                    self.handle(331, own_viewport.expect("just checked"));
+                }
                 (code, _) if is_handle_reference(code) => {
-                    let old = value.trim().to_uppercase();
-                    match self.viewport_links.get(&old).or_else(|| remap.get(&old)) {
+                    match remap.get(&value.trim().to_uppercase()) {
                         Some(handle) => self.handle(code, *handle),
                         None => self.group(code, "0"),
                     }
@@ -3113,6 +3117,9 @@ impl Writer {
         self.point(17, Point2::new(0.0, 1.0));
         self.group(76, "1");
         self.handle(330, space);
+        if let Some(own) = self.own_viewports.get(&space).copied() {
+            self.handle(331, own);
+        }
     }
 }
 

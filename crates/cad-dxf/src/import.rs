@@ -27,7 +27,7 @@ use cad_document::{
     XLineEntity, check_name, nearest_index, same_name,
 };
 
-use crate::export::insunits_code;
+use crate::export::{VIEWPORT_ENABLED, insunits_code};
 use crate::properties::{
     LAYER_FROZEN, LAYER_LOCKED, LINETYPE_BY_BLOCK, LINETYPE_BY_LAYER, color_from_dxf,
     lineweight_from_dxf, pattern_from_dxf,
@@ -501,6 +501,8 @@ struct Pending {
     paper: bool,
     /// Group 69: a viewport's number, 1 for the paper's own (#631).
     viewport_number: Option<i64>,
+    /// Group 90: a viewport's status, bit by bit.
+    viewport_flags: Option<i64>,
     /// Group 5: the record's own handle, by which a leader names its
     /// note (#205).
     handle: Option<String>,
@@ -524,6 +526,7 @@ impl Default for Pending {
             dropped: false,
             paper: false,
             viewport_number: None,
+            viewport_flags: None,
             handle: None,
             annotation: None,
             image_def: None,
@@ -2537,11 +2540,7 @@ impl<'a> Reader<'a> {
                 .iter()
                 .position(|block| block.name.eq_ignore_ascii_case(&block_name));
             let mut block = at.map(|at| paper_blocks.remove(at)).unwrap_or_default();
-            // The first window of a layout an earlier version made was
-            // numbered 1, and may show the model at itself.
-            if !an_earlier_versions_own(&groups) {
-                self.leave_out_the_papers_own_viewport(&mut block.entities);
-            }
+            self.leave_out_the_papers_own_viewport(&mut block.entities, after(331).as_deref());
             let order = after(71).and_then(|v| v.parse().ok()).unwrap_or(0);
             kept.push((
                 order,
@@ -2566,7 +2565,7 @@ impl<'a> Reader<'a> {
         // file without an OBJECTS section — is a layout of its own when
         // something is on it, named like a writer would name it.
         for mut block in paper_blocks {
-            self.leave_out_the_papers_own_viewport(&mut block.entities);
+            self.leave_out_the_papers_own_viewport(&mut block.entities, None);
             if block.entities.is_empty() && block.kept.is_empty() {
                 continue;
             }
@@ -2596,30 +2595,52 @@ impl<'a> Reader<'a> {
 
     /// Takes out the viewport through which a paper is itself seen, which
     /// programs write first and number 1 (69), and which is no window on
-    /// it (#631). A DWG has no numbers: there it is the first, when it
+    /// it (#631). `active` is the viewport the paper's LAYOUT names (331).
+    ///
+    /// Two kinds of file do not say which it is by the number: a DWG, which
+    /// has none, and one of ours to 0.4.0, which wrote no such viewport and
+    /// numbered its windows from 1. There the first is the paper's when it
     /// shows the paper at itself — the point at its centre its own, at one
-    /// to one. A file of ours to 0.4.0 numbered windows from 1, so that a 1
-    /// in it is the paper's only when it shows the paper so.
-    fn leave_out_the_papers_own_viewport(&mut self, entities: &mut PaperEntities) {
+    /// to one — and is marked for it: named by the LAYOUT, with the status
+    /// ([`VIEWPORT_ENABLED`]) those versions never wrote. A window at one to
+    /// one may show the model so too, and one that is not marked is kept: a
+    /// paper seen twice is seen, and a window lost is not.
+    fn leave_out_the_papers_own_viewport(
+        &mut self,
+        entities: &mut PaperEntities,
+        active: Option<&str>,
+    ) {
         let mut viewports = entities
             .iter()
             .enumerate()
             .filter_map(|(at, (entity, pending))| match entity {
-                Entity::Viewport(viewport) => Some((at, *viewport, pending.viewport_number)),
+                Entity::Viewport(viewport) => Some((at, *viewport, pending)),
                 _ => None,
             });
-        let own = viewports
+        let numbered = viewports
             .clone()
-            .find(|(.., number)| *number == Some(1))
-            .or_else(|| viewports.next().filter(|(.., number)| number.is_none()));
-        let Some((at, viewport, number)) = own else {
-            return;
+            .find(|(.., pending)| pending.viewport_number == Some(1));
+        let own = if self.header.of_another_program && numbered.is_some() {
+            numbered
+        } else {
+            numbered
+                .or_else(|| {
+                    viewports
+                        .next()
+                        .filter(|(.., pending)| pending.viewport_number.is_none())
+                })
+                .filter(|(_, viewport, pending)| {
+                    shows_the_paper_at_itself(viewport)
+                        && pending
+                            .viewport_flags
+                            .is_some_and(|flags| flags & VIEWPORT_ENABLED != 0)
+                        && active.is_some_and(|active| {
+                            let named = |own: &String| own.eq_ignore_ascii_case(active);
+                            pending.handle.as_ref().is_some_and(named)
+                        })
+                })
         };
-        let of_the_paper = LinearTolerance::DEFAULT
-            .around(&[viewport.center, viewport.view_center])
-            .coincident(viewport.center, viewport.view_center)
-            && ParametricTolerance::DEFAULT.eq(viewport.scale, 1.0);
-        if of_the_paper || (number.is_some() && self.header.of_another_program) {
+        if let Some(at) = own.map(|(at, ..)| at) {
             entities.remove(at);
             self.report.viewports -= 1;
         }
@@ -3236,6 +3257,15 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// Whether a viewport shows the paper it is on where it is: the point at
+/// its centre its own, at one to one.
+fn shows_the_paper_at_itself(viewport: &ViewportEntity) -> bool {
+    LinearTolerance::DEFAULT
+        .around(&[viewport.center, viewport.view_center])
+        .coincident(viewport.center, viewport.view_center)
+        && ParametricTolerance::DEFAULT.eq(viewport.scale, 1.0)
+}
+
 /// Whether a LAYOUT is one a version of this program to 0.4.0 wrote for a
 /// layout made in it: no plotter's name (2), margins of 7.5 and 20, and
 /// limits from the origin, which no other program puts together.
@@ -3392,6 +3422,7 @@ struct RecordBody {
     view_height: Option<f64>,
     status: Option<i64>,
     viewport_number: Option<i64>,
+    viewport_flags: Option<i64>,
 }
 
 impl RecordBody {
@@ -3528,6 +3559,7 @@ impl RecordBody {
             45 => self.view_height = Some(real(group)?),
             68 => self.status = group.value.trim().parse().ok(),
             69 => self.viewport_number = group.value.trim().parse().ok(),
+            90 => self.viewport_flags = group.value.trim().parse().ok(),
             420 => self.true_color = group.value.parse::<i64>().ok(),
             49 => self.elements.push(real(group)?),
             74 => self.has_shapes |= group.value.parse::<i64>().unwrap_or(0) != 0,
@@ -3568,6 +3600,7 @@ impl RecordBody {
             handle: self.handle.clone(),
             annotation: self.annotation.clone(),
             viewport_number: self.viewport_number,
+            viewport_flags: self.viewport_flags,
             image_def: None,
             layer: self.layer.clone().unwrap_or_else(|| Layer::ZERO.to_owned()),
             color: color.unwrap_or(Color::ByLayer),

@@ -84,6 +84,40 @@ fn every_fixture_makes_the_drawing_its_dxf_source_makes() {
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
+/// #631: version 0.4.0 wrote no viewport for the paper itself, and a DWG
+/// has no numbers to say so. A sheet it read from another program's file,
+/// saved with one window that shows the model at itself, at 1:1, opens with
+/// that window: nothing in the file says it is the paper's own.
+#[test]
+fn a_window_an_earlier_version_wrote_at_itself_is_still_a_window() {
+    for version in ["AC1015", "AC1018", "AC1021"] {
+        let name = format!("cadslate-0.4.0-window-at-itself.{version}.dwg");
+        let bytes = fs::read(root().join("test-data/dwg/valid").join(&name)).unwrap();
+        let import = cad_dwg::import(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(import.report.viewports, 1, "{name}");
+        let drawing = import.drawing;
+        let (sheet, _) = drawing
+            .layouts()
+            .iter()
+            .find(|(_, row)| row.name == "Bordered")
+            .unwrap();
+        let windows: Vec<_> = drawing
+            .shown_in(sheet)
+            .filter_map(|(_, entity)| match entity {
+                Entity::Viewport(window) => Some(*window),
+                _ => None,
+            })
+            .collect();
+        let center = cad_core::Point2::new(200.0, 138.5);
+        let window = cad_document::ViewportEntity::new(center, 300.0, 200.0, center, 1.0);
+        assert_eq!(windows, [window], "{name}");
+        // Saved by this version it is there still, behind the paper's own.
+        let saved = cad_dwg::export(&drawing, cad_dwg::Version::R2000).unwrap();
+        let back = cad_dwg::import(&saved).unwrap();
+        assert_eq!(back.report.viewports, 1, "{name}");
+    }
+}
+
 /// A drawing with two layouts and a viewport (#314): every version opens
 /// to the same spaces, each with what the source put on it, and the
 /// viewport on the first layout's paper with its view.
