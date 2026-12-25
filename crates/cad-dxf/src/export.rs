@@ -1014,7 +1014,9 @@ impl Writer {
         // not; a DWG's header would be given that 0 and read so (#432).
         self.group(9, "$PDSIZE");
         self.real(40, settings.point_style.size);
-        if let Some(extents) = drawing.extents() {
+        // A circle's may overflow where its centre and radius do not (#563).
+        let finite = |extents: &Aabb| extents.min().is_finite() && extents.max().is_finite();
+        if let Some(extents) = drawing.extents().filter(finite) {
             self.group(9, "$EXTMIN");
             self.point(10, extents.min());
             self.group(9, "$EXTMAX");
@@ -3467,6 +3469,21 @@ mod tests {
         // its block record, which points back.
         assert_eq!(values(&layouts[0], 330).last(), value(&model, 5).as_ref());
         assert_eq!(value(&model, 340), value(&layouts[0], 5));
+    }
+
+    /// #563: a circle may be finite where what it reaches is not.
+    #[test]
+    fn extents_that_overflow_are_left_out_so_the_file_opens_again() {
+        let circle = CircleEntity::new(Point2::new(1.5e308, 0.0), 1e308);
+        let text = export(&Drawing::from_entities([circle.into()]));
+        assert!(!text.contains("inf"));
+        assert_eq!(
+            crate::import(text.as_bytes())
+                .expect("our own file")
+                .drawing
+                .len(),
+            1
+        );
     }
 
     #[test]
