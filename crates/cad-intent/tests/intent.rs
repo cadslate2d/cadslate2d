@@ -205,7 +205,7 @@ fn a_document_is_read_and_each_operation_compiles_to_its_command_and_answers() {
             "PARTVIEWS",
             vec![
                 "Json",
-                r#"{"steps":[[40.0,30.0],[20.0,10.0]],"bore":8.0}"#,
+                r#"{"steps":[[40.0,30.0],[20.0,10.0]],"bore":8.0,"units":"mm"}"#,
                 "Third",
                 "Yes",
                 "",
