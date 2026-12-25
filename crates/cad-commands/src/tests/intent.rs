@@ -750,6 +750,58 @@ fn part_views_are_the_ones_typed() {
     assert_eq!(by_intent.entities(), by_hand.entities());
 }
 
+/// #594: a part is in its document's units, as everything else in it is.
+#[test]
+fn a_parts_views_are_in_the_documents_units() {
+    let units = ["mm", "cm", "m", "in", "ft"];
+    for (document, drawing) in units
+        .iter()
+        .flat_map(|from| units.iter().map(move |to| (from, to)))
+    {
+        let run = |operation: &str| {
+            let mut h = Harness::new();
+            h.enter_all(&["UNITS", drawing]);
+            let intent = parse(&format!(
+                r#"{{"version": {VERSION}, "units": "{document}", "operations": [{operation}]}}"#
+            ))
+            .unwrap();
+            h.session.run_intent(&intent).unwrap();
+            h
+        };
+        let rectangle = run(r#"{"op": "rectangle", "corner": [2, 3], "opposite": [102, 53]}"#)
+            .session
+            .drawing()
+            .extents()
+            .unwrap();
+        let views = run(
+            r#"{"op": "part_views", "part": {"profile": [[0, 0], [100, 0], [100, 50], [0, 50]],
+                "depth": 20, "holes": [{"axis": "y", "at": [50, 25], "diameter": 10}]}, "at": [2, 3]}"#,
+        );
+        // The front view's corner is `at`, and it is as wide and as high as
+        // the rectangle: its edges are among the visible ones.
+        let drawn = views.session.drawing();
+        let edges: Vec<_> = drawn
+            .entities()
+            .filter(|(id, _)| {
+                let layer = drawn.properties(*id).unwrap().layer;
+                drawn.layers().get(layer).unwrap().name == "PART-VISIBLE"
+            })
+            .map(|(_, entity)| entity.bounds(drawn.tables()))
+            .collect();
+        let near = |a: f64, b: f64| (a - b).abs() <= 1e-9 * rectangle.max().x;
+        assert!(
+            edges.iter().any(|e| near(e.min().x, rectangle.min().x)
+                && near(e.max().x, rectangle.max().x)
+                && near(e.min().y, rectangle.min().y)),
+            "{document} in {drawing}: {edges:?}"
+        );
+        assert!(
+            edges.iter().any(|e| near(e.max().y, rectangle.max().y)),
+            "{document} in {drawing}: {edges:?}"
+        );
+    }
+}
+
 /// #340: a title block by intent is the one typed.
 #[test]
 fn a_title_block_is_the_one_typed() {
