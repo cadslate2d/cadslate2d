@@ -7,6 +7,7 @@
 // browser allows, a save is written back to its file.
 import { expect, test } from "@playwright/test";
 import {
+  autosaved,
   blocks,
   chooseFile,
   clickWorld,
@@ -122,7 +123,7 @@ test("the M5 file scenario", async ({ page }) => {
 
   // ── the autosave brings an unexported drawing back after a reload ──
   await enter(page, "C", "500,500", "25");
-  await page.waitForTimeout(1500);
+  await autosaved(page, "\n 40\n25.0\n");
   page.once("dialog", (dialog) => void dialog.accept());
   await page.reload();
   await openApp(page);

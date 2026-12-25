@@ -2,7 +2,7 @@
 // in the browser after a change and offered back after a reload; a drawing
 // that was exported is not; and nothing leaves the browser.
 import { expect, test } from "@playwright/test";
-import { downloadFrom, enter, lines, openApp, prompt, recordRequests } from "./support";
+import { autosaved, downloadFrom, enter, lines, openApp, prompt, recordRequests } from "./support";
 
 const ONE_LINE = [[0, 0, 100, 50]];
 
@@ -15,7 +15,7 @@ test.describe("autosave", () => {
     await enter(page, "L", "0,0", "100,50", "");
     await expect(prompt(page)).toHaveText("Command:");
     // The autosave follows the last change by a pause.
-    await page.waitForTimeout(1500);
+    await autosaved(page, "AcDbLine");
 
     // Leaving with unexported changes asks; the test says yes.
     page.once("dialog", (dialog) => void dialog.accept());
@@ -52,7 +52,7 @@ test.describe("autosave", () => {
   test("a kept drawing can be discarded, after which nothing is offered", async ({ page }) => {
     await openApp(page);
     await enter(page, "C", "0,0", "10");
-    await page.waitForTimeout(1500);
+    await autosaved(page, "AcDbCircle");
     page.once("dialog", (dialog) => void dialog.accept());
     await page.reload();
     await openApp(page);
@@ -75,13 +75,13 @@ test.describe("autosave", () => {
     });
     await openApp(page);
     await enter(page, "L", "0,0", "100,50", "");
-    await page.waitForTimeout(1500);
+    await autosaved(page, "AcDbLine");
     await page.reload();
     await openApp(page);
     const offer = page.getByTestId("recovery");
     await expect(offer).toBeVisible();
     await enter(page, "C", "10,10", "5");
-    await page.waitForTimeout(1500);
+    await autosaved(page, "AcDbCircle");
     const asked = page.waitForEvent("dialog");
     await offer.getByRole("button", { name: "Recover" }).click();
     expect((await asked).type()).toBe("confirm");
@@ -104,14 +104,14 @@ test.describe("autosave", () => {
   }) => {
     await openApp(page);
     await enter(page, "L", "0,0", "100,50", "");
-    await page.waitForTimeout(1500);
+    await autosaved(page, "AcDbLine");
 
     const second = await context.newPage();
     await openApp(second);
     await second.waitForTimeout(500);
     await expect(second.getByTestId("recovery")).toHaveCount(0);
     await enter(second, "C", "0,0", "10");
-    await second.waitForTimeout(1500);
+    await autosaved(second, "AcDbCircle");
 
     // Each tab gets its own back.
     page.on("dialog", (dialog) => void dialog.accept());
