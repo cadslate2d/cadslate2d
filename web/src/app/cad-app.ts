@@ -12,6 +12,7 @@ import { FrameLoop, type ScheduleFrame } from "./frame-loop";
 import { pauseState, type Macro, type MacroStep, type PausedMacro } from "./macro";
 import {
   browserHost,
+  isNamedAs,
   type AutosaveRecord,
   type FileTarget,
   type HostServices,
@@ -541,11 +542,22 @@ export class CadApp {
     this.#recoverable = undefined;
     this.ui.setRecovery(undefined);
     if (!record || this.#failed) return;
-    const dirty = this.engine.loadDrawing(record.bytes, record.name ?? RECOVERED_FILE_NAME);
+    const name = record.name ?? RECOVERED_FILE_NAME;
+    const dirty = this.engine.recoverDrawing(
+      record.bytes,
+      name,
+      record.format,
+      record.losses ?? [],
+    );
     this.loop.invalidate(dirty);
     this.#document += 1;
+    // A record from before the format was kept may be of a DWG: its file is
+    // written back only when it is named as what would be written (#575).
+    const { documentFormat } = this.engine.uiState();
     this.#target =
-      record.handle && record.name ? { name: record.name, handle: record.handle } : undefined;
+      record.handle && isNamedAs(name, documentFormat)
+        ? { name, handle: record.handle }
+        : undefined;
     // What was recovered is still unexported: it stays recoverable.
     this.#keptRevision = this.engine.uiState().revision;
   }
@@ -650,6 +662,8 @@ export class CadApp {
       await this.#host.autosave.save({
         name: state.documentName,
         handle: storable ? handle : undefined,
+        format: state.documentFormat,
+        losses: state.exportLosses,
         bytes,
         savedAt,
         exported: held,

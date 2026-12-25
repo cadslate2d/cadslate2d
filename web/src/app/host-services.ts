@@ -58,6 +58,13 @@ export interface AutosaveRecord {
   readonly name: string | undefined;
   /** Its handle, where the browser gave one, so a recovered drawing knows its file. */
   readonly handle?: FileSystemFileHandle;
+  /**
+   * The format of the drawing's own file, which what is kept, always DXF,
+   * does not say (#575). None in a record kept before it was written.
+   */
+  readonly format?: DocumentFormat;
+  /** What the drawing's file held that the drawing does not: a save warns of it. */
+  readonly losses?: readonly string[];
   /** The drawing as DXF, in UTF-8 bytes: what the engine writes in slices (ADR-0024) and reads back. */
   readonly bytes: Uint8Array;
   /** When it was kept, in milliseconds since the epoch. */
@@ -208,6 +215,11 @@ export function saveTypesFor(mimeType: string, format?: DocumentFormat): FilePic
   if (format === undefined) return DXF_TYPES;
   const others = DOCUMENT_FORMATS.filter((other) => other !== format);
   return [format, ...others].map((each) => DRAWING_FORMAT_TYPES[each]);
+}
+
+/** Whether a file of this name is one of `format`, by its extension. */
+export function isNamedAs(name: string, format: DocumentFormat): boolean {
+  return name.toLowerCase().endsWith(format === "dxf" ? ".dxf" : ".dwg");
 }
 
 /** A cancelled picker rejects with an AbortError: that is an answer, not a failure. */

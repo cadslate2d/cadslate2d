@@ -728,6 +728,69 @@ describe("saving to a file", () => {
     expect(host.files.saved).toHaveLength(2);
   });
 
+  // What the browser keeps is DXF, whatever the drawing's own file is.
+  test("a recovered DWG is written back to its file as a DWG, once the user is warned of what it lacks (#575)", async () => {
+    const fixture = await readFile(
+      new URL("../../../test-data/dwg/valid/crafted-mline-entity.AC1015.dwg", import.meta.url),
+    );
+    const first = harness();
+    first.host.files.fileToPick = { name: "house.dwg", bytes: new Uint8Array(fixture) };
+    first.enter("OPEN");
+    await first.tick();
+    first.enter("L", "0,0", "10,10", "");
+    await first.tick();
+    await first.elapse();
+    const kept = first.host.autosave.record;
+    expect(kept).toMatchObject({ name: "house.dwg", format: "dwg2000", exported: false });
+    if (!kept) return;
+
+    const handle = { name: "house.dwg" } as unknown as FileSystemFileHandle;
+    const { app, host, tick, enter } = harness();
+    host.files.writesBack = true;
+    host.autosave.record = { ...kept, handle };
+    await app.start();
+    app.recover();
+    await tick();
+    expect(app.ui.getSnapshot()).toMatchObject({
+      documentName: "house.dwg",
+      documentFormat: "dwg2000",
+      // No file holds what was recovered.
+      unsavedChanges: true,
+    });
+    enter("SAVE");
+    await tick();
+    expect(host.files.written).toHaveLength(0);
+    expect(app.ui.getSnapshot().exportWarning?.join()).toContain("MLINE");
+    app.exportAnyway();
+    await tick();
+    expect(host.files.written.map((write) => write.name)).toEqual(["house.dwg"]);
+    expect(signature(host.files.written[0]?.bytes)).toBe("AC1015");
+    expect(app.ui.getSnapshot().unsavedChanges).toBe(false);
+  });
+
+  test("a record that does not say its format is not written into a file named as another (#575)", async () => {
+    for (const [name, written] of [
+      ["house.dwg", []],
+      ["House.DXF", ["House.DXF"]],
+    ] as const) {
+      const { app, host, tick, enter } = harness();
+      host.files.writesBack = true;
+      host.autosave.record = {
+        name,
+        handle: { name } as unknown as FileSystemFileHandle,
+        bytes: encode(cleanFile),
+        savedAt: 1,
+        exported: false,
+      };
+      await app.start();
+      app.recover();
+      await tick();
+      enter("SAVE");
+      await tick();
+      expect(host.files.written.map((write) => write.name)).toEqual(written);
+    }
+  });
+
   test("a write the browser refuses falls back to asking where", async () => {
     const { host, tick, enter } = harness();
     host.files.writesBack = true;
