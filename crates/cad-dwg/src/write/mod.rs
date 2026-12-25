@@ -176,8 +176,8 @@ fn without_images(drawing: &Drawing) -> std::borrow::Cow<'_, Drawing> {
 /// multileader style but Standard is not carried (#431).
 pub fn export_losses(drawing: &Drawing, _version: Version) -> Vec<String> {
     let splines = drawing
-        .entities()
-        .filter(|(_, entity)| match entity {
+        .every_entity()
+        .filter(|entity| match entity {
             cad_document::Entity::Spline(spline) => {
                 let controls: Vec<(Point2, f64)> =
                     spline.control.iter().map(|p| (*p, 0.0)).collect();
@@ -218,8 +218,8 @@ pub fn export_losses(drawing: &Drawing, _version: Version) -> Vec<String> {
     }
     // This writer does not carry images yet (ADR-0042 §4).
     let images = drawing
-        .records()
-        .filter(|(_, record)| matches!(&*record.entity, cad_document::Entity::Image(_)))
+        .every_entity()
+        .filter(|entity| matches!(entity, cad_document::Entity::Image(_)))
         .count();
     if images > 0 {
         losses.push(format!(

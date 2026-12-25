@@ -217,14 +217,9 @@ fn has_mleader_styles(drawing: &Drawing) -> bool {
 
 /// Whether the drawing holds a multileader, in a space or a block.
 fn has_mleaders(drawing: &Drawing) -> bool {
-    let is_mleader = |entity: &Entity| matches!(entity, Entity::MLeader(_));
-    drawing.entities().any(|(_, entity)| is_mleader(entity))
-        || drawing.blocks().iter().any(|(_, block)| {
-            block
-                .entities
-                .iter()
-                .any(|record| is_mleader(&record.entity))
-        })
+    drawing
+        .every_entity()
+        .any(|entity| matches!(entity, Entity::MLeader(_)))
 }
 
 /// The `ACAD_MLEADERSTYLE` dictionary's handle and each style's MLEADERSTYLE
@@ -275,8 +270,8 @@ fn has_image_variables(drawing: &Drawing) -> bool {
 
 fn has_wipeouts(drawing: &Drawing) -> bool {
     drawing
-        .entities()
-        .any(|(_, entity)| matches!(entity, Entity::Wipeout(_)))
+        .every_entity()
+        .any(|entity| matches!(entity, Entity::Wipeout(_)))
 }
 
 /// The entities of `space` in the order they are painted (#226,

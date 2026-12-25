@@ -1267,6 +1267,17 @@ impl Drawing {
         self.entities.iter().map(|(id, entity)| (id, &**entity))
     }
 
+    /// Every entity a file of the drawing holds: those of its spaces, and
+    /// those its block definitions are made of. What is asked of the whole
+    /// file — a class it needs, what a format loses — is asked of these.
+    pub fn every_entity(&self) -> impl Iterator<Item = &Entity> {
+        let defined = self
+            .blocks
+            .iter()
+            .flat_map(|(_, block)| block.entities.iter().map(|record| &*record.entity));
+        self.entities().map(|(_, entity)| entity).chain(defined)
+    }
+
     /// The layer, colour, linetype, and lineweight of an entity.
     pub fn properties(&self, id: EntityId) -> Option<Properties> {
         self.entities.record(id).map(|record| record.properties)
