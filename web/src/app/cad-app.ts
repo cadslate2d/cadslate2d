@@ -113,6 +113,13 @@ const browserTimer: Timer = (callback, ms) => {
 export const DISCARD_CHANGES_MESSAGE =
   "The current drawing has changes that have not been exported. Discard them?";
 
+/** A save the user has yet to go ahead with, and what they know the file would lose. */
+interface AskedSave {
+  readonly ask: boolean;
+  readonly format: DocumentFormat;
+  readonly losses: readonly string[];
+}
+
 export interface CadAppOptions {
   readonly schedule?: ScheduleFrame;
   readonly host?: HostServices;
@@ -186,9 +193,9 @@ export class CadApp {
   #newestSaved = 0;
   /** Whether the save the export warning asked about must ask where. */
   /** The save a warning is asking about (DESIGN §24.2): whether it asks where, and its format. */
-  #pendingSave: { ask: boolean; format: DocumentFormat } | undefined;
+  #pendingSave: AskedSave | undefined;
   /** The save the browser wants a click for, while the user is asked for one. */
-  #saveToRepeat: { ask: boolean; format: DocumentFormat } | undefined;
+  #saveToRepeat: AskedSave | undefined;
   /** When the drawing was last kept, for the failure dialog. */
   #keptAt: number | undefined;
   /** The engine has panicked (#176): nothing reaches it any more. */
@@ -955,6 +962,7 @@ export class CadApp {
     this.#document += 1;
     this.#saving = undefined;
     this.cancelSaveAgain();
+    this.cancelExport();
   }
 
   /**
@@ -977,49 +985,62 @@ export class CadApp {
    * and `ask` is not set (SAVE), otherwise to a file the user chooses
    * (SAVEAS, DXFOUT), which is a download where the browser has no picker
    * (DESIGN §25.3).
+   *
+   * What the file would lose is asked about before it is written, but for
+   * the losses `accepted` already: the drawing may have changed since the
+   * user went ahead with those, and what it has come to lose is not theirs.
    */
-  async #save(ask: boolean, format: DocumentFormat): Promise<void> {
+  async #save(
+    ask: boolean,
+    format: DocumentFormat,
+    accepted: readonly string[] = [],
+    clicked = false,
+  ): Promise<void> {
     const state = this.engine.uiState();
     // DESIGN §24.2: never imply a lossless round trip when content was
     // skipped — by the import, or by the format (#319). The warning names
     // what the file will lose; the user decides.
     const losses = [...state.exportLosses, ...this.engine.exportLosses(format)];
-    if (losses.length > 0) {
-      this.#pendingSave = { ask, format };
+    if (losses.some((loss) => !accepted.includes(loss))) {
+      this.#pendingSave = { ask, format, losses };
       this.ui.setExportWarning(losses);
       return;
     }
-    await this.#performSave(ask, format);
+    await this.#performSave({ ask, format, losses }, clicked);
   }
 
-  /** The save the warning asked about: the user chose to go ahead. */
+  /**
+   * The save the warning asked about: the user chose to go ahead, with the
+   * losses it named and no others.
+   */
   exportAnyway(): void {
-    this.ui.setExportWarning(undefined);
-    if (this.#failed) return;
     const pending = this.#pendingSave;
-    if (pending) {
-      void this.#refusedSays(FILE_REFUSED[HostRequest.SaveFile], () =>
-        this.#performSave(pending.ask, pending.format),
-      );
-    }
+    this.cancelExport();
+    if (!pending || this.#failed) return;
+    void this.#refusedSays(FILE_REFUSED[HostRequest.SaveFile], () =>
+      this.#save(pending.ask, pending.format, pending.losses),
+    );
   }
 
   /** The export the warning asked about: the user chose not to. */
   cancelExport(): void {
+    this.#pendingSave = undefined;
     this.ui.setExportWarning(undefined);
   }
 
   /**
    * The save the browser would not start without a click: this is one, so
    * its picker or its question about the file can be shown now. Refused
-   * again, it is not the click that was missing, and the log says why.
+   * again, it is not the click that was missing, and the log says why. The
+   * drawing is written as it is now: what it has come to lose since is asked
+   * about first (DESIGN §24.2).
    */
   saveAgain(): void {
     const again = this.#saveToRepeat;
     this.cancelSaveAgain();
     if (!again || this.#failed) return;
     void this.#refusedSays(FILE_REFUSED[HostRequest.SaveFile], () =>
-      this.#performSave(again.ask, again.format, true),
+      this.#save(again.ask, again.format, again.losses, true),
     );
   }
 
@@ -1069,8 +1090,8 @@ export class CadApp {
     if (await this.#host.files.saveAs(file, pdf, PDF_MIME_TYPE)) this.#host.count("export");
   }
 
-  #performSave(ask: boolean, format: DocumentFormat, clicked = false): Promise<void> {
-    const save = this.#saveNow(ask, format, clicked);
+  #performSave(asked: AskedSave, clicked: boolean): Promise<void> {
+    const save = this.#saveNow(asked, clicked);
     const saving = Promise.allSettled([this.#saving, save]).then(() => {
       if (this.#saving === saving) this.#saving = undefined;
     });
@@ -1078,7 +1099,7 @@ export class CadApp {
     return save;
   }
 
-  async #saveNow(ask: boolean, format: DocumentFormat, clicked: boolean): Promise<void> {
+  async #saveNow({ ask, format, losses }: AskedSave, clicked: boolean): Promise<void> {
     this.#savesAsked += 1;
     const order = this.#savesAsked;
     const files = this.#host.files;
@@ -1112,7 +1133,7 @@ export class CadApp {
       // took longer than the browser counts a key press for: a click is
       // asked for, once.
       if (clicked || !lacksClick(error) || this.#failed || document !== this.#document) throw error;
-      this.#saveToRepeat = { ask: asks, format };
+      this.#saveToRepeat = { ask: asks, format, losses };
       this.ui.setSaveAgain(true);
       return;
     }

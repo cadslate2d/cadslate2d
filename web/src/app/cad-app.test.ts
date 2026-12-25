@@ -960,6 +960,117 @@ describe("saving to a file", () => {
     expect(host.files.written.length + host.files.saved.length).toBe(before);
   });
 
+  describe("what a file would lose is asked about before that drawing is written (#574)", () => {
+    const tooLate = () => new DOMException("Must be handling a user gesture.", "SecurityError");
+    const warned = (app: CadApp) => app.ui.getSnapshot().exportWarning;
+    const IMAGES = (count: number) =>
+      expect.stringMatching(new RegExp(`^${count} images? (is|are) not written`)) as string;
+    const STYLE = expect.stringMatching(/^The current multileader style "NOTES" is not kept/);
+
+    /** A drawing asked to be saved as a DWG, which holds no images, and how to put one in it. */
+    async function drawn() {
+      const given = harness();
+      const { app, host, tick, enter } = given;
+      host.files.writesBack = true;
+      host.files.nameChosen = "A.dwg";
+      enter("L", "0,0", "10,0", "");
+      const attach = async () => {
+        host.files.fileToPick = { name: "photo.jpg", bytes: new Uint8Array([0xff, 0xd8]) };
+        enter("IAT");
+        await tick();
+        enter("0,0", "", "");
+        expect(app.ui.getSnapshot().log.at(-1)).toContain("Attached");
+      };
+      const written = () => host.files.written.length + host.files.saved.length;
+      return { ...given, attach, written };
+    }
+
+    test("a loss drawn between the question and the click is warned of, and nothing is written yet", async () => {
+      const { app, host, tick, enter, attach, written } = await drawn();
+      host.files.refusal = tooLate();
+      enter("SAVEAS", "DWG2000");
+      await tick();
+      expect(app.ui.getSnapshot().saveAgain).toBe(true);
+      host.files.refusal = undefined;
+      await attach();
+
+      app.saveAgain();
+      await tick();
+      expect(written()).toBe(0);
+      expect(app.ui.getSnapshot().saveAgain).toBe(false);
+      expect(warned(app)).toEqual([IMAGES(1)]);
+      expect(app.ui.getSnapshot().unsavedChanges).toBe(true);
+
+      app.exportAnyway();
+      await tick();
+      expect(written()).toBe(1);
+      expect(app.ui.getSnapshot()).toMatchObject({ documentName: "A.dwg", unsavedChanges: false });
+      expect(warned(app)).toBeUndefined();
+    });
+
+    test("the losses gone ahead with are not asked about again by the click, but one more is", async () => {
+      const { app, host, tick, enter, attach, written } = await drawn();
+      await attach();
+      host.files.refusal = tooLate();
+      const again = async () => {
+        enter("SAVEAS", "DWG2000");
+        await tick();
+        expect(warned(app)).toEqual([IMAGES(1)]);
+        app.exportAnyway();
+        await tick();
+        expect(app.ui.getSnapshot().saveAgain).toBe(true);
+      };
+      await again();
+      host.files.refusal = undefined;
+      app.saveAgain();
+      await tick();
+      expect(warned(app)).toBeUndefined();
+      expect(written()).toBe(1);
+
+      host.files.refusal = tooLate();
+      await again();
+      host.files.refusal = undefined;
+      enter("MLEADERSTYLE", "N", "NOTES", "");
+      app.saveAgain();
+      await tick();
+      expect(written()).toBe(1);
+      expect(warned(app)).toEqual([STYLE, IMAGES(1)]);
+      app.cancelExport();
+      app.exportAnyway();
+      await tick();
+      expect(written()).toBe(1);
+    });
+
+    test("a loss drawn while the warning is up is warned of before the file is written", async () => {
+      const { app, tick, enter, attach, written } = await drawn();
+      await attach();
+      enter("SAVEAS", "DWG2000");
+      await tick();
+      await attach();
+      app.exportAnyway();
+      await tick();
+      expect(written()).toBe(0);
+      expect(warned(app)).toEqual([IMAGES(2)]);
+      app.exportAnyway();
+      await tick();
+      expect(written()).toBe(1);
+    });
+
+    test("the warning goes with the drawing it was of", async () => {
+      const { app, tick, enter, attach, written } = await drawn();
+      await attach();
+      enter("SAVEAS", "DWG2000");
+      await tick();
+      expect(warned(app)).toBeDefined();
+      enter("NEW");
+      await tick();
+      expect(warned(app)).toBeUndefined();
+      app.exportAnyway();
+      await tick();
+      expect(written()).toBe(0);
+    });
+  });
+
   test("a file the browser may not write is not asked about twice: the click shows the picker (#574)", async () => {
     const { app, host, tick, enter } = harness();
     host.files.writesBack = true;
