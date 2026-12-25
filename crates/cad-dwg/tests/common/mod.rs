@@ -12,7 +12,8 @@ pub fn root() -> PathBuf {
 }
 
 /// Every valid DWG fixture with the DXF it was written from: not the
-/// crafted ones, nor those an earlier version of ours saved, which have none.
+/// crafted ones, nor those an earlier version of ours saved, nor those made
+/// in acadrust, which have none.
 pub fn pairs() -> Vec<(String, Vec<u8>, Vec<u8>)> {
     let dir = root().join("test-data/dwg/valid");
     let mut files: Vec<PathBuf> = fs::read_dir(&dir)
@@ -22,7 +23,9 @@ pub fn pairs() -> Vec<(String, Vec<u8>, Vec<u8>)> {
         .filter(|p| {
             !p.file_name().is_some_and(|n| {
                 let name = n.to_string_lossy();
-                name.starts_with("crafted-") || name.starts_with("cadslate-")
+                ["crafted-", "cadslate-", "acadrust-"]
+                    .iter()
+                    .any(|prefix| name.starts_with(prefix))
             })
         })
         .collect();

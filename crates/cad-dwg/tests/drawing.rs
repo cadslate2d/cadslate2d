@@ -174,6 +174,106 @@ fn a_sheet_saved_with_a_window_active_opens_with_its_windows_alone() {
     }
 }
 
+/// The windows on every layout of a drawing.
+fn all_windows(drawing: &Drawing) -> Vec<cad_document::ViewportEntity> {
+    let layouts = drawing.layouts().iter();
+    layouts
+        .flat_map(|(id, _)| drawing.entities_in(id))
+        .filter_map(|(_, entity)| match entity {
+            Entity::Viewport(window) => Some(*window),
+            _ => None,
+        })
+        .collect()
+}
+
+/// #631: sheets made in acadrust and written by it, nothing of ours in
+/// between. A window that library puts on a paper as it makes one — at the
+/// origin, showing the model there at 1:1, the only one — is a window,
+/// whether or not its `LAYOUT` lists it; a paper's own viewport is none,
+/// alone on its sheet or with a window that was active. So it stays, saved
+/// by us and opened again.
+#[test]
+fn an_independent_writers_windows_are_kept_and_its_papers_own_is_not() {
+    use cad_core::Point2;
+    use cad_document::ViewportEntity;
+    use cad_dwg::Version;
+    let window =
+        |x, y, seen: Point2| ViewportEntity::new(Point2::new(x, y), 297.0, 210.0, seen, 1.0);
+    let default = window(0.0, 0.0, Point2::ORIGIN);
+    let sheets = [
+        ("acadrust-window-unlisted", vec![default]),
+        ("acadrust-window-alone", vec![default]),
+        ("acadrust-paper-alone", vec![]),
+        (
+            "acadrust-paper-and-window",
+            vec![window(200.0, 150.0, Point2::new(50.0, 25.0))],
+        ),
+    ];
+    for (name, windows) in sheets {
+        for version in ["AC1015", "AC1018", "AC1021"] {
+            let name = format!("{name}.{version}.dwg");
+            let bytes = fs::read(root().join("test-data/dwg/valid").join(&name)).unwrap();
+            let import = cad_dwg::import(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(all_windows(&import.drawing), windows, "{name}");
+            assert_eq!(import.report.viewports, windows.len(), "{name}");
+            for version in [Version::R2000, Version::R2004, Version::R2007] {
+                let saved = cad_dwg::export(&import.drawing, version).unwrap();
+                let back = cad_dwg::import(&saved).unwrap().drawing;
+                assert_eq!(all_windows(&back), windows, "{name} as {version:?}");
+            }
+            let text = cad_dxf::export(&import.drawing);
+            let back = cad_dxf::import(text.as_bytes()).unwrap().drawing;
+            assert_eq!(all_windows(&back), windows, "{name} as DXF");
+        }
+    }
+}
+
+/// #631: the viewport `add_layout` gives a sheet in acadrust, left as it is
+/// made, and the only window put on one say the same of themselves, and so
+/// do their layouts: a file cannot tell the two apart, and both are kept.
+#[test]
+fn a_viewport_nothing_tells_from_a_window_is_kept() {
+    use acadrust::entities::{EntityType, Viewport};
+    use acadrust::{CadDocument, DwgWriter, DxfVersion};
+    let mut windowed = CadDocument::new();
+    let window = EntityType::Viewport(Box::new(Viewport::new()));
+    windowed.add_entity_to_layout(window, "Layout1").unwrap();
+    let mut bare = CadDocument::new();
+    bare.add_layout("Sheet").unwrap();
+    for version in [DxfVersion::AC1015, DxfVersion::AC1018, DxfVersion::AC1021] {
+        // What the file says of the sheet with a viewport on it, but for
+        // the names and the handles.
+        let [windowed, bare] = [(&windowed, "Layout1"), (&bare, "Sheet")].map(|(doc, sheet)| {
+            let mut doc = doc.clone();
+            doc.version = version;
+            let bytes = DwgWriter::write_to_vec(&doc).unwrap();
+            let records = cad_dwg::records(&cad_dwg::File::open(&bytes).unwrap()).unwrap();
+            let said = |kind: &str| -> Vec<(i32, String)> {
+                let of_sheet = |record: &&cad_dxf::Record| {
+                    record.kind == kind
+                        && (kind != "LAYOUT" || record.groups.iter().any(|(_, v)| v == sheet))
+                };
+                let record = records.iter().find(of_sheet).expect("the record");
+                let mut groups = record.groups.clone();
+                // Whether the sheet is the one last on screen, too (67).
+                groups.retain(|(code, _)| *code != 67);
+                for (code, value) in &mut groups {
+                    if matches!(*code, 1 | 5 | 71 | 330 | 331 | cad_dxf::LISTED_VIEWPORT) {
+                        value.clear();
+                    }
+                }
+                groups
+            };
+            assert_eq!(
+                all_windows(&cad_dwg::import(&bytes).unwrap().drawing).len(),
+                1
+            );
+            (said("LAYOUT"), said("VIEWPORT"))
+        });
+        assert_eq!(windowed, bare, "{version:?}");
+    }
+}
+
 /// A drawing with two layouts and a viewport (#314): every version opens
 /// to the same spaces, each with what the source put on it, and the
 /// viewport on the first layout's paper with its view.

@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 
 use cad_core::tolerance::{LinearTolerance, ParametricTolerance};
-use cad_core::{EntityId, LengthUnit, Point2, Vec2};
+use cad_core::{Aabb, EntityId, LengthUnit, Point2, Vec2};
 use cad_document::{
     ArcEntity, AttributeDefinitionEntity, Axis, Block, BlockId, BlockReferenceEntity, BlockTable,
     CircleEntity, Color, Constraint, DimStyle, DimStyleId, DimensionEntity, Drawing, DrawingParts,
@@ -599,6 +599,12 @@ struct BlockBuilder {
 
 /// A layout's entities as read, before their names are resolved.
 type PaperEntities = Vec<(Entity, Pending)>;
+
+/// The code under which a LAYOUT record of another reader's gives the first
+/// of the viewports the layout lists, by its handle: a DWG has that list
+/// from R2004 on, a DXF has no code for it (#631). No file has a negative
+/// code, and this one never reaches a drawing.
+pub const LISTED_VIEWPORT: i32 = -331;
 
 /// A paper-space block (#191): the entities of a layout, read like the
 /// drawing's own, and the records the drawing has no entity for, kept as
@@ -2490,7 +2496,7 @@ impl<'a> Reader<'a> {
     fn layouts(&mut self) -> Vec<(Layout, PaperEntities)> {
         let mut kept: Vec<(i64, Layout, PaperEntities)> = Vec::new();
         let mut paper_blocks = std::mem::take(&mut self.paper_blocks);
-        for groups in std::mem::take(&mut self.layouts) {
+        for mut groups in std::mem::take(&mut self.layouts) {
             // The AcDbLayout subclass holds the name (1), the tab order
             // (71), and the block record (330); the plot settings before
             // it hold a 1 of their own.
@@ -2540,21 +2546,26 @@ impl<'a> Reader<'a> {
                 .iter()
                 .position(|block| block.name.eq_ignore_ascii_case(&block_name));
             let mut block = at.map(|at| paper_blocks.remove(at)).unwrap_or_default();
-            self.leave_out_the_papers_own_viewport(&mut block.entities);
             let order = after(71).and_then(|v| v.parse().ok()).unwrap_or(0);
-            kept.push((
-                order,
-                Layout {
-                    name,
-                    paper_size: None,
-                    plot: None,
-                    kept: placed_by_its_origin(groups),
-                    block_record_handle,
-                    block_name,
-                    kept_entities: block.kept,
-                },
-                block.entities,
-            ));
+            let listed = after(LISTED_VIEWPORT).map(|handle| handle.to_uppercase());
+            let active = after(331).map(|handle| handle.to_uppercase());
+            groups.retain(|(code, _)| *code != LISTED_VIEWPORT);
+            let layout = Layout {
+                name,
+                paper_size: None,
+                plot: None,
+                kept: placed_by_its_origin(groups),
+                block_record_handle,
+                block_name,
+                kept_entities: block.kept,
+            };
+            let paper = PaperView {
+                listed,
+                active,
+                area: layout.printable_area(),
+            };
+            self.leave_out_the_papers_own_viewport(&mut block.entities, Some(&paper));
+            kept.push((order, layout, block.entities));
         }
         kept.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.name.cmp(&b.1.name)));
         let mut layouts: Vec<(Layout, PaperEntities)> = kept
@@ -2565,7 +2576,7 @@ impl<'a> Reader<'a> {
         // file without an OBJECTS section — is a layout of its own when
         // something is on it, named like a writer would name it.
         for mut block in paper_blocks {
-            self.leave_out_the_papers_own_viewport(&mut block.entities);
+            self.leave_out_the_papers_own_viewport(&mut block.entities, None);
             if block.entities.is_empty() && block.kept.is_empty() {
                 continue;
             }
@@ -2599,33 +2610,34 @@ impl<'a> Reader<'a> {
     ///
     /// Not every file says which it is by the number: a DWG has none, a DXF
     /// may number the viewports of a sheet not on screen 0, and one of ours
-    /// to 0.4.0 wrote no such viewport and numbered its windows from 1.
-    /// There the first is the paper's when it shows the paper at itself —
-    /// the point at its centre its own, at one to one — and has the status
-    /// every viewport has ([`VIEWPORT_ENABLED`]) but those of our versions
-    /// that wrote none for the paper. A first one that lacks either is a
-    /// window, and kept. Which viewport the LAYOUT names (331) does not
-    /// say: it is the last one worked in, a window as likely as the paper's.
-    fn leave_out_the_papers_own_viewport(&mut self, entities: &mut PaperEntities) {
-        let mut viewports = entities
+    /// to 0.4.0 wrote no such viewport and numbered its windows from 1. One
+    /// numbered 1 there, or one the `LAYOUT` says is the paper's
+    /// ([`PaperView::says_is_its_own`]), is so when it shows the paper at
+    /// itself — the point at its centre its own, at one to one — and has the
+    /// status every viewport has ([`VIEWPORT_ENABLED`]) but those of our
+    /// versions that wrote none for the paper. One that lacks either, and
+    /// one nothing in the file says is the paper's, is a window, and kept.
+    fn leave_out_the_papers_own_viewport(
+        &mut self,
+        entities: &mut PaperEntities,
+        paper: Option<&PaperView>,
+    ) {
+        let viewports: Vec<(usize, ViewportEntity, &Pending)> = entities
             .iter()
             .enumerate()
             .filter_map(|(at, (entity, pending))| match entity {
                 Entity::Viewport(viewport) => Some((at, *viewport, pending)),
                 _ => None,
-            });
+            })
+            .collect();
         let numbered = viewports
-            .clone()
+            .iter()
             .find(|(.., pending)| pending.viewport_number == Some(1));
         let own = if self.header.of_another_program && numbered.is_some() {
             numbered
         } else {
             numbered
-                .or_else(|| {
-                    viewports
-                        .next()
-                        .filter(|(.., pending)| matches!(pending.viewport_number, None | Some(0)))
-                })
+                .or_else(|| paper.and_then(|paper| paper.says_is_its_own(&viewports)))
                 .filter(|(_, viewport, pending)| {
                     shows_the_paper_at_itself(viewport)
                         && pending
@@ -2633,7 +2645,7 @@ impl<'a> Reader<'a> {
                             .is_some_and(|flags| flags & VIEWPORT_ENABLED != 0)
                 })
         };
-        if let Some(at) = own.map(|(at, ..)| at) {
+        if let Some(at) = own.map(|(at, ..)| *at) {
             entities.remove(at);
             self.report.viewports -= 1;
         }
@@ -3247,6 +3259,65 @@ impl<'a> Reader<'a> {
             drawing,
             report: self.report,
         })
+    }
+}
+
+/// What a LAYOUT says of the viewports on its paper, where none has a
+/// number to say it (#631).
+struct PaperView {
+    /// The first of the viewports it lists ([`LISTED_VIEWPORT`]), which is
+    /// the paper's own.
+    listed: Option<String>,
+    /// The active one (331): the last worked in, a window as likely as the
+    /// paper's own.
+    active: Option<String>,
+    /// Its printable area.
+    area: Aabb,
+}
+
+impl PaperView {
+    /// Which of the viewports on the paper the LAYOUT says is the paper's
+    /// own: the head of its list or, in a file that has none, the first,
+    /// where the layout names one of them as active — a writer that says
+    /// neither has not said that the paper has one.
+    ///
+    /// A library may write the only window on a paper in that very place,
+    /// with nothing else to tell it by. So one alone on its paper is the
+    /// paper's only when it lies over the paper, as the paper's own does.
+    fn says_is_its_own<'a>(
+        &self,
+        viewports: &'a [(usize, ViewportEntity, &'a Pending)],
+    ) -> Option<&'a (usize, ViewportEntity, &'a Pending)> {
+        let named = |handle: &str| {
+            viewports
+                .iter()
+                .find(|(.., pending)| pending.handle.as_deref() == Some(handle))
+        };
+        let own = match (&self.listed, &self.active) {
+            (Some(listed), _) => named(listed),
+            (None, Some(active)) => named(active).and(viewports.first()),
+            (None, None) => None,
+        }
+        .filter(|(.., pending)| matches!(pending.viewport_number, None | Some(0)))?;
+        (viewports.len() > 1 || self.lies_under(&own.1)).then_some(own)
+    }
+
+    /// Whether a viewport lies over the paper: its centre on it and its
+    /// frame around it. Some writers lay their paper's own as the plotter
+    /// holds the paper, not as the sheet is seen.
+    fn lies_under(&self, viewport: &ViewportEntity) -> bool {
+        let slack = LinearTolerance::DEFAULT
+            .around(&self.area.corners())
+            .value();
+        let (low, centre, high) = (self.area.min(), viewport.center, self.area.max());
+        let turned = low + Vec2::new(high.y - low.y, high.x - low.x);
+        let within = |low: f64, at: f64, high: f64| low + slack < at && at < high - slack;
+        let centred = within(low.x, centre.x, high.x) && within(low.y, centre.y, high.y);
+        let frame = viewport.frame().expanded(slack);
+        centred
+            && [high, turned]
+                .iter()
+                .any(|corner| frame.contains(&Aabb::from_points(low, *corner)))
     }
 }
 

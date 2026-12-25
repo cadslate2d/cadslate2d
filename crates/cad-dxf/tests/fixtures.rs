@@ -919,7 +919,9 @@ fn the_papers_own_viewport_is_no_window_and_is_written_before_them() {
 
 /// #631: a sheet that was not on screen when it was saved may have its
 /// viewports numbered 0. The first is still the paper's own, unless it
-/// does not show the paper at itself or has not the status all have.
+/// does not show the paper at itself or has not the status all have, or
+/// nothing says it is: its LAYOUT names no viewport of the sheet, or it is
+/// alone there and does not lie over the paper.
 #[test]
 fn the_papers_own_viewport_is_the_first_where_none_is_numbered_1() {
     let source = fs::read_to_string(fixtures("valid").join("ezdxf-r2010-layouts.dxf")).unwrap();
@@ -936,6 +938,21 @@ fn the_papers_own_viewport_is_the_first_where_none_is_numbered_1() {
     assert_eq!(windows_of(&elsewhere), [0, 0, 2]);
     let without_status = unnumbered.replace("\n 90\n557088\n", "\n 90\n0\n");
     assert_eq!(windows_of(&without_status), [1, 1, 2]);
+
+    let actives = active_viewports(&source);
+    assert_eq!(actives.len(), 3);
+    let mut unnamed = unnumbered.clone();
+    for active in actives {
+        unnamed = unnamed.replace(&format!("\n331\n{active}\n"), "\n331\n0\n");
+    }
+    assert_ne!(unnamed, unnumbered);
+    assert_eq!(windows_of(&unnamed), [1, 1, 2]);
+    // `Letter`'s, moved whole to the corner of its paper.
+    let at_the_corner = unnumbered
+        .replace("\n 10\n5.0\n 20\n4.0\n", "\n 10\n0.0\n 20\n0.0\n")
+        .replace("\n 12\n5.0\n 22\n4.0\n", "\n 12\n0.0\n 22\n0.0\n");
+    assert_ne!(at_the_corner, unnumbered);
+    assert_eq!(windows_of(&at_the_corner), [0, 1, 1]);
 }
 
 /// #631: an earlier version numbered its windows from 1. They are windows

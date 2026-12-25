@@ -30,7 +30,7 @@ pub use export::{
     DrawingChanged, Export, code_page, export, export_bytes, export_records, unicode,
 };
 pub use import::{
-    Import, ImportLimits, Record, Section, from_code_page, import, import_records,
+    Import, ImportLimits, LISTED_VIEWPORT, Record, Section, from_code_page, import, import_records,
     import_with_limits,
 };
 pub use report::ImportReport;

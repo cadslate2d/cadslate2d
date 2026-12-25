@@ -38,6 +38,15 @@ The source goes through this project's own DXF reader and writer first, so that 
 | `ezdxf-r2010-layouts.dxf` | Three sheets, each with a viewport of its own, `Bordered` with a window on the model besides, which its `LAYOUT` names as the active viewport: saved while the model was worked on through it (#631, [ADR-0044](../../docs/adr/0044-where-a-layouts-paper-lies.md)). Written with acadrust 0.6.9. |
 | `ezdxf-r2010-named-views.dxf`, `ezdxf-r2010-groups.dxf`, `ezdxf-r2010-layer-states.dxf` | `VIEW` rows; `GROUP`s named and unnamed; `ACAD_LAYERSTATES` `XRECORD`s. |
 
+Four sheets are made in acadrust 0.6.9 and written by it, by the same example, with no DXF source and nothing of this project in between: what another writer says of the viewports it puts on a paper (#631, [ADR-0044](../../docs/adr/0044-where-a-layouts-paper-lies.md)). Each is in the three versions, with one line in the model:
+
+| File | What it covers |
+| --- | --- |
+| `acadrust-window-unlisted` | The only window on `Layout1`, as `Viewport::new()` makes it — at the origin, showing the model there at 1:1 — put in the layout's block: the `LAYOUT` names no viewport. |
+| `acadrust-window-alone` | The same window put on the layout, whose list it heads and whose active viewport it is. |
+| `acadrust-paper-alone` | A sheet of A3 with the viewport `add_layout` gives it, the paper's own, laid over the paper; no window. |
+| `acadrust-paper-and-window` | The same with a window, which is the active one. |
+
 Three fixtures are crafted from `ezdxf-r2010-draw-order.AC1015.dwg` by rewriting one entity's type and its CRC (the `craft` tool of #313's working notes; the result is checked by the tests, not by hand):
 
 | File | What it covers |
