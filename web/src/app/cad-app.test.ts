@@ -60,7 +60,6 @@ const mixedFile = dxf(
   [0, "EOF"],
 );
 
-/** One slot in memory, counting what was written. */
 /**
  * A saved file's text: a DXF's bytes as a DXF reader reads them — UTF-8, or
  * its code page, Windows-1252 (#358); none for a DWG's.
@@ -75,11 +74,22 @@ function textOf(content: string | Uint8Array): string {
   }
 }
 
+/** What this tab keeps, and what tabs no longer open left behind, in memory, counting what was written. */
 class FakeAutosave implements AutosaveStore {
   record: AutosaveRecord | undefined;
+  /** Newest first. */
+  leftBehind: AutosaveRecord[] = [];
   saves = 0;
   load(): Promise<AutosaveRecord | undefined> {
-    return Promise.resolve(this.record);
+    return Promise.resolve(this.leftBehind[0]);
+  }
+  adopt(): Promise<void> {
+    this.record = this.leftBehind.shift();
+    return Promise.resolve();
+  }
+  discard(): Promise<void> {
+    this.leftBehind.shift();
+    return Promise.resolve();
   }
   save(record: AutosaveRecord): Promise<void> {
     this.saves += 1;
@@ -374,7 +384,8 @@ describe("autosave and recovery", () => {
     expect(kept).toContain("CADSLATE_IMAGES");
 
     const second = harness();
-    second.host.autosave.record = first.host.autosave.record;
+    const { record } = first.host.autosave;
+    second.host.autosave.leftBehind = record ? [record] : [];
     await second.app.start();
     second.app.recover();
     await second.tick();
@@ -401,12 +412,14 @@ describe("autosave and recovery", () => {
 
   test("a kept drawing is offered on start and recovered as a normal open", async () => {
     const { app, host, tick, enter, segmentCount } = harness();
-    host.autosave.record = {
-      name: "plan.dxf",
-      bytes: encode(cleanFile),
-      savedAt: 1_700_000_000_000,
-      exported: false,
-    };
+    host.autosave.leftBehind = [
+      {
+        name: "plan.dxf",
+        bytes: encode(cleanFile),
+        savedAt: 1_700_000_000_000,
+        exported: false,
+      },
+    ];
     await app.start();
     expect(app.ui.getSnapshot().recovery).toEqual({
       name: "plan.dxf",
@@ -431,12 +444,14 @@ describe("autosave and recovery", () => {
   test("recovering asks before it replaces what was drawn under the offer (#578)", async () => {
     const { app, host, tick, enter, segmentCount, engine } = harness();
     const circles = () => engine.readScene((frame) => frame.arcs.length / 5);
-    host.autosave.record = {
-      name: "plan.dxf",
-      bytes: encode(cleanFile),
-      savedAt: 1,
-      exported: false,
-    };
+    host.autosave.leftBehind = [
+      {
+        name: "plan.dxf",
+        bytes: encode(cleanFile),
+        savedAt: 1,
+        exported: false,
+      },
+    ];
     await app.start();
     enter("C", "10,10", "5");
     await tick();
@@ -462,31 +477,63 @@ describe("autosave and recovery", () => {
 
   test("a kept drawing can be declined, which frees the slot", async () => {
     const { app, host } = harness();
-    host.autosave.record = {
-      name: undefined,
-      bytes: encode(cleanFile),
-      savedAt: 1,
-      exported: false,
-    };
+    host.autosave.leftBehind = [
+      {
+        name: undefined,
+        bytes: encode(cleanFile),
+        savedAt: 1,
+        exported: false,
+      },
+    ];
     await app.start();
     expect(app.ui.getSnapshot().recovery).toBeDefined();
     app.discardRecovery();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(app.ui.getSnapshot().recovery).toBeUndefined();
-    expect(host.autosave.record).toBeUndefined();
+    expect(host.autosave.leftBehind).toEqual([]);
   });
 
-  test("an exported record is not offered, and opening a file replaces the kept drawing", async () => {
-    const { app, host, tick, enter } = harness();
-    host.autosave.record = {
-      name: "old.dxf",
+  test("discarding the offer leaves what was drawn under it kept (#577)", async () => {
+    const { app, host, tick, elapse, enter, decode } = harness();
+    host.autosave.leftBehind = [
+      { name: "old.dxf", bytes: encode(cleanFile), savedAt: 1, exported: false },
+    ];
+    await app.start();
+    enter("C", "10,10", "5");
+    await tick();
+    await elapse();
+    app.discardRecovery();
+    await tick();
+    expect(host.autosave.leftBehind).toEqual([]);
+    expect(host.autosave.record?.exported).toBe(false);
+    expect(decode(host.autosave.record)).toContain("AcDbCircle");
+  });
+
+  test("drawings left behind by several tabs are offered one after another (#579)", async () => {
+    const { app, host, tick, segmentCount } = harness();
+    const left = (name: string) => ({
+      name,
       bytes: encode(cleanFile),
       savedAt: 1,
-      exported: true,
-    };
+      exported: false,
+    });
+    host.autosave.leftBehind = [left("a.dxf"), left("b.dxf"), left("c.dxf")];
     await app.start();
+    app.discardRecovery();
+    await tick();
+    expect(app.ui.getSnapshot().recovery?.name).toBe("b.dxf");
+    app.recover();
+    await tick();
+    // Recovered, it is this tab's; the other waits for the next start.
+    expect(segmentCount()).toBe(1);
+    expect(host.autosave.record?.name).toBe("b.dxf");
     expect(app.ui.getSnapshot().recovery).toBeUndefined();
+    expect(host.autosave.leftBehind.map((record) => record.name)).toEqual(["c.dxf"]);
+  });
 
+  test("opening a file keeps it as this tab's drawing, held by a file", async () => {
+    const { host, tick, enter } = harness();
+    enter("L", "0,0", "10,0", "");
     host.files.fileToPick = { name: "plan.dxf", bytes: encode(cleanFile) };
     enter("OPEN");
     await tick();
@@ -1067,7 +1114,7 @@ describe("saving to a file", () => {
     const handle = { name: "house.dwg" } as unknown as FileSystemFileHandle;
     const { app, host, tick, enter } = harness();
     host.files.writesBack = true;
-    host.autosave.record = { ...kept, handle };
+    host.autosave.leftBehind = [{ ...kept, handle }];
     await app.start();
     app.recover();
     await tick();
@@ -1091,14 +1138,16 @@ describe("saving to a file", () => {
   test("a kept drawing that cannot be read changes nothing: not the drawing, its file, or the offer (#575)", async () => {
     const { app, host, tick, elapse, enter, segmentCount } = harness();
     host.files.writesBack = true;
-    host.autosave.record = {
-      name: "B.dxf",
-      handle: { name: "B.dxf" } as unknown as FileSystemFileHandle,
-      format: "dxf",
-      bytes: encode("not a drawing"),
-      savedAt: 1,
-      exported: false,
-    };
+    host.autosave.leftBehind = [
+      {
+        name: "B.dxf",
+        handle: { name: "B.dxf" } as unknown as FileSystemFileHandle,
+        format: "dxf",
+        bytes: encode("not a drawing"),
+        savedAt: 1,
+        exported: false,
+      },
+    ];
     await app.start();
     host.files.fileToPick = {
       name: "A.dxf",
@@ -1136,13 +1185,15 @@ describe("saving to a file", () => {
     ] as const) {
       const { app, host, tick, enter } = harness();
       host.files.writesBack = true;
-      host.autosave.record = {
-        name,
-        handle: { name } as unknown as FileSystemFileHandle,
-        bytes: encode(cleanFile),
-        savedAt: 1,
-        exported: false,
-      };
+      host.autosave.leftBehind = [
+        {
+          name,
+          handle: { name } as unknown as FileSystemFileHandle,
+          bytes: encode(cleanFile),
+          savedAt: 1,
+          exported: false,
+        },
+      ];
       await app.start();
       app.recover();
       await tick();
@@ -1247,14 +1298,14 @@ describe("saving to a file", () => {
   test("a record whose name is not its file's is written to neither without asking (#575)", async () => {
     const { app, host, tick, enter } = harness();
     host.files.writesBack = true;
-    host.autosave.record = {
+    host.autosave.leftBehind.push({
       name: "A.dxf",
       handle: { name: "B.dxf" } as unknown as FileSystemFileHandle,
       format: "dxf",
       bytes: encode(cleanFile),
       savedAt: 1,
       exported: false,
-    };
+    });
     await app.start();
     app.recover();
     await tick();
@@ -2236,14 +2287,14 @@ describe("a part a link asked for", () => {
 
   test("waits while a kept drawing is offered, which is not written over", async () => {
     const h = harness();
-    h.host.autosave.record = kept();
+    h.host.autosave.leftBehind = [kept()];
     await h.app.start();
     h.app.openPart(PART);
     await h.tick();
     await h.elapse();
     expect(arcs(h)).toBe(0);
     expect(h.host.autosave.saves).toBe(0);
-    expect(h.host.autosave.record?.name).toBe("plan.dxf");
+    expect(h.host.autosave.leftBehind).toHaveLength(1);
     expect(h.app.ui.getSnapshot().recovery?.partWaits).toBe(true);
 
     h.app.discardRecovery();
@@ -2253,7 +2304,7 @@ describe("a part a link asked for", () => {
 
   test("is not drawn over the drawing the user recovered", async () => {
     const h = harness();
-    h.host.autosave.record = kept();
+    h.host.autosave.leftBehind = [kept()];
     await h.app.start();
     h.app.openPart(PART);
     h.app.recover();
@@ -2270,7 +2321,7 @@ describe("a part a link asked for", () => {
     };
     for (const act of [drew, opened]) {
       const h = harness();
-      h.host.autosave.record = kept();
+      h.host.autosave.leftBehind = [kept()];
       await h.app.start();
       h.app.openPart(commands(DEFAULTS.in));
       act(h);
@@ -2286,7 +2337,7 @@ describe("a part a link asked for", () => {
 
     // Discarded before a frame has told the shell of the change.
     const h = harness();
-    h.host.autosave.record = kept();
+    h.host.autosave.leftBehind = [kept()];
     await h.app.start();
     h.app.openPart(PART);
     drew(h);
