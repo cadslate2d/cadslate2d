@@ -917,6 +917,27 @@ fn the_papers_own_viewport_is_no_window_and_is_written_before_them() {
     assert_eq!(windows(&zoomed, "Bordered"), window);
 }
 
+/// #631: a sheet that was not on screen when it was saved may have its
+/// viewports numbered 0. The first is still the paper's own, unless it
+/// does not show the paper at itself or has not the status all have.
+#[test]
+fn the_papers_own_viewport_is_the_first_where_none_is_numbered_1() {
+    let source = fs::read_to_string(fixtures("valid").join("ezdxf-r2010-layouts.dxf")).unwrap();
+    let windows_of = |text: &str| {
+        let drawing = cad_dxf::import(text.as_bytes()).unwrap().drawing;
+        ["Landscape", "Letter", "Bordered"].map(|sheet| windows(&drawing, sheet).len())
+    };
+    let unnumbered = source
+        .replace("\n 69\n1\n", "\n 69\n0\n")
+        .replace("\n 69\n3\n", "\n 69\n0\n");
+    assert_eq!(viewport_numbers(&unnumbered), ["0", "0", "0", "0"]);
+    assert_eq!(windows_of(&unnumbered), [0, 0, 1]);
+    let elsewhere = unnumbered.replace("\n 12\n200.0\n", "\n 12\n150.0\n");
+    assert_eq!(windows_of(&elsewhere), [0, 0, 2]);
+    let without_status = unnumbered.replace("\n 90\n557088\n", "\n 90\n0\n");
+    assert_eq!(windows_of(&without_status), [1, 1, 2]);
+}
+
 /// #631: an earlier version numbered its windows from 1. They are windows
 /// still, even one that shows the model at itself, as `SHEETLAYOUT` makes
 /// at 1:1.

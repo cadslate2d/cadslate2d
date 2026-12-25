@@ -42,9 +42,10 @@ const CODEPAGE: &str = "ANSI_1252";
 const MTEXT_PIECE: usize = 250;
 /// The width-to-height ratio of the viewport that opens on the drawing.
 const VIEW_ASPECT: f64 = 1.5;
-/// The bit of a VIEWPORT's status (90) the format has always set. We set
-/// it on a paper's own viewport alone, and our versions to 0.4.0 on none,
-/// which is how the reader tells the two where there is no number (#631).
+/// The bit of a VIEWPORT's status (90) other programs always set. Ours to
+/// 0.4.0 never did, nor wrote a viewport for the paper itself: a first
+/// viewport without it is a window, which is how the reader tells the two
+/// where there is no number (#631).
 pub(crate) const VIEWPORT_ENABLED: i64 = 0x8000;
 
 /// A record's handle: a hexadecimal number unique in the file.

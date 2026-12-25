@@ -35,6 +35,7 @@ The source goes through this project's own DXF reader and writer first, so that 
 | `ezdxf-r2010-dimension-chains.dxf`, `ezdxf-r2010-ordinate-dimensions.dxf` | `DIMENSION` of every kind: linear, aligned, angular, radius, diameter, ordinate; with text overrides and the blocks they own. |
 | `ezdxf-r2010-leaders.dxf`, `ezdxf-r2010-multileaders.dxf` | `LEADER`s; `MULTILEADER`s with text and with a block, and their `MLEADERSTYLE`s (`AC1018` and `AC1021` hold the styles; `AC1015` predates them, and the writer leaves a style's block scale at 1). |
 | `layouts.dxf` | Two layouts, each with a line on its paper, and a `VIEWPORT` on the first. The writer names both paper blocks `*Paper_Space`; the reader names the second `*Paper_Space0`, as AutoCAD does. |
+| `ezdxf-r2010-layouts.dxf` | Three sheets, each with a viewport of its own, `Bordered` with a window on the model besides, which its `LAYOUT` names as the active viewport: saved while the model was worked on through it (#631, [ADR-0044](../../docs/adr/0044-where-a-layouts-paper-lies.md)). Written with acadrust 0.6.9. |
 | `ezdxf-r2010-named-views.dxf`, `ezdxf-r2010-groups.dxf`, `ezdxf-r2010-layer-states.dxf` | `VIEW` rows; `GROUP`s named and unnamed; `ACAD_LAYERSTATES` `XRECORD`s. |
 
 Three fixtures are crafted from `ezdxf-r2010-draw-order.AC1015.dwg` by rewriting one entity's type and its CRC (the `craft` tool of #313's working notes; the result is checked by the tests, not by hand):

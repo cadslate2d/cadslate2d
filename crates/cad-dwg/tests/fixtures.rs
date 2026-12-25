@@ -94,7 +94,8 @@ fn every_valid_fixture_opens_with_its_sections_and_an_increasing_object_map() {
             );
         }
         for section in file.sections() {
-            if section.name != SectionName::Objects {
+            // One with no name holds nothing: a writer lists it all the same.
+            if !matches!(section.name, SectionName::Objects | SectionName::Empty) {
                 assert!(
                     !section.data.is_empty(),
                     "{name}: {:?} is empty",

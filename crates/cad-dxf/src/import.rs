@@ -2540,7 +2540,7 @@ impl<'a> Reader<'a> {
                 .iter()
                 .position(|block| block.name.eq_ignore_ascii_case(&block_name));
             let mut block = at.map(|at| paper_blocks.remove(at)).unwrap_or_default();
-            self.leave_out_the_papers_own_viewport(&mut block.entities, after(331).as_deref());
+            self.leave_out_the_papers_own_viewport(&mut block.entities);
             let order = after(71).and_then(|v| v.parse().ok()).unwrap_or(0);
             kept.push((
                 order,
@@ -2565,7 +2565,7 @@ impl<'a> Reader<'a> {
         // file without an OBJECTS section — is a layout of its own when
         // something is on it, named like a writer would name it.
         for mut block in paper_blocks {
-            self.leave_out_the_papers_own_viewport(&mut block.entities, None);
+            self.leave_out_the_papers_own_viewport(&mut block.entities);
             if block.entities.is_empty() && block.kept.is_empty() {
                 continue;
             }
@@ -2595,21 +2595,18 @@ impl<'a> Reader<'a> {
 
     /// Takes out the viewport through which a paper is itself seen, which
     /// programs write first and number 1 (69), and which is no window on
-    /// it (#631). `active` is the viewport the paper's LAYOUT names (331).
+    /// it (#631).
     ///
-    /// Two kinds of file do not say which it is by the number: a DWG, which
-    /// has none, and one of ours to 0.4.0, which wrote no such viewport and
-    /// numbered its windows from 1. There the first is the paper's when it
-    /// shows the paper at itself — the point at its centre its own, at one
-    /// to one — and is marked for it: named by the LAYOUT, with the status
-    /// ([`VIEWPORT_ENABLED`]) those versions never wrote. A window at one to
-    /// one may show the model so too, and one that is not marked is kept: a
-    /// paper seen twice is seen, and a window lost is not.
-    fn leave_out_the_papers_own_viewport(
-        &mut self,
-        entities: &mut PaperEntities,
-        active: Option<&str>,
-    ) {
+    /// Not every file says which it is by the number: a DWG has none, a DXF
+    /// may number the viewports of a sheet not on screen 0, and one of ours
+    /// to 0.4.0 wrote no such viewport and numbered its windows from 1.
+    /// There the first is the paper's when it shows the paper at itself —
+    /// the point at its centre its own, at one to one — and has the status
+    /// every viewport has ([`VIEWPORT_ENABLED`]) but those of our versions
+    /// that wrote none for the paper. A first one that lacks either is a
+    /// window, and kept. Which viewport the LAYOUT names (331) does not
+    /// say: it is the last one worked in, a window as likely as the paper's.
+    fn leave_out_the_papers_own_viewport(&mut self, entities: &mut PaperEntities) {
         let mut viewports = entities
             .iter()
             .enumerate()
@@ -2627,17 +2624,13 @@ impl<'a> Reader<'a> {
                 .or_else(|| {
                     viewports
                         .next()
-                        .filter(|(.., pending)| pending.viewport_number.is_none())
+                        .filter(|(.., pending)| matches!(pending.viewport_number, None | Some(0)))
                 })
                 .filter(|(_, viewport, pending)| {
                     shows_the_paper_at_itself(viewport)
                         && pending
                             .viewport_flags
                             .is_some_and(|flags| flags & VIEWPORT_ENABLED != 0)
-                        && active.is_some_and(|active| {
-                            let named = |own: &String| own.eq_ignore_ascii_case(active);
-                            pending.handle.as_ref().is_some_and(named)
-                        })
                 })
         };
         if let Some(at) = own.map(|(at, ..)| at) {

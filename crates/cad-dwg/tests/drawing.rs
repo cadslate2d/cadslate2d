@@ -118,6 +118,62 @@ fn a_window_an_earlier_version_wrote_at_itself_is_still_a_window() {
     }
 }
 
+/// #631: the viewport a LAYOUT names (331) is the last one worked in, not
+/// the paper's own. Another program's file saved with a model window active
+/// opens with that window, and with nothing over the sheet.
+#[test]
+fn a_sheet_saved_with_a_window_active_opens_with_its_windows_alone() {
+    for version in ["AC1015", "AC1018", "AC1021"] {
+        let name = format!("ezdxf-r2010-layouts.{version}.dwg");
+        let bytes = fs::read(root().join("test-data/dwg/valid").join(&name)).unwrap();
+        // As it was saved: two viewports, and the second active.
+        let records = cad_dwg::records(&cad_dwg::File::open(&bytes).unwrap()).unwrap();
+        let all = |record: &cad_dxf::Record, code: i32| -> Vec<String> {
+            let of_code = record.groups.iter().filter(|(c, _)| *c == code);
+            of_code.map(|(_, value)| value.clone()).collect()
+        };
+        let sheet = records
+            .iter()
+            .find(|r| r.kind == "LAYOUT" && all(r, 1).iter().any(|name| name == "Bordered"))
+            .unwrap();
+        let paper = all(sheet, 330).pop().unwrap();
+        let viewports: Vec<String> = records
+            .iter()
+            .skip_while(|r| r.kind != "BLOCK" || !all(r, 5).contains(&paper))
+            .take_while(|r| r.kind != "ENDBLK")
+            .filter(|r| r.kind == "VIEWPORT")
+            .map(|r| all(r, 5).remove(0))
+            .collect();
+        assert_eq!(viewports.len(), 2, "{name}");
+        assert_eq!(all(sheet, 331), [viewports[1].clone()], "{name}");
+
+        let import = cad_dwg::import(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(import.report.viewports, 1, "{name}");
+        let windows = |space: &str| -> Vec<cad_document::ViewportEntity> {
+            let mut layouts = import.drawing.layouts().iter();
+            let (id, _) = layouts.find(|(_, layout)| layout.name == space).unwrap();
+            let entities = import.drawing.entities_in(id);
+            entities
+                .filter_map(|(_, entity)| match entity {
+                    Entity::Viewport(window) => Some(*window),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert!(windows("Landscape").is_empty(), "{name}");
+        assert!(windows("Letter").is_empty(), "{name}");
+        let [window] = windows("Bordered")[..] else {
+            panic!("{name}: one window");
+        };
+        assert_eq!((window.width, window.height), (300.0, 200.0), "{name}");
+        assert_eq!(
+            window.view_center,
+            cad_core::Point2::new(500.0, 250.0),
+            "{name}"
+        );
+    }
+}
+
 /// A drawing with two layouts and a viewport (#314): every version opens
 /// to the same spaces, each with what the source put on it, and the
 /// viewport on the first layout's paper with its view.
