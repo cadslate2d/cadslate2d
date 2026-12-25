@@ -772,10 +772,13 @@ impl CadSession {
 
     /// Records that the host has saved the drawing (the bytes of
     /// `snapshot_file`) as `format` — to `name`, when it has a file now
-    /// (#159, #319).
-    pub fn mark_exported(&mut self, name: Option<String>, format: &str) -> u32 {
+    /// (#159, #319) — as it was at `revision`, the UI state's when the bytes
+    /// were taken: writing them takes a while, and the user may draw (#574).
+    pub fn mark_exported(&mut self, name: Option<String>, format: &str, revision: f64) -> u32 {
         let format = FileFormat::from_id(format).unwrap_or_default();
-        let dirty = self.session.mark_exported(name.as_deref(), format);
+        let dirty = self
+            .session
+            .mark_exported(name.as_deref(), format, revision as u64);
         self.report(dirty)
     }
 
@@ -1243,7 +1246,8 @@ SE",
             let format = cad.session.document_format();
             assert_eq!(format.id(), id);
             assert_eq!(signature(&cad.snapshot_file(format.id())), version);
-            cad.mark_exported(Some("my plan.dwg".into()), id);
+            let revision = cad.session.ui_state().revision as f64;
+            cad.mark_exported(Some("my plan.dwg".into()), id, revision);
             let state = cad.session.ui_state();
             assert_eq!(state.document_name.as_deref(), Some("my plan.dwg"));
             assert!(!state.unsaved_changes);

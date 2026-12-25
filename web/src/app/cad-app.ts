@@ -176,6 +176,8 @@ export class CadApp {
   #recoverable: AutosaveRecord | undefined;
   /** The file the drawing came from or last went to, where the browser can write back. */
   #target: FileTarget | undefined;
+  /** Counts the drawings put in one another's place: a save knows whether its own is still here. */
+  #document = 0;
   /** Whether the save the export warning asked about must ask where. */
   /** The save a warning is asking about (DESIGN §24.2): whether it asks where, and its format. */
   #pendingSave: { ask: boolean; format: DocumentFormat } | undefined;
@@ -541,6 +543,7 @@ export class CadApp {
     if (!record || this.#failed) return;
     const dirty = this.engine.loadDrawing(record.bytes, record.name ?? RECOVERED_FILE_NAME);
     this.loop.invalidate(dirty);
+    this.#document += 1;
     this.#target =
       record.handle && record.name ? { name: record.name, handle: record.handle } : undefined;
     // What was recovered is still unexported: it stays recoverable.
@@ -912,6 +915,7 @@ export class CadApp {
       return;
     this.loop.invalidate(this.engine.newDrawing());
     this.ui.refresh(this.engine);
+    this.#document += 1;
     this.#target = undefined;
     this.#cancelAutosave?.();
     this.#keptRevision = undefined;
@@ -928,6 +932,7 @@ export class CadApp {
     // A file that cannot be read leaves the drawing as it was (#406): it
     // is not the drawing's file, and what was kept of the drawing stays.
     if ((dirty & Dirty.Scene) === 0) return;
+    this.#document += 1;
     this.#target = file.target;
     // The opened file holds the drawing: whatever was kept before is replaced.
     this.#cancelAutosave?.();
@@ -1013,7 +1018,10 @@ export class CadApp {
 
   async #performSave(ask: boolean, format: DocumentFormat): Promise<void> {
     const files = this.#host.files;
+    // What is written is the drawing as it is now; the write, or the dialog
+    // before it, takes a while, and the user may draw meanwhile (#574).
     const state = this.engine.uiState();
+    const document = this.#document;
     const bytes = this.engine.snapshotFile(format);
     if (bytes.length === 0) {
       this.ui.refresh(this.engine);
@@ -1033,9 +1041,12 @@ export class CadApp {
       : await files.saveAs(nameFor(state.documentName, format), content, mimeType, format);
     if (!target) return;
     this.#host.count("export");
+    // Another drawing was opened meanwhile: the file is not that one's.
+    if (this.#failed || document !== this.#document) return;
     this.#target = files.writesBack ? target : undefined;
-    this.loop.invalidate(this.engine.markExported(target.name, format));
-    // The file holds the drawing now: a reload has nothing to recover.
+    this.loop.invalidate(this.engine.markExported(target.name, format, state.revision));
+    // The file holds the drawing now: a reload has nothing to recover — but
+    // what was drawn while it was written, which this keeps as unexported.
     this.#cancelAutosave?.();
     void this.#keep(true);
   }

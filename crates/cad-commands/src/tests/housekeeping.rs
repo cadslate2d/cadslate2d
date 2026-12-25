@@ -324,7 +324,7 @@ fn a_command_that_changes_nothing_leaves_the_history_as_it_was() {
     // back the change there was, not the one there was not.
     let mut h = Harness::new();
     h.enter_all(&["LTSCALE", "2"]);
-    h.session.mark_exported(None, crate::FileFormat::Dxf);
+    h.mark_exported(None, crate::FileFormat::Dxf);
     h.enter_all(&["LTSCALE", "2"]);
     assert!(!h.session.ui_state().unsaved_changes, "{:?}", h.log());
     h.enter("U");
