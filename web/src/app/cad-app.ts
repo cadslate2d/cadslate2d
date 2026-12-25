@@ -178,6 +178,11 @@ export class CadApp {
   #target: FileTarget | undefined;
   /** Counts the drawings put in one another's place: a save knows whether its own is still here. */
   #document = 0;
+  /** The saves under way, settled; none, and nothing is being written. */
+  #saving: Promise<unknown> | undefined;
+  /** Counts the saves asked for: the newest one done says which file is the drawing's. */
+  #savesAsked = 0;
+  #newestSaved = 0;
   /** Whether the save the export warning asked about must ask where. */
   /** The save a warning is asking about (DESIGN §24.2): whether it asks where, and its format. */
   #pendingSave: { ask: boolean; format: DocumentFormat } | undefined;
@@ -731,8 +736,7 @@ export class CadApp {
       case HostRequest.ExportFile:
         return this.#save(true, request.format ?? "dxf");
       case HostRequest.SaveFile:
-        // SAVE keeps the format the file came in (#319).
-        return this.#save(false, this.engine.uiState().documentFormat);
+        return this.#saveToItsFile();
       case HostRequest.Settings:
         this.openSettings();
         return;
@@ -940,6 +944,19 @@ export class CadApp {
   }
 
   /**
+   * SAVE: to the drawing's file, in the format it came in (#319). Which file
+   * that is, a save under way may be about to say: this one waits for it,
+   * and writes the drawing as it is then (#574).
+   */
+  async #saveToItsFile(): Promise<void> {
+    const document = this.#document;
+    while (this.#saving) await this.#saving;
+    // The drawing asked about gave its place to another meanwhile.
+    if (this.#failed || document !== this.#document) return;
+    await this.#save(false, this.engine.uiState().documentFormat);
+  }
+
+  /**
    * Saves the drawing as `format`: back to its file when the browser can
    * and `ask` is not set (SAVE), otherwise to a file the user chooses
    * (SAVEAS, DXFOUT), which is a download where the browser has no picker
@@ -1016,7 +1033,18 @@ export class CadApp {
     if (await this.#host.files.saveAs(file, pdf, PDF_MIME_TYPE)) this.#host.count("export");
   }
 
-  async #performSave(ask: boolean, format: DocumentFormat): Promise<void> {
+  #performSave(ask: boolean, format: DocumentFormat): Promise<void> {
+    const save = this.#saveNow(ask, format);
+    const saving = Promise.allSettled([this.#saving, save]).then(() => {
+      if (this.#saving === saving) this.#saving = undefined;
+    });
+    this.#saving = saving;
+    return save;
+  }
+
+  async #saveNow(ask: boolean, format: DocumentFormat): Promise<void> {
+    this.#savesAsked += 1;
+    const order = this.#savesAsked;
     const files = this.#host.files;
     // What is written is the drawing as it is now; the write, or the dialog
     // before it, takes a while, and the user may draw meanwhile (#574).
@@ -1043,6 +1071,10 @@ export class CadApp {
     this.#host.count("export");
     // Another drawing was opened meanwhile: the file is not that one's.
     if (this.#failed || document !== this.#document) return;
+    // A save asked for after this one is done already: the drawing is in
+    // its file, as it was then, and this one wrote an older drawing.
+    if (order < this.#newestSaved) return;
+    this.#newestSaved = order;
     this.#target = files.writesBack ? target : undefined;
     this.loop.invalidate(this.engine.markExported(target.name, format, state.revision));
     // The file holds the drawing now: a reload has nothing to recover — but
