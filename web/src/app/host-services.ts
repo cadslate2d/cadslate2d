@@ -2,7 +2,7 @@
 // and the autosave slot. Behind an interface so the app logic can be tested
 // without a browser (dependency inversion).
 
-import { DOCUMENT_FORMATS, type DocumentFormat } from "../cad/engine";
+import { type DocumentFormat } from "../cad/engine";
 import { browserPdfReader } from "../renderer/pdf-reader";
 import { browserPictureDecoder } from "../renderer/picture-decoder";
 import { countEvent, type Count } from "./counts";
@@ -42,8 +42,8 @@ export interface FileAccess {
   /**
    * Saves `content` to a file the user chooses — a dialog, or a download
    * where there is none — and says where it went; `undefined` if they
-   * cancelled. A drawing names its `format` (#319): the dialog offers the
-   * drawing formats with that one first.
+   * cancelled. A drawing names its `format` (#319), and is never written to
+   * a file named as another's (#576): it rejects.
    */
   saveAs(
     suggestedName: string,
@@ -51,8 +51,13 @@ export interface FileAccess {
     mimeType: string,
     format?: DocumentFormat,
   ): Promise<FileTarget | undefined>;
-  /** Writes `content` back to `target`. `false` when the browser would not, so the caller asks where instead. */
-  write(target: FileTarget, content: FileContent): Promise<boolean>;
+  /**
+   * Writes `content`, a drawing in `format`, back to `target`. `false` when
+   * the browser would not, or the file is named as another format's — one
+   * opened may be, for OPEN reads the format from the bytes (#576) — so the
+   * caller asks where instead.
+   */
+  write(target: FileTarget, content: FileContent, format: DocumentFormat): Promise<boolean>;
 }
 
 /** The drawing as last kept in the browser (DESIGN §25; ADR-0019). */
@@ -211,18 +216,23 @@ function openTypesFor(accept: string): FilePickerAcceptType[] {
 
 /**
  * What the save picker offers for a file of this type (#187: plots are
- * PDFs): for a drawing, every format, the one asked for first (#319).
+ * PDFs): for a drawing, the format it is written in and no other (#576).
+ * SAVEAS has asked which, and the picker would not say what was chosen.
  */
 export function saveTypesFor(mimeType: string, format?: DocumentFormat): FilePickerAcceptType[] {
   if (mimeType === "application/pdf") return PDF_TYPES;
   if (format === undefined) return DXF_TYPES;
-  const others = DOCUMENT_FORMATS.filter((other) => other !== format);
-  return [format, ...others].map((each) => DRAWING_FORMAT_TYPES[each]);
+  return [DRAWING_FORMAT_TYPES[format]];
 }
 
 /** Whether a file of this name is one of `format`, by its extension. */
 export function isNamedAs(name: string, format: DocumentFormat): boolean {
   return name.toLowerCase().endsWith(format === "dxf" ? ".dxf" : ".dwg");
+}
+
+/** Whether a file of this name is one of the other kind than `format`: no drawing is written to it (#576). */
+function isNamedAsAnother(name: string, format: DocumentFormat): boolean {
+  return isNamedAs(name, format === "dxf" ? "dwg2000" : "dxf");
 }
 
 /** A cancelled picker rejects with an AbortError: that is an answer, not a failure. */
@@ -298,6 +308,12 @@ export const fileSystemAccessFiles: FileAccess = {
         suggestedName,
         types: saveTypesFor(mimeType, format),
       });
+      // The name can still be typed as the other kind's.
+      if (format !== undefined && isNamedAsAnother(handle.name, format)) {
+        throw new Error(
+          `${handle.name} is not a name for a ${format === "dxf" ? "DXF" : "DWG"}: SAVEAS writes another format`,
+        );
+      }
       await inTurn(handle, () => writeThrough(handle, content));
       return { name: handle.name, handle };
     } catch (error) {
@@ -306,9 +322,9 @@ export const fileSystemAccessFiles: FileAccess = {
     }
   },
 
-  async write(target, content) {
+  async write(target, content, format) {
     const { handle } = target;
-    if (!handle) return false;
+    if (!handle || isNamedAsAnother(handle.name, format)) return false;
     return inTurn(handle, async () => {
       if (!(await mayWrite(handle))) return false;
       await writeThrough(handle, content);

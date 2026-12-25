@@ -933,7 +933,7 @@ export class CadApp {
   /** WBLOCK's file (#222): saved where the user chooses. */
   async #writeBlock(): Promise<void> {
     const file = this.engine.takeBlockFile();
-    if (file) await this.#host.files.saveAs(file.name, file.text, DXF_MIME_TYPE);
+    if (file) await this.#host.files.saveAs(file.name, file.text, DXF_MIME_TYPE, "dxf");
   }
 
   /**
@@ -1090,7 +1090,10 @@ export class CadApp {
     // format, or SAVE of a drawing whose file came in otherwise, asks where.
     const known = state.documentFormat === format ? this.#target : undefined;
     const writtenBack =
-      !ask && known !== undefined && files.writesBack && (await files.write(known, content));
+      !ask &&
+      known !== undefined &&
+      files.writesBack &&
+      (await files.write(known, content, format));
     const target = writtenBack
       ? known
       : await files.saveAs(nameFor(state.documentName, format), content, mimeType, format);
