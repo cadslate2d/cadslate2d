@@ -3471,6 +3471,107 @@ mod tests {
         assert_eq!(value(&model, 340), value(&layouts[0], 5));
     }
 
+    /// #563: a number a file holds may overflow where those it is worked out
+    /// of do not — the height of a viewport's view, an angle in degrees,
+    /// where a centred text starts, a hatch's lines, a dimension as it is
+    /// laid out. The transaction refuses what makes one, so what is saved
+    /// opens again.
+    #[test]
+    fn what_a_file_could_not_hold_of_an_object_never_reaches_one() {
+        use cad_document::{
+            ArcEntity, DimensionEntity, HatchEntity, HatchStyle, Justification, Measure, Path,
+            TextEntity, ViewportEntity, WipeoutEntity,
+        };
+        let p = Point2::new;
+        let window = |scale| ViewportEntity::new(p(100.0, 50.0), 100.0, 100.0, p(0.0, 0.0), scale);
+        let arc = |start| ArcEntity::new(p(0.0, 0.0), 1.0, start, 1.0);
+        let label = |height, rotation| {
+            let mut text = TextEntity::new(p(0.0, 0.0), height, rotation, "WIDE WORDS");
+            text.justification = Justification::Center;
+            text
+        };
+        let triangle = || Path {
+            vertices: vec![p(0.0, 0.0), p(1.0, 0.0), p(1.0, 1.0)],
+            bulges: vec![0.0; 3],
+            closed: true,
+        };
+        let hatch = |angle, scale| HatchEntity {
+            loops: vec![triangle()],
+            style: HatchStyle::Pattern {
+                name: "ANSI31".to_owned(),
+                angle,
+                scale,
+                origin: p(0.0, 0.0),
+            },
+        };
+        let between = |x: f64| {
+            let (a, b) = (p(-x, 0.0), p(x, 0.0));
+            DimensionEntity::new(Measure::Aligned { a, b }, p(0.0, 10.0))
+        };
+        // As a transformation leaves it, which checks no area.
+        let cover = |x: f64| WipeoutEntity {
+            vertices: vec![p(-x, 0.0), p(x, 0.0), p(x, 1.0)],
+        };
+        let cases: [(&str, Entity, Entity); 8] = [
+            (
+                "a view's height",
+                window(1e-300).into(),
+                window(1e-308).into(),
+            ),
+            ("an arc's angle", arc(0.5).into(), arc(1e307).into()),
+            (
+                "a text's angle",
+                label(1.0, 0.5).into(),
+                label(1.0, 1e307).into(),
+            ),
+            (
+                "a text's start",
+                label(1.0, 0.0).into(),
+                label(1e308, 0.0).into(),
+            ),
+            (
+                "a hatch's angle",
+                hatch(0.5, 1.0).into(),
+                hatch(1e307, 1.0).into(),
+            ),
+            (
+                "a hatch's lines",
+                hatch(0.0, 1.0).into(),
+                hatch(0.0, 1e308).into(),
+            ),
+            (
+                "a dimension's value",
+                between(5.0).into(),
+                between(1e308).into(),
+            ),
+            ("a wipeout's size", cover(5.0).into(), cover(1e308).into()),
+        ];
+        for (what, sound, overflowing) in cases {
+            for (entity, refused) in [(sound, false), (overflowing, true)] {
+                let mut drawing = Drawing::from_entities([line(0.0, 0.0, 1.0, 0.0)]);
+                let mut tx = drawing.transaction();
+                let sheet = tx.add_layout(Layout::named("Sheet")).unwrap();
+                // A viewport's own check refuses it where it is put in.
+                let inserted = tx.insert_in(sheet, entity);
+                let report = tx.commit();
+                let was = inserted.is_err() || report.refused.is_some();
+                assert_eq!(was, refused, "{what}: {inserted:?} {report:?}");
+                let text = export(&drawing);
+                assert!(
+                    !text.contains("\ninf\n") && !text.contains("\n-inf\n"),
+                    "{what}"
+                );
+                let back = crate::import(text.as_bytes()).unwrap_or_else(|e| panic!("{what}: {e}"));
+                assert_eq!(
+                    back.drawing.len(),
+                    drawing.len(),
+                    "{what}: {:?}",
+                    back.report
+                );
+            }
+        }
+    }
+
     /// #563: a circle may be finite where what it reaches is not.
     #[test]
     fn extents_that_overflow_are_left_out_so_the_file_opens_again() {

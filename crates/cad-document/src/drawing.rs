@@ -4070,13 +4070,17 @@ impl TransactionBuilder<'_> {
     /// Whether every entity this transaction makes, in the drawing or in a
     /// definition, is finite: the last line, whatever command made it.
     fn is_finite(&self) -> bool {
+        let tables = self.drawing.tables();
         self.changes.iter().all(|change| match change {
             Change::Entity(
                 EntityChange::Insert { record, .. } | EntityChange::Replace { after: record, .. },
-            ) => record.entity.is_finite(),
+            ) => record.entity.is_finite(tables),
             Change::Block(
                 TableChange::Insert { row, .. } | TableChange::Replace { after: row, .. },
-            ) => row.entities.iter().all(|record| record.entity.is_finite()),
+            ) => row
+                .entities
+                .iter()
+                .all(|record| record.entity.is_finite(tables)),
             _ => true,
         })
     }

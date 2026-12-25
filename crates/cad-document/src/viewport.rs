@@ -34,7 +34,9 @@ pub struct ViewportEntity {
 pub enum ViewportError {
     /// The frame's width or height is not a positive, finite number.
     Frame,
-    /// The scale is not a positive, finite number.
+    /// The scale is not a positive, finite number, or is so small or so
+    /// large that the height of the view, which a file stores in its
+    /// place, is not one (#563).
     Scale,
     /// A coordinate is not finite.
     Position,
@@ -44,7 +46,7 @@ impl fmt::Display for ViewportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Frame => write!(f, "a viewport's width and height must be positive"),
-            Self::Scale => write!(f, "a viewport's scale must be positive"),
+            Self::Scale => write!(f, "a viewport's scale must be positive and within range"),
             Self::Position => write!(f, "a viewport's position must be finite"),
         }
     }
@@ -102,7 +104,8 @@ impl ViewportEntity {
         {
             return Err(ViewportError::Frame);
         }
-        if !(self.scale.is_finite() && self.scale > 0.0) {
+        let positive = |number: f64| number.is_finite() && number > 0.0;
+        if !(positive(self.scale) && positive(self.view_height())) {
             return Err(ViewportError::Scale);
         }
         Ok(())
@@ -330,6 +333,16 @@ mod tests {
             ..viewport()
         };
         assert_eq!(scaleless.check(), Err(ViewportError::Scale));
+        // A scale of its own that is sound, of a view a file cannot hold:
+        // too high to be a number, or too low to be more than none (#563).
+        for scale in [1e-308, f64::MAX] {
+            let out_of_range = ViewportEntity {
+                height: if scale < 1.0 { 100.0 } else { 1e-300 },
+                scale,
+                ..viewport()
+            };
+            assert_eq!(out_of_range.check(), Err(ViewportError::Scale), "{scale}");
+        }
         let nowhere = ViewportEntity {
             center: p(f64::NAN, 0.0),
             ..viewport()
