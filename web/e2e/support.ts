@@ -47,6 +47,39 @@ export async function openApp(page: Page, options: OpenOptions = {}): Promise<Lo
   return canvas;
 }
 
+/**
+ * Waits until the browser keeps an unexported drawing whose DXF holds `text`:
+ * the autosave of a change follows it by a pause, and by however long the
+ * browser takes to open its database — seconds, for a new profile's first.
+ */
+export async function autosaved(page: Page, text: string): Promise<void> {
+  await expect
+    .poll(() => page.evaluate(keptDrawings), { message: `kept with ${text}`, timeout: 20_000 })
+    .toContainEqual(expect.stringContaining(text));
+}
+
+/** Runs in the page: the unexported drawings kept, as DXF. */
+async function keptDrawings(): Promise<string[]> {
+  // Opening a database that is not there would make it, without the app's store.
+  const name = "cadslate2d";
+  if (!(await indexedDB.databases()).some((each) => each.name === name)) return [];
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open(name);
+    open.onerror = () => {
+      reject(new Error(String(open.error)));
+    };
+    open.onsuccess = () => {
+      const all = open.result.transaction("autosave").objectStore("autosave").getAll();
+      all.onsuccess = () => {
+        open.result.close();
+        const records = all.result as { bytes: Uint8Array; exported: boolean }[];
+        const decoder = new TextDecoder();
+        resolve(records.filter((each) => !each.exported).map((each) => decoder.decode(each.bytes)));
+      };
+    };
+  });
+}
+
 /** Runs in the page before the app: unitless kept, unless settings are. */
 function keepUnitless(): void {
   const key = "cadslate2d.settings";

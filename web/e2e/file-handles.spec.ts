@@ -3,7 +3,7 @@
 // them in Chromium: files live in the page, and the test reads them back.
 // Firefox has no such API; its saves are downloads (`files.spec.ts`).
 import { expect, test } from "@playwright/test";
-import { enter, fakeFiles, lines, logLines, openApp, prompt } from "./support";
+import { autosaved, enter, fakeFiles, lines, logLines, openApp, prompt } from "./support";
 
 test.describe("file handles", () => {
   test("SAVE asks once, then writes back to the same file; SAVEAS asks again", async ({
@@ -101,7 +101,7 @@ test.describe("file handles", () => {
     await page.keyboard.press("Control+s");
     await expect(page.getByTestId("document")).toHaveText("drawing.dxf");
     await enter(page, "C", "50,50", "10");
-    await page.waitForTimeout(1500);
+    await autosaved(page, "AcDbCircle");
     page.once("dialog", (dialog) => void dialog.accept());
     await page.reload();
     await openApp(page, { fileSystemAccess: "fake" });

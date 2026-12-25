@@ -3,6 +3,7 @@
 // site-pages.spec.ts.
 import { expect, test, type Page } from "@playwright/test";
 import {
+  autosaved,
   downloadFrom,
   enter,
   logLines,
@@ -119,12 +120,13 @@ test("a kept drawing is offered before the flange, and says what becomes of it",
   await page.goto("./");
   await expect(prompt(page)).toHaveText("Command:");
   await enter(page, "LINE", "0,0", "100,50", "");
-  await page.waitForTimeout(1500);
+  await autosaved(page, "AcDbLine");
   await page.goto(PAGE);
   await page.getByRole("link", { name: "Edit it in CadSlate2D" }).click();
   const offer = page.getByTestId("recovery");
   await expect(offer).toContainText("The part you asked for has not been drawn.");
   await offer.getByRole("button", { name: "Discard" }).click();
+  await expect(logLines(page).filter({ hasText: "CIRCLE" }).first()).toBeAttached();
   const file = await downloadFrom(page, () => enter(page, "DXFOUT"));
   expect(circlesIn(file.text)).toBe(10);
 });

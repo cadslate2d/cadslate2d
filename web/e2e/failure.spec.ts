@@ -1,14 +1,14 @@
 // A panic in the engine (#176): the user is told, the drawing as last kept
 // is untouched, and a reload offers it back (ADR-0019).
 import { expect, test } from "@playwright/test";
-import { downloadFrom, enter, lines, logLines, openApp, prompt } from "./support";
+import { autosaved, downloadFrom, enter, lines, logLines, openApp, prompt } from "./support";
 
 test("a panic is told, and a reload recovers the drawing as last kept", async ({ page }) => {
   const canvas = await openApp(page);
   await enter(page, "L", "0,0", "100,50", "");
   await expect(prompt(page)).toHaveText("Command:");
   // The autosave follows the last change by a pause.
-  await page.waitForTimeout(1500);
+  await autosaved(page, "AcDbLine");
   // A change the pause has not kept yet.
   await enter(page, "C", "10,10", "5");
   await expect(prompt(page)).toHaveText("Command:");
