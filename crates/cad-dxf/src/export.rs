@@ -3572,6 +3572,93 @@ mod tests {
         }
     }
 
+    /// #563: a style is a few sound numbers, and may put what is drawn by it
+    /// out of range all the same. An edit of the style alone is refused for a
+    /// dimension or a multileader drawn before it, one in a definition too,
+    /// and the file is what it was; a style nothing is drawn by is kept.
+    #[test]
+    fn a_style_that_puts_what_it_draws_out_of_range_is_refused() {
+        use cad_document::{
+            BlockReferenceEntity, DimStyle, DimStyleId, DimensionEntity, MLeaderContent,
+            MLeaderEntity, MLeaderStyle, MLeaderStyleId, Measure,
+        };
+        let p = Point2::new;
+        let (a, b) = (p(0.0, 0.0), p(100.0, 0.0));
+        let dimension = || DimensionEntity::new(Measure::Aligned { a, b }, p(0.0, 10.0));
+        let note = || MLeaderEntity::new(a, b, MLeaderContent::Text("NOTE".to_owned()));
+        let enlarge = |drawing: &mut Drawing| {
+            let style = DimStyle {
+                scale: 1e308,
+                ..drawing.dim_styles().get(DimStyleId::FIRST).unwrap().clone()
+            };
+            let mut tx = drawing.transaction();
+            tx.replace_dim_style(DimStyleId::FIRST, style).unwrap();
+            tx.commit().refused
+        };
+        let holds = |drawing: &Drawing, before: &str| {
+            assert_eq!(export(drawing), before, "nothing changed");
+            let back = crate::import(before.as_bytes()).expect("our own file");
+            assert_eq!(back.drawing.len(), drawing.len());
+        };
+
+        let mut drawn = Drawing::from_entities([dimension().into()]);
+        let before = export(&drawn);
+        assert!(enlarge(&mut drawn).is_some());
+        holds(&drawn, &before);
+
+        // Placed by a block, and by none.
+        for placed in [true, false] {
+            let mut drawing = Drawing::new();
+            let mut tx = drawing.transaction();
+            let record = EntityRecord::new(dimension(), Properties::default());
+            let block = tx
+                .define_block(Block::new("PART", a, vec![record]))
+                .unwrap();
+            if placed {
+                let _ = tx.insert(BlockReferenceEntity::new(block, a, 1.0, 0.0));
+            }
+            tx.commit();
+            let before = export(&drawing);
+            assert!(enlarge(&mut drawing).is_some(), "placed: {placed}");
+            holds(&drawing, &before);
+        }
+
+        let mut noted = Drawing::from_entities([note().into()]);
+        let before = export(&noted);
+        let style = MLeaderStyle {
+            text_height: f64::MAX,
+            ..noted
+                .mleader_styles()
+                .get(MLeaderStyleId::FIRST)
+                .unwrap()
+                .clone()
+        };
+        let mut tx = noted.transaction();
+        tx.replace_mleader_style(MLeaderStyleId::FIRST, style)
+            .unwrap();
+        assert!(tx.commit().refused.is_some());
+        holds(&noted, &before);
+
+        // Nothing is drawn by it yet; what would be is refused, and one
+        // whose dimension goes in the same edit is not.
+        let mut empty = Drawing::new();
+        assert_eq!(enlarge(&mut empty), None);
+        let mut tx = empty.transaction();
+        let _ = tx.insert(dimension());
+        assert!(tx.commit().refused.is_some());
+        holds(&empty, &export(&empty));
+        let mut leaving = Drawing::from_entities([dimension().into()]);
+        let (id, _) = leaving.entities().next().unwrap();
+        let style = DimStyle {
+            scale: 1e308,
+            ..DimStyle::named(DimStyle::STANDARD)
+        };
+        let mut tx = leaving.transaction();
+        tx.remove(id).unwrap();
+        tx.replace_dim_style(DimStyleId::FIRST, style).unwrap();
+        assert_eq!(tx.commit().refused, None);
+    }
+
     /// #563: a circle may be finite where what it reaches is not.
     #[test]
     fn extents_that_overflow_are_left_out_so_the_file_opens_again() {

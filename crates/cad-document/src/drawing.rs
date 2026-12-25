@@ -1,5 +1,6 @@
 //! The drawing: the authoritative CAD state.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 mod merge;
@@ -1143,8 +1144,17 @@ impl Drawing {
     /// change to what such entities are drawn by — a table row, a setting
     /// (#389) — changes the geometry of.
     fn dependents_where(&self, holds: impl Fn(&Entity) -> bool) -> Vec<EntityId> {
-        let holding: Vec<BlockId> = self
-            .blocks
+        self.dependents_through(&self.blocks, holds)
+    }
+
+    /// The same with these definitions in place of the drawing's: those a
+    /// transaction leaves.
+    fn dependents_through(
+        &self,
+        blocks: &BlockTable,
+        holds: impl Fn(&Entity) -> bool,
+    ) -> Vec<EntityId> {
+        let holding: Vec<BlockId> = blocks
             .iter()
             .filter(|(_, block)| block.entities.iter().any(|record| holds(&record.entity)))
             .map(|(id, _)| id)
@@ -1155,7 +1165,7 @@ impl Drawing {
                 let nested = entity.placed_block().is_some_and(|placed| {
                     holding
                         .iter()
-                        .any(|held| *held == placed || self.blocks.reaches(placed, *held))
+                        .any(|held| *held == placed || blocks.reaches(placed, *held))
                 });
                 (holds(entity) || nested).then_some(entity_id)
             })
@@ -4037,11 +4047,17 @@ impl TransactionBuilder<'_> {
         if self.changes.is_empty() {
             return ApplyReport::default();
         }
-        let settled = if self.is_finite() {
-            self.settle()
-        } else {
-            Err("The edit would put geometry out of range.".to_owned())
-        };
+        // Checked before settling, which computes with it, and after, which
+        // moved more.
+        let constrained = !self.drawing.constraints.is_empty()
+            || (self.others()).any(|change| matches!(change, Change::Constraint(_)));
+        let mut settled = self.check_range();
+        if settled.is_ok() && constrained {
+            settled = self.settle().and_then(|()| {
+                self.follow_dimensions();
+                self.check_range()
+            });
+        }
         if let Err(why) = settled {
             self.drawing.refusals.push(why.clone());
             return ApplyReport {
@@ -4049,7 +4065,6 @@ impl TransactionBuilder<'_> {
                 ..ApplyReport::default()
             };
         }
-        self.follow_dimensions();
         self.drawing.commits += 1;
         // A change whose after is its before changes nothing — a setting
         // set to what it is, a layer switched off that is off — and a
@@ -4067,22 +4082,65 @@ impl TransactionBuilder<'_> {
         report
     }
 
-    /// Whether every entity this transaction makes, in the drawing or in a
-    /// definition, is finite: the last line, whatever command made it.
-    fn is_finite(&self) -> bool {
-        let tables = self.drawing.tables();
-        self.changes.iter().all(|change| match change {
+    /// Refuses what would leave a number in the drawing that is not finite
+    /// (#563): the last line, whatever command made it. Every entity this
+    /// transaction makes, in the drawing or in a definition, is read through
+    /// the tables as it leaves them; and so is every one it does not touch
+    /// that is laid out by a row it changes, for a style may put a dimension
+    /// drawn long ago out of range.
+    fn check_range(&self) -> Result<(), String> {
+        let mut blocks = Cow::Borrowed(&self.drawing.blocks);
+        let mut dim_styles = Cow::Borrowed(&self.drawing.dim_styles);
+        let mut mleader_styles = Cow::Borrowed(&self.drawing.mleader_styles);
+        let mut rows: Vec<TableRow> = Vec::new();
+        for change in self.others() {
+            match change {
+                Change::Block(change) => {
+                    blocks.to_mut().apply(change);
+                    rows.push(TableRow::Block(change.id()));
+                }
+                Change::DimStyle(change) => {
+                    dim_styles.to_mut().apply(change);
+                    rows.push(TableRow::DimStyle(change.id()));
+                }
+                Change::MLeaderStyle(change) => {
+                    mleader_styles.to_mut().apply(change);
+                    rows.push(TableRow::MLeaderStyle(change.id()));
+                }
+                _ => {}
+            }
+        }
+        let tables = Tables {
+            blocks: &blocks,
+            dim_styles: &dim_styles,
+            mleader_styles: &mleader_styles,
+            ..self.drawing.tables()
+        };
+        let changed = |entity: &Entity| rows.iter().any(|row| entity.refers_to(*row));
+        let made = self.changes.iter().all(|change| match change {
             Change::Entity(
                 EntityChange::Insert { record, .. } | EntityChange::Replace { after: record, .. },
             ) => record.entity.is_finite(tables),
-            Change::Block(
-                TableChange::Insert { row, .. } | TableChange::Replace { after: row, .. },
-            ) => row
-                .entities
-                .iter()
-                .all(|record| record.entity.is_finite(tables)),
             _ => true,
-        })
+        });
+        let finite = made
+            && (rows.is_empty()
+                || blocks.iter().all(|(id, block)| {
+                    let redefined = rows.contains(&TableRow::Block(id));
+                    let mut entities = block.entities.iter().map(|record| &record.entity);
+                    entities.all(|e| !(redefined || changed(e)) || e.is_finite(tables))
+                }) && self
+                    .drawing
+                    .dependents_through(&blocks, changed)
+                    .into_iter()
+                    .filter(|id| !self.touched.contains(id))
+                    .filter_map(|id| self.drawing.entity(id))
+                    .all(|entity| entity.is_finite(tables)));
+        if finite {
+            Ok(())
+        } else {
+            Err("The edit would put geometry out of range.".to_owned())
+        }
     }
 
     fn insert_record(&mut self, record: EntityRecord) -> EntityId {

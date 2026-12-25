@@ -1223,7 +1223,17 @@ impl Entity {
                 let bounds = wipeout.bounds();
                 points(&wipeout.vertices) && vector(bounds.max() - bounds.min())
             }
-            Entity::MLeader(mleader) => points(&mleader.points()) && laid_out(),
+            Entity::MLeader(mleader) => {
+                // Its note is read by itself: a box leaves out what is not a
+                // number.
+                let layout = mleader.layout(tables.mleader_style(mleader.style), tables);
+                points(&mleader.points())
+                    && layout.text.as_ref().is_none_or(text)
+                    && layout.block.is_none_or(|(reference, frame)| {
+                        points(&[reference.insertion, frame.min(), frame.max()])
+                    })
+                    && laid_out()
+            }
             Entity::Image(image) => {
                 image.insertion.is_finite() && vector(image.u) && vector(image.v)
             }

@@ -374,3 +374,28 @@ fn an_edit_that_would_overflow_is_refused_whole() {
     h.enter_all(&["SCALE", "ALL", "", "0,0", "2"]);
     assert_ne!(h.session.drawing().revision(), before);
 }
+
+/// A style is a few sound numbers: what they do to the dimensions drawn by
+/// it is what is checked.
+#[test]
+fn a_style_that_would_put_a_dimension_out_of_range_is_refused() {
+    let mut h = Harness::new();
+    h.enter_all(&["DIMALIGNED", "0,0", "100,0", "50,10"]);
+    assert_eq!(h.session.drawing().len(), 1);
+    let before = h.session.drawing().revision();
+    h.enter_all(&["DIMSTYLE", "SC", "1e308", ""]);
+    assert_eq!(h.session.drawing().revision(), before);
+    let log = h.log();
+    assert!(
+        log.iter()
+            .any(|line| line == "The edit would put geometry out of range."),
+        "{log:?}"
+    );
+    // Nothing says it was done.
+    assert!(
+        !log.iter().any(|line| line.contains("sizes drawn at")),
+        "{log:?}"
+    );
+    h.enter_all(&["DIMSTYLE", "SC", "2", ""]);
+    assert_ne!(h.session.drawing().revision(), before);
+}
