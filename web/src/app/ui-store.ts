@@ -79,6 +79,8 @@ export interface UiSnapshot {
   readonly importReport: ImportReport | undefined;
   /** The losses an export the user asked for would have; the warning dialog shows them. */
   readonly exportWarning: readonly string[] | undefined;
+  /** Whether a save waits for a click, without which the browser shows no picker (#574). */
+  readonly saveAgain: boolean;
   /** The PDF whose page the user is choosing to attach (#528), while they choose. */
   readonly pdfPages: PdfPages | undefined;
   /** A drawing kept in the browser that no file holds, offered on start. */
@@ -144,6 +146,7 @@ const INITIAL: UiSnapshot = {
   through: false,
   importReport: undefined,
   exportWarning: undefined,
+  saveAgain: false,
   pdfPages: undefined,
   recovery: undefined,
   failure: undefined,
@@ -161,6 +164,7 @@ export class UiStore {
   #snapshot: UiSnapshot = INITIAL;
   #logSeen = 0;
   #exportWarning: readonly string[] | undefined;
+  #saveAgain = false;
   #pdfPages: PdfPages | undefined;
   #recovery: Recovery | undefined;
   #failure: Failure | undefined;
@@ -183,6 +187,14 @@ export class UiStore {
   setExportWarning(losses: readonly string[] | undefined): void {
     this.#exportWarning = losses;
     this.#snapshot = { ...this.#snapshot, exportWarning: losses };
+    this.#listeners.forEach((listener) => listener());
+  }
+
+  /** Shows the question for a click to save with, or hides it. */
+  setSaveAgain(asked: boolean): void {
+    if (asked === this.#saveAgain) return;
+    this.#saveAgain = asked;
+    this.#snapshot = { ...this.#snapshot, saveAgain: asked };
     this.#listeners.forEach((listener) => listener());
   }
 
@@ -244,6 +256,7 @@ export class UiStore {
       through: state.through,
       importReport: state.importReport,
       exportWarning: this.#exportWarning,
+      saveAgain: this.#saveAgain,
       pdfPages: this.#pdfPages,
       recovery: this.#recovery,
       failure: this.#failure,
