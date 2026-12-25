@@ -999,6 +999,68 @@ fn layouts_from_another_writer_lie_where_it_put_them() {
     assert_eq!(export(&again), text, "export → import → export");
 }
 
+/// The limits (10, 20, 11, 21) of the layout named `name`, as a file has
+/// them: the numbers another reader takes for the paper.
+fn limits(text: &str, name: &str) -> [f64; 4] {
+    let (_, layout) = text
+        .split_once(&format!("\n100\nAcDbLayout\n  1\n{name}\n"))
+        .expect("the layout");
+    let lines: Vec<&str> = layout.lines().collect();
+    [10, 20, 11, 21].map(|code: i32| {
+        let mut groups = lines.chunks(2);
+        let group = groups.find(|group| group[0].trim() == code.to_string());
+        group.expect("a limit")[1].trim().parse().unwrap()
+    })
+}
+
+/// #628, #630 (ADR-0044): a kept layout whose paper is turned or changed in
+/// PLOT is written with its limits where the sheet now lies, in the unit of
+/// its paper; one that is not keeps the file's.
+#[test]
+fn a_kept_layouts_limits_follow_its_paper() {
+    use cad_document::{LayoutArea, LayoutPlot};
+    let set = |name: &str, turns: Option<u8>, paper: Option<Vec2>| {
+        let mut drawing = load("valid", "ezdxf-r2010-layouts.dxf").unwrap().drawing;
+        let found = drawing.layouts().iter().find(|(_, row)| row.name == name);
+        let (id, row) = found.unwrap();
+        let plot = LayoutPlot {
+            area: LayoutArea::Extents,
+            turns: turns.unwrap_or(row.plot_settings().turns),
+            ..row.plot_settings()
+        };
+        let mut tx = drawing.transaction();
+        tx.set_layout_plot(id, plot).unwrap();
+        if let Some(size) = paper {
+            tx.set_layout_sheet(id, size).unwrap();
+        }
+        tx.commit();
+        let sheet = drawing.layouts().get(id).unwrap().sheet();
+        let text = export(&drawing);
+        let back = cad_dxf::import(text.as_bytes()).unwrap().drawing;
+        assert_eq!(export(&back), text, "{name}: stable on the second pass");
+        (limits(&text, name), sheet)
+    };
+    let of = |sheet: Aabb| [sheet.min().x, sheet.min().y, sheet.max().x, sheet.max().y];
+
+    // An A3 with margins of 10: as it was, turned, and on another paper.
+    assert_eq!(set("Bordered", None, None).0, [-10.0, -10.0, 410.0, 287.0]);
+    assert_eq!(
+        set("Bordered", Some(1), None).0,
+        [-10.0, -10.0, 287.0, 410.0]
+    );
+    let a4 = Some(Vec2::new(210.0, 297.0));
+    assert_eq!(set("Bordered", None, a4).0, [-10.0, -10.0, 200.0, 287.0]);
+    // Margins that go round with the paper, and a paper in inches.
+    let (written, sheet) = set("Landscape", Some(3), None);
+    assert_eq!(written, of(sheet));
+    let (written, sheet) = set("Letter", Some(1), a4);
+    assert_eq!(written, of(sheet));
+    assert!(sheet.max().y < 12.0, "in inches: {sheet:?}");
+    // Not touched but for the area: what the file said, though its writer
+    // did not turn the limits with the paper.
+    assert_eq!(set("Landscape", None, None).0, [-8.0, -7.0, 202.0, 290.0]);
+}
+
 /// ADR-0044: a layout version 0.4.0 made and saved lies where it did, on a
 /// sheet from the origin, and is saved in the words every program reads.
 #[test]
