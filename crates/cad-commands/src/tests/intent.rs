@@ -353,6 +353,86 @@ fn the_documents_units_are_converted_to_the_drawings() {
     assert_eq!(h.lines()[0].end, Point2::new(1500.0, 0.0));
 }
 
+/// #593: an object picked by its ID is that one, and not another through
+/// the same point: a corner two lines share, where two circles touch.
+#[test]
+fn a_pick_is_the_object_named_where_another_shares_its_point() {
+    let p = Point2::new;
+    let corner = || {
+        Harness::with_entities([
+            Entity::Line(LineEntity::new(p(0.0, 0.0), p(100.0, 0.0))),
+            Entity::Line(LineEntity::new(p(0.0, 0.0), p(0.0, 50.0))),
+        ])
+    };
+    for (id, made) in [
+        (1, LineEntity::new(p(0.0, 10.0), p(100.0, 10.0))),
+        (2, LineEntity::new(p(10.0, 0.0), p(10.0, 50.0))),
+    ] {
+        let mut h = corner();
+        h.session
+            .run_intent(&document(&format!(
+                r#"{{"op": "offset", "target": {{"id": {id}}}, "distance": 10, "toward": [50, 30]}}"#
+            )))
+            .unwrap();
+        assert_eq!(h.lines()[2], made, "line {id}");
+    }
+    let mut h = corner();
+    h.session
+        .run_intent(&document(
+            r#"{"op": "constrain", "relation": "vertical", "first": {"id": 2}}"#,
+        ))
+        .unwrap();
+    let held: Vec<EntityId> = h
+        .session
+        .drawing()
+        .constraints()
+        .iter()
+        .flat_map(|(_, row)| row.references.iter().map(|r| r.entity))
+        .collect();
+    assert_eq!(held, [EntityId::from_raw(2)]);
+
+    // Two circles tangent at the origin, the point of either nearest it.
+    let mut h = Harness::with_entities([
+        Entity::Circle(CircleEntity::new(p(-30.0, 0.0), 30.0)),
+        Entity::Circle(CircleEntity::new(p(20.0, 0.0), 20.0)),
+    ]);
+    h.session
+        .run_intent(&document(
+            r#"{"op": "offset", "target": {"id": 2}, "distance": 5, "toward": [100, 0]},
+               {"op": "dim_radius", "target": {"id": 2}, "at": [40, 40]}"#,
+        ))
+        .unwrap();
+    let drawing = h.session.drawing();
+    let made: Vec<&Entity> = drawing.entities().skip(2).map(|(_, e)| e).collect();
+    assert_eq!(
+        *made[0],
+        Entity::Circle(CircleEntity::new(p(20.0, 0.0), 25.0))
+    );
+    let Entity::Dimension(dimension) = made[1] else {
+        panic!("{:?}", made[1]);
+    };
+    assert_eq!(dimension.measure.points()[0], p(20.0, 0.0), "its centre");
+}
+
+/// #593: what a click would not find — on a layer that is off — an ID does
+/// not reach either.
+#[test]
+fn a_pick_of_an_object_on_a_layer_that_is_off_is_refused() {
+    let mut h = Harness::new();
+    h.enter_all(&["LINE", "0,0", "100,0", ""]);
+    let id = h.ids()[0].raw();
+    h.enter_all(&["LAYER", "N", "OTHER", "S", "OTHER", "OFF", "0", ""]);
+    assert_eq!(h.session.drawing().shown().count(), 0, "{:?}", h.log());
+    let outcome = h.session.run_intent(&document(&format!(
+        r#"{{"op": "offset", "target": {{"id": {id}}}, "distance": 10, "toward": [50, 30]}}"#
+    )));
+    assert!(
+        matches!(outcome, Err(RunError::Refused { operation: 0, .. })),
+        "{outcome:?}"
+    );
+    assert_eq!(h.session.drawing().len(), 1);
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 

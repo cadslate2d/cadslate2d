@@ -574,6 +574,15 @@ impl Session {
                     self.entity_id(operation, pick.id)?;
                     self.submit_text(&format_answer(&Answer::Point(at), 1.0));
                 }
+                // The object named, and no other the point is on as well: a
+                // corner is two lines' (#593). What a click would not find —
+                // on a layer that is off, in another space — is not there.
+                Step::Pick(pick) if self.expected().kind == InputKind::Object => {
+                    let at = self.pick_point(operation, pick, scale, place.offset)?;
+                    let id = self.entity_id(operation, pick.id)?;
+                    let shown = self.drawing().is_shown_in(id, self.space());
+                    self.take_picked(shown.then_some(id), at);
+                }
                 Step::Pick(pick) => {
                     let at = self.pick_point(operation, pick, scale, place.offset)?;
                     let screen = self.view().world_to_screen(at);
