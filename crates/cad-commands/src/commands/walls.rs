@@ -108,7 +108,7 @@ fn explain(error: WallsError) -> String {
 /// Draws `spec`, its origin at `base`, as one transaction, or says why not.
 fn draw(spec: &WallsSpec, base: Point2, ctx: &mut CommandContext<'_>) -> Result<String, String> {
     // The spec's lengths in the drawing's units.
-    let factor = match (spec.units, ctx.drawing.unit()) {
+    let factor = match (spec.units, ctx.unit()) {
         (Some(from), Some(to)) => from.length_unit().metres() / to.metres(),
         _ => 1.0,
     };
@@ -227,10 +227,7 @@ fn draw(spec: &WallsSpec, base: Point2, ctx: &mut CommandContext<'_>) -> Result<
 impl Command for WallsCommand {
     fn start(&mut self, ctx: &mut CommandContext<'_>) -> Step {
         // A unitless drawing is taken in millimetres.
-        self.scale = ctx
-            .drawing
-            .unit()
-            .map_or(1000.0, |unit| 1.0 / unit.metres());
+        self.scale = ctx.unit().map_or(1000.0, |unit| 1.0 / unit.metres());
         Step::Continue
     }
 
