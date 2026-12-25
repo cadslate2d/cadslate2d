@@ -12,6 +12,7 @@ import { FrameLoop, type ScheduleFrame } from "./frame-loop";
 import { pauseState, type Macro, type MacroStep, type PausedMacro } from "./macro";
 import {
   browserHost,
+  lacksClick,
   type AutosaveRecord,
   type FileTarget,
   type HostServices,
@@ -178,7 +179,7 @@ export class CadApp {
   #target: FileTarget | undefined;
   /** Counts the drawings put in one another's place: a save knows whether its own is still here. */
   #document = 0;
-  /** The saves under way, settled; none, and nothing is being written. */
+  /** The saves of this drawing under way, settled; none, and nothing of it is being written. */
   #saving: Promise<unknown> | undefined;
   /** Counts the saves asked for: the newest one done says which file is the drawing's. */
   #savesAsked = 0;
@@ -186,6 +187,8 @@ export class CadApp {
   /** Whether the save the export warning asked about must ask where. */
   /** The save a warning is asking about (DESIGN §24.2): whether it asks where, and its format. */
   #pendingSave: { ask: boolean; format: DocumentFormat } | undefined;
+  /** The save the browser wants a click for, while the user is asked for one. */
+  #saveToRepeat: { ask: boolean; format: DocumentFormat } | undefined;
   /** When the drawing was last kept, for the failure dialog. */
   #keptAt: number | undefined;
   /** The engine has panicked (#176): nothing reaches it any more. */
@@ -548,7 +551,7 @@ export class CadApp {
     if (!record || this.#failed) return;
     const dirty = this.engine.loadDrawing(record.bytes, record.name ?? RECOVERED_FILE_NAME);
     this.loop.invalidate(dirty);
-    this.#document += 1;
+    this.#replaced();
     this.#target =
       record.handle && record.name ? { name: record.name, handle: record.handle } : undefined;
     // What was recovered is still unexported: it stays recoverable.
@@ -919,7 +922,7 @@ export class CadApp {
       return;
     this.loop.invalidate(this.engine.newDrawing());
     this.ui.refresh(this.engine);
-    this.#document += 1;
+    this.#replaced();
     this.#target = undefined;
     this.#cancelAutosave?.();
     this.#keptRevision = undefined;
@@ -936,7 +939,7 @@ export class CadApp {
     // A file that cannot be read leaves the drawing as it was (#406): it
     // is not the drawing's file, and what was kept of the drawing stays.
     if ((dirty & Dirty.Scene) === 0) return;
-    this.#document += 1;
+    this.#replaced();
     this.#target = file.target;
     // The opened file holds the drawing: whatever was kept before is replaced.
     this.#cancelAutosave?.();
@@ -944,15 +947,28 @@ export class CadApp {
   }
 
   /**
+   * Another drawing is in the place of the one there was. A save of that one
+   * may still be under way: it is not this one's, whose own must not wait
+   * for it — the browser would no longer count the key press that asked.
+   */
+  #replaced(): void {
+    this.#document += 1;
+    this.#saving = undefined;
+    this.cancelSaveAgain();
+  }
+
+  /**
    * SAVE: to the drawing's file, in the format it came in (#319). Which file
-   * that is, a save under way may be about to say: this one waits for it,
-   * and writes the drawing as it is then (#574).
+   * that is, a save of it under way may be about to say: this one waits for
+   * it, and writes the drawing as it is then (#574).
    */
   async #saveToItsFile(): Promise<void> {
     const document = this.#document;
-    while (this.#saving) await this.#saving;
-    // The drawing asked about gave its place to another meanwhile.
-    if (this.#failed || document !== this.#document) return;
+    while (this.#saving) {
+      await this.#saving;
+      // The drawing asked about gave its place to another meanwhile.
+      if (this.#failed || document !== this.#document) return;
+    }
     await this.#save(false, this.engine.uiState().documentFormat);
   }
 
@@ -991,6 +1007,26 @@ export class CadApp {
   /** The export the warning asked about: the user chose not to. */
   cancelExport(): void {
     this.ui.setExportWarning(undefined);
+  }
+
+  /**
+   * The save the browser would not start without a click: this is one, so
+   * its picker or its question about the file can be shown now. Refused
+   * again, it is not the click that was missing, and the log says why.
+   */
+  saveAgain(): void {
+    const again = this.#saveToRepeat;
+    this.cancelSaveAgain();
+    if (!again || this.#failed) return;
+    void this.#refusedSays(FILE_REFUSED[HostRequest.SaveFile], () =>
+      this.#performSave(again.ask, again.format, true),
+    );
+  }
+
+  /** The save the browser would not start: the user lets it go. */
+  cancelSaveAgain(): void {
+    this.#saveToRepeat = undefined;
+    this.ui.setSaveAgain(false);
   }
 
   /**
@@ -1033,8 +1069,8 @@ export class CadApp {
     if (await this.#host.files.saveAs(file, pdf, PDF_MIME_TYPE)) this.#host.count("export");
   }
 
-  #performSave(ask: boolean, format: DocumentFormat): Promise<void> {
-    const save = this.#saveNow(ask, format);
+  #performSave(ask: boolean, format: DocumentFormat, clicked = false): Promise<void> {
+    const save = this.#saveNow(ask, format, clicked);
     const saving = Promise.allSettled([this.#saving, save]).then(() => {
       if (this.#saving === saving) this.#saving = undefined;
     });
@@ -1042,7 +1078,7 @@ export class CadApp {
     return save;
   }
 
-  async #saveNow(ask: boolean, format: DocumentFormat): Promise<void> {
+  async #saveNow(ask: boolean, format: DocumentFormat, clicked: boolean): Promise<void> {
     this.#savesAsked += 1;
     const order = this.#savesAsked;
     const files = this.#host.files;
@@ -1062,11 +1098,24 @@ export class CadApp {
     // Written back only to a file of the same format: SAVEAS to another
     // format, or SAVE of a drawing whose file came in otherwise, asks where.
     const known = state.documentFormat === format ? this.#target : undefined;
-    const writtenBack =
-      !ask && known !== undefined && files.writesBack && (await files.write(known, content));
-    const target = writtenBack
-      ? known
-      : await files.saveAs(nameFor(state.documentName, format), content, mimeType, format);
+    let asks = ask || !files.writesBack;
+    let target: FileTarget | undefined;
+    try {
+      if (!asks && known && (await files.write(known, content))) {
+        target = known;
+      } else {
+        asks = true;
+        target = await files.saveAs(nameFor(state.documentName, format), content, mimeType, format);
+      }
+    } catch (error) {
+      // What came before — a save it waited for, a question about the file —
+      // took longer than the browser counts a key press for: a click is
+      // asked for, once.
+      if (clicked || !lacksClick(error) || this.#failed || document !== this.#document) throw error;
+      this.#saveToRepeat = { ask: asks, format };
+      this.ui.setSaveAgain(true);
+      return;
+    }
     if (!target) return;
     this.#host.count("export");
     // Another drawing was opened meanwhile: the file is not that one's.
@@ -1075,6 +1124,7 @@ export class CadApp {
     // its file, as it was then, and this one wrote an older drawing.
     if (order < this.#newestSaved) return;
     this.#newestSaved = order;
+    this.cancelSaveAgain();
     this.#target = files.writesBack ? target : undefined;
     this.loop.invalidate(this.engine.markExported(target.name, format, state.revision));
     // The file holds the drawing now: a reload has nothing to recover — but

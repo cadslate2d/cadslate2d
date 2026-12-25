@@ -16,6 +16,7 @@ import { Failure } from "./Failure";
 import { Header } from "./Header";
 import { ImportReport } from "./ImportReport";
 import { Recovery } from "./Recovery";
+import { SaveAgain } from "./SaveAgain";
 import { LayersPanel } from "./LayersPanel";
 import { About } from "./About";
 import { HatchDialog } from "./HatchDialog";
@@ -261,6 +262,7 @@ export function App() {
       <ShortcutMenu app={core.app} onAction={act} />
       <ImportReport app={core.app} />
       <ExportWarning app={core.app} />
+      <SaveAgain app={core.app} />
       <PdfPageDialog app={core.app} />
       <Recovery app={core.app} />
       <Failure app={core.app} />

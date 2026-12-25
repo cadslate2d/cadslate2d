@@ -218,6 +218,14 @@ function cancelled(error: unknown): boolean {
   return error instanceof DOMException && error.name === "AbortError";
 }
 
+/**
+ * Whether the browser refused to show a picker, or its question about a file,
+ * because no key press or click of the user's was recent enough.
+ */
+export function lacksClick(error: unknown): boolean {
+  return error instanceof DOMException && error.name === "SecurityError";
+}
+
 /** Whether the handle may be written, asking the user if the browser wants that. */
 async function mayWrite(handle: FileSystemFileHandle): Promise<boolean> {
   const options = { mode: "readwrite" } as const;
@@ -297,11 +305,16 @@ export const fileSystemAccessFiles: FileAccess = {
   async write(target, content) {
     const { handle } = target;
     if (!handle) return false;
-    return inTurn(handle, async () => {
-      if (!(await mayWrite(handle))) return false;
+    // Asked before its turn comes: a question is shown only while the key
+    // press that led to it is recent, and the write before may be slow.
+    const allowed = mayWrite(handle);
+    const written = inTurn(handle, async () => {
+      if (!(await allowed)) return false;
       await writeThrough(handle, content);
       return true;
     });
+    written.catch(() => undefined);
+    return (await allowed) && written;
   },
 };
 
