@@ -204,6 +204,11 @@ export class CanvasController {
   };
 
   readonly #onPointerUp = (event: PointerEvent): void => {
+    // On Linux a middle click pastes the words last selected, on any page, into
+    // the field with the keyboard: the command line, where they became the
+    // start of the next command. Chromium pastes at the release unless this
+    // event is cancelled, Firefox unless `auxclick` is (`#onAuxClick`).
+    if (event.button === 1) event.preventDefault();
     if (this.#app.failed) return;
     this.#app.loop.flushPointerMove();
     const { x, y } = this.#position(event);

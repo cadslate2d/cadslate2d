@@ -2,7 +2,16 @@
 // Extents and left by Previous — committing nothing and uploading no
 // committed geometry.
 import { expect, test, type Page } from "@playwright/test";
-import { enter, litPixels, logLines, openApp, prompt, rendererStats, settle } from "./support";
+import {
+  commandInput,
+  enter,
+  litPixels,
+  logLines,
+  openApp,
+  prompt,
+  rendererStats,
+  settle,
+} from "./support";
 
 const coordinates = (page: Page) => page.getByTestId("coordinates");
 
@@ -78,5 +87,40 @@ test.describe("ZOOM and PAN", () => {
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await expect(coordinates(page)).toHaveText("460.0000, 500.0000");
     expect((await rendererStats(page)).sceneUploads).toBe(before.sceneUploads);
+  });
+
+  // On Linux a middle click pastes the words last selected, on any page, into
+  // the field that has the keyboard: here the command line, where they became
+  // the start of the next command.
+  test("the middle button over the drawing pastes nothing into the command line", async ({
+    page,
+  }) => {
+    const canvas = await openApp(page);
+    await page.keyboard.press("F7");
+    await logLines(page)
+      .filter({ hasText: "GRID off" })
+      .dblclick({ position: { x: 20, y: 8 } });
+    expect(await page.evaluate(() => getSelection()?.toString())).toBe("GRID");
+    await enter(page, "C", "500,500", "40");
+    await expect(commandInput(page)).toBeFocused();
+
+    const box = await canvas.boundingBox();
+    if (!box) throw new Error("no canvas");
+    await page.mouse.move(box.x + 200, box.y + 200);
+    await page.mouse.down({ button: "middle" });
+    await page.mouse.move(box.x + 260, box.y + 240);
+    await page.mouse.up({ button: "middle" });
+    await settle(page);
+    await expect(commandInput(page), "after a pan").toHaveValue("");
+
+    await page.mouse.dblclick(box.x + 200, box.y + 200, { button: "middle" });
+    await expect(logLines(page).filter({ hasText: "Command: ZOOM" })).toHaveCount(1);
+    await settle(page);
+    await expect(commandInput(page), "after zoom extents").toHaveValue("");
+
+    await enter(page, "PAN", "0,0", "40,0");
+    await expect(logLines(page).filter({ hasText: "Unknown command" })).toHaveCount(0);
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(coordinates(page)).toHaveText("460.0000, 500.0000");
   });
 });
