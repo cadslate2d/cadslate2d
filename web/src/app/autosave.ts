@@ -17,6 +17,12 @@ export interface SlotStorage {
 /** Which slots belong to a living tab. */
 export interface SlotClaims {
   /**
+   * Whether a claim given says that no other open tab has the slot. Where
+   * nothing can say so, every slot but this tab's own may be another's only
+   * backup, and is read and never changed.
+   */
+  readonly exclusive: boolean;
+  /**
    * Claims `slot` for this tab until the function returned is called or the
    * tab goes; `undefined` when another tab holds it, still, after `waitMs`.
    */
@@ -24,6 +30,15 @@ export interface SlotClaims {
   /** The slots this tab claimed, as it last said, through a reload too. */
   remembered(): string[];
   remember(slots: string[]): void;
+  /** Whether this tab was offered what `slot` held at `savedAt`, and is done with it. */
+  answered(slot: string, savedAt: number): boolean;
+  answer(slot: string, savedAt: number): void;
+}
+
+/** A slot no open tab is known to have, and what it holds. */
+interface LeftBehind {
+  readonly slot: string;
+  readonly record: AutosaveRecord;
 }
 
 /** How long a reloaded page waits for the claims of the page it was to be gone. */
@@ -42,7 +57,7 @@ export class SlotAutosave implements AutosaveStore {
   /** What this tab had claimed before it was reloaded. */
   readonly #before: ReadonlySet<string>;
   #own: string | undefined;
-  #offered: string | undefined;
+  #offered: LeftBehind | undefined;
   /** The newest piece of work, settled: one at a time, in the order asked. */
   #last: Promise<unknown> = Promise.resolve();
 
@@ -60,7 +75,7 @@ export class SlotAutosave implements AutosaveStore {
         .filter((each) => each !== undefined)
         .sort((a, b) => b.record.savedAt - a.record.savedAt);
       others.forEach(({ slot }) => this.#release(slot));
-      this.#offered = newest?.slot;
+      this.#offered = newest;
       return newest?.record;
     });
   }
@@ -79,8 +94,14 @@ export class SlotAutosave implements AutosaveStore {
     return this.#next(async () => {
       const [mine, offered] = [this.#own, this.#offered];
       if (offered === undefined) return;
-      this.#own = offered;
       this.#offered = undefined;
+      if (!this.#claims.exclusive) {
+        // It may be another tab's: this one keeps a copy.
+        await this.#storage.put(await this.#ownSlot(), offered.record);
+        this.#claims.answer(offered.slot, offered.record.savedAt);
+        return;
+      }
+      this.#own = offered.slot;
       if (mine !== undefined) await this.#remove(mine);
     });
   }
@@ -89,7 +110,9 @@ export class SlotAutosave implements AutosaveStore {
     return this.#next(async () => {
       const offered = this.#offered;
       this.#offered = undefined;
-      if (offered !== undefined) await this.#remove(offered);
+      if (offered === undefined) return;
+      if (this.#claims.exclusive) await this.#remove(offered.slot);
+      else this.#claims.answer(offered.slot, offered.record.savedAt);
     });
   }
 
@@ -99,12 +122,25 @@ export class SlotAutosave implements AutosaveStore {
     return done;
   }
 
-  /** `slot`, claimed, and its record; nothing when a tab has it, or a file has the drawing. */
-  async #leftBehind(slot: string): Promise<{ slot: string; record: AutosaveRecord } | undefined> {
-    if (!(await this.#claim(slot, this.#before.has(slot) ? RELOAD_WAIT_MS : 0))) return undefined;
-    const record = await this.#storage.get(slot);
-    if (record && !record.exported) return { slot, record };
-    await this.#remove(slot);
+  /**
+   * `slot`, claimed, and its record; nothing, and no claim, when a tab has
+   * it, a file has the drawing, or it cannot be read — which says nothing
+   * of the other slots.
+   */
+  async #leftBehind(slot: string): Promise<LeftBehind | undefined> {
+    try {
+      if (!this.#claims.exclusive) {
+        const record = await this.#storage.get(slot);
+        const offers = record && !record.exported && !this.#claims.answered(slot, record.savedAt);
+        return offers ? { slot, record } : undefined;
+      }
+      if (!(await this.#claim(slot, this.#before.has(slot) ? RELOAD_WAIT_MS : 0))) return undefined;
+      const record = await this.#storage.get(slot);
+      if (record && !record.exported) return { slot, record };
+      await this.#remove(slot);
+    } catch {
+      this.#release(slot);
+    }
     return undefined;
   }
 
@@ -132,27 +168,35 @@ export class SlotAutosave implements AutosaveStore {
   }
 
   async #remove(slot: string): Promise<void> {
-    await this.#storage.delete(slot);
-    this.#release(slot);
+    // Not deleted, it is still nobody's: another tab may offer it.
+    try {
+      await this.#storage.delete(slot);
+    } finally {
+      this.#release(slot);
+    }
   }
 }
 
 const REMEMBERED_KEY = "cadslate2d.autosave-slots";
+const ANSWERED_KEY = "cadslate2d.autosave-answered";
 
 /**
  * Claims as Web Locks, which the browser lets go of when a page is gone,
- * however it went. A browser without them says every slot is free: the tabs
- * then see each other's, as they did when there was one slot.
+ * however it went. A browser without them cannot say which tab is open: the
+ * tabs then see each other's drawings, and leave them alone.
  */
 export const webLockClaims: SlotClaims = {
-  claim(slot, waitMs) {
+  get exclusive() {
     // Absent in an insecure context, whatever the type says.
-    const locks = navigator.locks as LockManager | undefined;
-    if (!locks) return Promise.resolve(() => undefined);
+    return (navigator.locks as LockManager | undefined) !== undefined;
+  },
+
+  claim(slot, waitMs) {
+    if (!webLockClaims.exclusive) return Promise.resolve(() => undefined);
     const options: LockOptions =
       waitMs > 0 ? { signal: AbortSignal.timeout(waitMs) } : { ifAvailable: true };
     return new Promise((resolve) => {
-      locks
+      navigator.locks
         .request(`cadslate2d.autosave.${slot}`, options, (lock) => {
           if (!lock) {
             resolve(undefined);
@@ -182,6 +226,23 @@ export const webLockClaims: SlotClaims = {
       sessionStorage.setItem(REMEMBERED_KEY, JSON.stringify(slots));
     } catch {
       // Storage that refuses: a reload may not wait for the page before it.
+    }
+  },
+
+  // This tab's alone: what one tab is done with may be all another has.
+  answered(slot, savedAt) {
+    try {
+      return sessionStorage.getItem(`${ANSWERED_KEY}.${slot}`) === String(savedAt);
+    } catch {
+      return false;
+    }
+  },
+
+  answer(slot, savedAt) {
+    try {
+      sessionStorage.setItem(`${ANSWERED_KEY}.${slot}`, String(savedAt));
+    } catch {
+      // Storage that refuses: it is offered again.
     }
   },
 };

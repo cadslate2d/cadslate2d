@@ -6,18 +6,30 @@ import type { AutosaveRecord } from "./host-services";
 class FakeBrowser implements SlotStorage {
   readonly records = new Map<string, AutosaveRecord>();
   readonly holders = new Map<string, FakeTab>();
+  /** Whether it has Web Locks. */
+  locks = true;
+  /** The slots it fails to read, and to delete. */
+  readonly unreadable = new Set<string>();
+  readonly undeletable = new Set<string>();
 
   keys = () => Promise.resolve([...this.records.keys()]);
-  get = (key: string) => Promise.resolve(this.records.get(key));
+  get = (key: string) =>
+    this.unreadable.has(key)
+      ? Promise.reject(new Error("cannot read"))
+      : Promise.resolve(this.records.get(key));
   put = (key: string, record: AutosaveRecord) => {
     this.records.set(key, record);
     return Promise.resolve();
   };
   delete = (key: string) => {
+    if (this.undeletable.has(key)) return Promise.reject(new Error("cannot delete"));
     this.records.delete(key);
     return Promise.resolve();
   };
 
+  /** The slot that holds the drawing of this name. */
+  slotOf = (name: string) =>
+    [...this.records].find(([, record]) => record.name === name)?.[0] ?? "none";
   names = () => [...this.records.values()].map((record) => record.name).sort();
 }
 
@@ -25,6 +37,7 @@ class FakeBrowser implements SlotStorage {
 class FakeTab implements SlotClaims {
   readonly #browser: FakeBrowser;
   #slots: string[];
+  readonly #answered = new Map<string, number>();
   waits: number[] = [];
 
   constructor(browser: FakeBrowser, slots: string[] = []) {
@@ -32,9 +45,14 @@ class FakeTab implements SlotClaims {
     this.#slots = slots;
   }
 
+  get exclusive() {
+    return this.#browser.locks;
+  }
+
   claim(slot: string, waitMs: number): Promise<(() => void) | undefined> {
     this.waits.push(waitMs);
     const { holders } = this.#browser;
+    if (!this.exclusive) return Promise.resolve(() => undefined);
     if (holders.has(slot)) return Promise.resolve(undefined);
     holders.set(slot, this);
     return Promise.resolve(() => void holders.delete(slot));
@@ -43,6 +61,8 @@ class FakeTab implements SlotClaims {
   remember = (slots: string[]) => {
     this.#slots = slots;
   };
+  answered = (slot: string, savedAt: number) => this.#answered.get(slot) === savedAt;
+  answer = (slot: string, savedAt: number) => void this.#answered.set(slot, savedAt);
 
   /** The tab closes, crashes, or its page goes for another. */
   die(): void {
@@ -143,4 +163,57 @@ test("a reloaded page waits for its own claims to be gone, and for no other's", 
   const reloaded = open(browser, tab.remembered());
   expect((await reloaded.autosave.load())?.name).toBe("mine");
   expect(reloaded.tab.waits).toEqual([0, RELOAD_WAIT_MS]);
+});
+
+test("a slot that cannot be read or cleared hides no other, and is left for another tab", async () => {
+  const browser = new FakeBrowser();
+  for (const [name, exported] of [
+    ["good", false],
+    ["unreadable", false],
+    ["saved", true],
+    ["good too", false],
+  ] as const) {
+    const { tab, autosave } = open(browser);
+    await autosave.save(drawing(name, exported));
+    tab.die();
+  }
+  browser.unreadable.add(browser.slotOf("unreadable"));
+  browser.undeletable.add(browser.slotOf("saved"));
+  const { tab, autosave } = open(browser);
+  expect((await autosave.load())?.name).toBe("good too");
+  // It has the slot it offers, and no other.
+  expect([...browser.holders]).toEqual([[browser.slotOf("good too"), tab]]);
+  expect((await open(browser).autosave.load())?.name).toBe("good");
+
+  // Read again, it is offered.
+  browser.unreadable.clear();
+  expect((await open(browser).autosave.load())?.name).toBe("unreadable");
+});
+
+test("without locks, another tab's drawing is offered and never changed (#579)", async () => {
+  for (const answer of ["adopt", "discard"] as const) {
+    const browser = new FakeBrowser();
+    browser.locks = false;
+    const a = open(browser);
+    await a.autosave.save(drawing("a"));
+    const saved = open(browser);
+    await saved.autosave.save(drawing("saved", true));
+    const before = new Map(browser.records);
+
+    // Nothing says whether A is open. It is, and this is its only backup.
+    const b = open(browser);
+    await b.autosave.save(drawing("b"));
+    expect((await b.autosave.load())?.name).toBe("a");
+    await b.autosave[answer]();
+    for (const [slot, record] of before) expect(browser.records.get(slot)).toBe(record);
+    expect(browser.names()).toEqual(answer === "adopt" ? ["a", "a", "saved"] : ["a", "b", "saved"]);
+
+    // Answered, it is not offered to B again; what A draws next is.
+    expect(await b.autosave.load()).toBeUndefined();
+    await b.autosave.save(drawing("b, changed"));
+    await b.autosave.clear();
+    expect(browser.names()).toEqual(["a", "saved"]);
+    await a.autosave.save(drawing("a, changed"));
+    expect((await b.autosave.load())?.name).toBe("a, changed");
+  }
 });
