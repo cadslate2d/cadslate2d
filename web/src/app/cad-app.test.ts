@@ -119,6 +119,8 @@ class FakeFiles implements FileAccess {
   held: Promise<void> | undefined;
   /** What the browser throws when it is asked to write: a full disk, say (#410). */
   refusal: Error | undefined;
+  /** How often it was asked where to save, whatever came of it. */
+  asked = 0;
 
   /** What a pick waits for before it is read: a large file, a slow drive. */
   reading: Promise<void> | undefined;
@@ -135,6 +137,7 @@ class FakeFiles implements FileAccess {
     mimeType: string,
     format?: string,
   ): Promise<FileTarget | undefined> {
+    this.asked += 1;
     if (this.refusal) return Promise.reject(this.refusal);
     const text = textOf(content);
     const bytes = typeof content === "string" ? undefined : content;
@@ -920,6 +923,157 @@ describe("saving to a file", () => {
     vi.unstubAllGlobals();
   });
 
+  test("whether a file may be written is asked before its turn to be written comes (#574)", async () => {
+    let close = () => {};
+    let asked = 0;
+    const file = {};
+    const handle = (answer: PermissionState): FileSystemFileHandle =>
+      ({
+        name: "A.dxf",
+        file,
+        isSameEntry: (other: { file?: unknown }) => Promise.resolve(other.file === file),
+        queryPermission: () => Promise.resolve("prompt"),
+        requestPermission: () => {
+          asked += 1;
+          return Promise.resolve(answer);
+        },
+        createWritable: () =>
+          Promise.resolve({
+            write: () => undefined,
+            close: () => new Promise<void>((resolve) => (close = resolve)),
+          }),
+      }) as unknown as FileSystemFileHandle;
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+    const write = (answer: PermissionState) =>
+      fileSystemAccessFiles.write({ name: "A.dxf", handle: handle(answer) }, "drawing", "dxf");
+    const slow = write("granted");
+    await settle();
+    const next = write("granted");
+    await settle();
+    expect(asked).toBe(2);
+    // One the user says no to is known at once: a picker can still be shown.
+    expect(await write("denied")).toBe(false);
+    close();
+    expect(await slow).toBe(true);
+    await settle();
+    close();
+    expect(await next).toBe(true);
+  });
+
+  test("a SAVE asks where at once, while another drawing is still being written (#574)", async () => {
+    const { app, host, tick, enter } = harness();
+    host.files.writesBack = true;
+    host.files.fileToPick = {
+      name: "A.dxf",
+      bytes: encode(cleanFile),
+      target: { name: "A.dxf" },
+    };
+    enter("OPEN");
+    await tick();
+    let release = () => {};
+    host.files.held = new Promise((resolve) => (release = resolve));
+    enter("C", "5,5", "1", "SAVE");
+    await tick();
+    expect(host.files.written).toHaveLength(1);
+
+    enter("NEW");
+    await tick();
+    host.files.held = undefined;
+    host.files.nameChosen = "B.dxf";
+    enter("C", "5,5", "123.25", "SAVE");
+    await tick();
+    expect(host.files.saved).toHaveLength(1);
+    const saved = { documentName: "B.dxf", unsavedChanges: false };
+    expect(app.ui.getSnapshot()).toMatchObject(saved);
+    release();
+    await tick();
+    expect(app.ui.getSnapshot()).toMatchObject(saved);
+  });
+
+  test("a save the browser wants a click for is offered again, once (#574)", async () => {
+    const tooLate = () => new DOMException("Must be handling a user gesture.", "SecurityError");
+    const { app, host, tick, enter } = harness();
+    const asks = () => app.ui.getSnapshot().saveAgain;
+    host.files.writesBack = true;
+    // This SAVE waited for the one before it, and the browser wants to ask
+    // whether the file that one chose may be written again.
+    let release = () => {};
+    host.files.held = new Promise((resolve) => (release = resolve));
+    enter("C", "5,5", "1", "SAVE");
+    await tick();
+    enter("SAVE");
+    await tick();
+    expect(host.files.asked).toBe(1);
+    host.files.held = undefined;
+    vi.spyOn(host.files, "write").mockRejectedValueOnce(tooLate());
+    release();
+    await tick();
+    await tick();
+    expect(asks()).toBe(true);
+
+    // With the click, it goes where it was going.
+    enter("C", "5,5", "123.25");
+    app.saveAgain();
+    expect(asks()).toBe(false);
+    await tick();
+    expect(host.files.written.at(-1)?.text).toContain("123.25");
+    expect(app.ui.getSnapshot().unsavedChanges).toBe(false);
+
+    // Refused with one too, the log says why and nothing is asked again.
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    host.files.refusal = tooLate();
+    enter("C", "5,5", "2", "SAVE");
+    await tick();
+    expect(asks()).toBe(true);
+    expect(errors).not.toHaveBeenCalled();
+    app.saveAgain();
+    await tick();
+    expect(asks()).toBe(false);
+    expect(errors).toHaveBeenCalledTimes(1);
+    expect(app.ui.getSnapshot().log.at(-1)).toContain("Must be handling a user gesture.");
+    expect(app.ui.getSnapshot().unsavedChanges).toBe(true);
+    errors.mockRestore();
+
+    // Let go, or another drawing opened: nothing is left to save again.
+    enter("SAVE");
+    await tick();
+    app.cancelSaveAgain();
+    expect(asks()).toBe(false);
+    enter("SAVE");
+    await tick();
+    expect(asks()).toBe(true);
+    enter("NEW");
+    await tick();
+    expect(asks()).toBe(false);
+    host.files.refusal = undefined;
+    const before = host.files.written.length + host.files.saved.length;
+    app.saveAgain();
+    await tick();
+    expect(host.files.written.length + host.files.saved.length).toBe(before);
+  });
+
+  test("a file the browser may not write is not asked about twice: the click shows the picker (#574)", async () => {
+    const { app, host, tick, enter } = harness();
+    host.files.writesBack = true;
+    host.files.fileToPick = {
+      name: "A.dxf",
+      bytes: encode(cleanFile),
+      target: { name: "A.dxf" },
+    };
+    enter("OPEN");
+    await tick();
+    const write = vi.spyOn(host.files, "write").mockResolvedValue(false);
+    vi.spyOn(host.files, "saveAs").mockRejectedValueOnce(new DOMException("", "SecurityError"));
+    enter("C", "5,5", "1", "SAVE");
+    await tick();
+    expect(app.ui.getSnapshot().saveAgain).toBe(true);
+    host.files.nameChosen = "B.dxf";
+    app.saveAgain();
+    await tick();
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(app.ui.getSnapshot()).toMatchObject({ documentName: "B.dxf", unsavedChanges: false });
+  });
+
   test("a drawing opened while another is being written does not take its name or file (#574)", async () => {
     const { app, host, tick, enter } = harness();
     host.files.writesBack = true;
@@ -1139,6 +1293,26 @@ describe("saving to a file", () => {
       traced.mockRestore();
       vi.unstubAllGlobals();
     }
+  });
+
+  test("a record whose name is not its file's is written to neither without asking (#575)", async () => {
+    const { app, host, tick, enter } = harness();
+    host.files.writesBack = true;
+    host.autosave.record = {
+      name: "A.dxf",
+      handle: { name: "B.dxf" } as unknown as FileSystemFileHandle,
+      format: "dxf",
+      bytes: encode(cleanFile),
+      savedAt: 1,
+      exported: false,
+    };
+    await app.start();
+    app.recover();
+    await tick();
+    enter("SAVE");
+    await tick();
+    expect(host.files.written).toHaveLength(0);
+    expect(host.files.saved.map((save) => save.name)).toEqual(["A.dxf"]);
   });
 
   test("a write the browser refuses falls back to asking where", async () => {
@@ -1671,6 +1845,48 @@ describe("the autosave in slices", () => {
     expect(kept).toContain("CIRCLE");
     expect(kept.split("\nAcDbLine\n").length - 1).toBe(SNAPSHOT_SLICE + 1);
     expect(app.ui.getSnapshot().unsavedChanges).toBe(true);
+  });
+
+  test("a SAVEAS while the autosave is in slices never pairs one file's name with the other (#575)", async () => {
+    // Only a real handle is kept: these are, to the app.
+    class Handle {
+      constructor(readonly name: string) {}
+    }
+    vi.stubGlobal("FileSystemFileHandle", Handle);
+    const target = (name: string): FileTarget => ({
+      name,
+      handle: new Handle(name) as unknown as FileSystemFileHandle,
+    });
+    const { app, host, tick, timers, enter } = harness();
+    host.files.writesBack = true;
+    host.files.fileToPick = { name: "A.dxf", bytes: encode(cleanFile), target: target("A.dxf") };
+    enter("OPEN");
+    await tick();
+    enter("L");
+    for (let i = 0; i <= SNAPSHOT_SLICE + 1; i += 1) enter(`${i},0`);
+    enter("");
+    await tick();
+    const kept = vi.spyOn(host.autosave, "save");
+    // The pause ends: the autosave's first slice runs and schedules the next.
+    timers.splice(0).forEach((timer) => timer.callback());
+    expect(timers.map((timer) => timer.ms)).toContain(0);
+
+    // Saved to B before the slices are done.
+    vi.spyOn(host.files, "saveAs").mockResolvedValue(target("B.dxf"));
+    enter("SAVEAS", "");
+    await tick();
+    expect(app.ui.getSnapshot().documentName).toBe("B.dxf");
+    for (let round = 0; round < 100 && timers.length > 0; round += 1) {
+      timers.splice(0).forEach((timer) => timer.callback());
+      await tick();
+    }
+    await tick();
+    const pairs = kept.mock.calls.map(([record]) => [record.name, record.handle?.name]);
+    expect(pairs).toEqual([
+      ["A.dxf", "A.dxf"],
+      ["B.dxf", "B.dxf"],
+    ]);
+    vi.unstubAllGlobals();
   });
 
   test("a save while the autosave is in slices leaves the drawing kept as exported (#407)", async () => {
