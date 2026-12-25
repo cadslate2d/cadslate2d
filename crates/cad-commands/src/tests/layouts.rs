@@ -552,3 +552,21 @@ fn a_title_block_on_a_sheet_in_inches_is_its_size_in_inches() {
     let frame = crate::titleblock::SheetFrame::read(&group.description).unwrap();
     assert!((frame.scale() - 1.0).abs() < 1e-12);
 }
+
+/// A part that says its units (#594) is drawn in the paper's.
+#[test]
+fn a_part_in_millimetres_on_a_sheet_in_inches_is_its_size_in_inches() {
+    let mut h = on_an_inch_sheet(Some(LengthUnit::Millimetres));
+    let part =
+        r#"{"units": "mm", "profile": [[0,0],[50.8,0],[50.8,25.4],[0,25.4]], "depth": 25.4}"#;
+    h.enter_all(&["PARTVIEWS", "", part, "T", "N", "0,0"]);
+    assert_eq!(h.prompt(), "Command:", "{:?}", h.log());
+    let drawing = h.session.drawing();
+    let extents = drawing.extents_in(h.session.space()).expect("the views");
+    let front = drawing
+        .shown_in(h.session.space())
+        .filter(|(_, entity)| !matches!(entity, Entity::Text(_)))
+        .map(|(_, entity)| entity.bounds(drawing.tables()))
+        .find(|bounds| (bounds.max().x - bounds.min().x - 2.0).abs() < 1e-9);
+    assert!(front.is_some(), "no edge 2 in long in {extents:?}");
+}

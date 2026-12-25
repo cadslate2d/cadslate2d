@@ -8,15 +8,19 @@
 //! - a prism, `{"profile": [[x, z], …], "depth": d, "holes": [{"axis":
 //!   "y", "at": [x, z], "diameter": d}, …]}` — a hole along `y` at `(x,
 //!   z)`, along `z` at `(x, y)`, along `x` at `(y, z)`;
-//! - a turned part, `{"steps": [[diameter, length], …], "bore": d}`.
+//! - a turned part, `{"steps": [[diameter, length], …], "bore": d}`;
+//!
+//! either with the units it is in, `"units": "mm"`, when they are not the
+//! drawing's.
 
-use cad_core::{Point2, Vec2};
+use cad_core::{LengthUnit, Point2, Vec2};
 use cad_document::{
     CircleEntity, Entity, HatchEntity, HatchStyle, Justification, LineEntity, PolylineEntity,
     TextEntity,
 };
 use cad_geometry::Path;
 use cad_geometry::views::{Axis, Hole, Mark, Part, View, Views};
+use cad_intent::Unit;
 use serde_json::{Value, json};
 
 use crate::views::LayerSpec;
@@ -63,6 +67,25 @@ impl Projection {
             Self::Third => "third",
         }
     }
+}
+
+/// A part from its JSON, in the units of a drawing in `drawing`: the JSON
+/// may say the units it is in, `"units": "mm"`, as an intent's does (#594),
+/// and is in the drawing's own otherwise.
+pub fn parse_in(text: &str, drawing: Option<LengthUnit>) -> Result<Part, String> {
+    let part = parse(text)?;
+    let said = serde_json::from_str::<Value>(text)
+        .ok()
+        .and_then(|value| value.get("units").cloned());
+    let Some(said) = said else {
+        return Ok(part);
+    };
+    let units: Unit = serde_json::from_value(said)
+        .map_err(|_| "The part's units must be mm, cm, m, in, or ft.".to_owned())?;
+    Ok(match drawing {
+        Some(drawing) => part.scaled(units.length_unit().metres() / drawing.metres()),
+        None => part,
+    })
 }
 
 /// A part from its JSON; why not, said.

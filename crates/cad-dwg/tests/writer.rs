@@ -6,7 +6,10 @@ use std::fs;
 use std::io::Cursor;
 use std::path::PathBuf;
 
-use cad_document::{Drawing, Entity, SplineEntity};
+use cad_core::Point2;
+use cad_document::{
+    BlockReferenceEntity, Drawing, Entity, LineEntity, SplineEntity, WipeoutEntity,
+};
 use cad_dwg::Version;
 
 mod common;
@@ -258,7 +261,6 @@ fn acadrust_reads_our_output_with_nothing_lost() {
 /// fit points it also carries, and the loss is named before the export.
 #[test]
 fn a_spline_through_points_keeps_them_and_one_with_control_data_of_its_own_is_reported() {
-    use cad_core::Point2;
     let points = [
         Point2::new(0.0, 0.0),
         Point2::new(10.0, 5.0),
@@ -345,7 +347,6 @@ fn a_current_multileader_style_a_dwg_cannot_hold_is_named_before_the_save() {
 /// the first 65,536, and a literal `\U+` — with nothing reported.
 #[test]
 fn non_ascii_names_and_text_round_trip_in_every_version() {
-    use cad_core::Point2;
     use cad_document::{
         Block, BlockReferenceEntity, Entity, EntityRecord, Layer, Layout, LineEntity, Properties,
         TextEntity, TextStyle,
@@ -476,7 +477,6 @@ fn non_ascii_names_and_text_round_trip_in_every_version() {
 /// the format's 0.
 #[test]
 fn points_with_the_default_style_reopen_without_a_false_warning() {
-    use cad_core::Point2;
     use cad_document::{Entity, PointEntity, PointStyle};
     let drawing = Drawing::from_entities([Entity::Point(PointEntity::new(Point2::new(1.0, 2.0)))]);
     assert_eq!(drawing.settings().point_style, PointStyle::default());
@@ -502,7 +502,6 @@ fn points_with_the_default_style_reopen_without_a_false_warning() {
 /// reads, and saves again as it was.
 #[test]
 fn a_line_break_in_dwg_text_keeps_the_dxf_saved_from_it_readable() {
-    use cad_core::Point2;
     use cad_document::{Entity, TextEntity};
     let drawing = Drawing::from_entities([Entity::Text(TextEntity::new(
         Point2::new(0.0, 0.0),
@@ -540,7 +539,6 @@ fn a_line_break_in_dwg_text_keeps_the_dxf_saved_from_it_readable() {
 /// common groups go before its subclass marker, where a file has them.
 #[test]
 fn a_multileader_keeps_its_properties_group_and_space_s_draw_order() {
-    use cad_core::Point2;
     use cad_document::{
         Color, Entity, Group, LineEntity, Lineweight, MLeaderContent, MLeaderEntity, Properties,
         WipeoutEntity,
@@ -638,4 +636,98 @@ fn an_image_is_named_lost_and_left_out_of_a_dwg() {
             .any(|(_, e)| matches!(e, cad_document::Entity::Image(_)))
     );
     assert_eq!(back.len(), drawing.len() - 1, "everything but the image");
+}
+
+/// The drawing with everything it holds put in a block `B` instead, placed
+/// once.
+fn in_a_block(mut drawing: Drawing) -> Drawing {
+    let (ids, records): (Vec<_>, Vec<_>) = drawing
+        .records()
+        .map(|(id, record)| (id, record.clone()))
+        .unzip();
+    let mut tx = drawing.transaction();
+    let block = tx
+        .define_block(cad_document::Block::new("B", Point2::ORIGIN, records))
+        .unwrap();
+    for id in ids {
+        tx.remove(id).unwrap();
+    }
+    tx.insert(BlockReferenceEntity::new(block, Point2::ORIGIN, 1.0, 0.0))
+        .unwrap();
+    tx.commit();
+    drawing
+}
+
+fn block_kinds(drawing: &Drawing) -> Vec<&'static str> {
+    let (_, block) = drawing
+        .blocks()
+        .iter()
+        .find(|(_, b)| b.name == "B")
+        .unwrap();
+    block
+        .entities
+        .iter()
+        .map(|record| record.entity.kind_name())
+        .collect()
+}
+
+/// #626: the class a wipeout needs is written for one in a block too.
+#[test]
+fn a_wipeout_in_a_block_is_written_in_every_version() {
+    let corners = [(2.0, 0.0), (8.0, 0.0), (8.0, 10.0), (2.0, 10.0)];
+    let corners = corners.map(|(x, y)| Point2::new(x, y)).to_vec();
+    let drawing = in_a_block(Drawing::from_entities([
+        Entity::Line(LineEntity::new(
+            Point2::new(0.0, 5.0),
+            Point2::new(10.0, 5.0),
+        )),
+        Entity::Wipeout(WipeoutEntity::new(corners).unwrap()),
+    ]));
+    let expected = block_kinds(&drawing);
+    let dxf = cad_dxf::export(&drawing);
+    assert!(dxf.contains("  0\nCLASS\n  1\nWIPEOUT\n"));
+    assert!(dxf.contains("  0\nWIPEOUTVARIABLES\n"));
+    assert_eq!(block_kinds(&normalised(&drawing)), expected);
+    for version in VERSIONS {
+        assert!(cad_dwg::export_losses(&drawing, version).is_empty());
+        let bytes = cad_dwg::export(&drawing, version).unwrap();
+        let back = cad_dwg::import(&bytes).unwrap().drawing;
+        assert_eq!(block_kinds(&back), expected, "{version:?}");
+        let theirs = through_acadrust(&drawing, version).unwrap();
+        assert_eq!(block_kinds(&theirs), expected, "{version:?}");
+    }
+}
+
+/// #627: what a DWG loses of a block is named before the save, as what it
+/// loses of the model is.
+#[test]
+fn an_image_and_a_fitted_spline_in_a_block_are_named_lost() {
+    let path = root().join("test-data/dxf/valid/image-embedded.dxf");
+    let mut drawing = cad_dxf::import(&fs::read(path).unwrap()).unwrap().drawing;
+    let mut spline = SplineEntity::through(&[
+        Point2::new(0.0, 0.0),
+        Point2::new(10.0, 5.0),
+        Point2::new(20.0, -3.0),
+    ])
+    .unwrap();
+    spline.control[1] = Point2::new(11.0, 6.0);
+    let mut tx = drawing.transaction();
+    tx.insert(Entity::Spline(spline)).unwrap();
+    tx.commit();
+    let drawing = in_a_block(drawing);
+    for version in VERSIONS {
+        let losses = cad_dwg::export_losses(&drawing, version);
+        for named in [
+            "1 spline with control points of their own",
+            "1 image is not written",
+        ] {
+            assert!(
+                losses.iter().any(|loss| loss.starts_with(named)),
+                "{losses:?}"
+            );
+        }
+        let bytes = cad_dwg::export(&drawing, version).unwrap();
+        let back = cad_dwg::import(&bytes).unwrap().drawing;
+        assert!(!block_kinds(&back).contains(&"Image"), "{version:?}");
+    }
 }

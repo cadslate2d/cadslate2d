@@ -61,6 +61,41 @@ pub enum Part {
     },
 }
 
+impl Part {
+    /// The part with every length `factor` times itself.
+    #[must_use]
+    pub fn scaled(self, factor: f64) -> Self {
+        match self {
+            Self::Prism {
+                profile,
+                depth,
+                holes,
+            } => Self::Prism {
+                profile: profile
+                    .into_iter()
+                    .map(|p| Point2::new(p.x * factor, p.y * factor))
+                    .collect(),
+                depth: depth * factor,
+                holes: holes
+                    .into_iter()
+                    .map(|hole| Hole {
+                        axis: hole.axis,
+                        at: hole.at.map(|c| c * factor),
+                        diameter: hole.diameter * factor,
+                    })
+                    .collect(),
+            },
+            Self::Turned { steps, bore } => Self::Turned {
+                steps: steps
+                    .into_iter()
+                    .map(|(diameter, length)| (diameter * factor, length * factor))
+                    .collect(),
+                bore: bore * factor,
+            },
+        }
+    }
+}
+
 /// Why a part cannot be drawn.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PartError {
