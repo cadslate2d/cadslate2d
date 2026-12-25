@@ -1138,9 +1138,7 @@ fn steps_of(operation: &Operation, units: Option<crate::Unit>) -> (&'static str,
             "PARTVIEWS",
             vec![
                 keyword("Json"),
-                answer(Answer::Text(
-                    serde_json::to_string(part).expect("a part is plain data"),
-                )),
+                answer(Answer::Text(part_json(part, units))),
                 keyword(match projection {
                     Projection::First => "First",
                     Projection::Third => "Third",
@@ -1274,6 +1272,19 @@ fn steps_of(operation: &Operation, units: Option<crate::Unit>) -> (&'static str,
             ],
         ),
     }
+}
+
+/// A part as `PARTVIEWS` reads it: its description, and the document's
+/// `units` it is in (#594).
+fn part_json(part: &crate::PartDescription, units: Option<crate::Unit>) -> String {
+    #[derive(serde::Serialize)]
+    struct InUnits<'a> {
+        #[serde(flatten)]
+        part: &'a crate::PartDescription,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        units: Option<crate::Unit>,
+    }
+    serde_json::to_string(&InUnits { part, units }).expect("a part is plain data")
 }
 
 /// GEOMCONSTRAINT's keyword for a relation.
