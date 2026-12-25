@@ -79,6 +79,7 @@ test.describe("file handles", () => {
     const offer = page.getByTestId("recovery");
     await expect(offer).toContainText("drawing.dxf, kept at");
     await offer.getByRole("button", { name: "Recover" }).click();
-    await expect(page.getByTestId("document")).toHaveText("drawing.dxf");
+    // Its changes since are in no file (#575).
+    await expect(page.getByTestId("document")).toHaveText("drawing.dxf •");
   });
 });
