@@ -416,6 +416,38 @@ describe("autosave and recovery", () => {
     expect(app.ui.getSnapshot().unsavedChanges).toBe(true);
   });
 
+  test("recovering asks before it replaces what was drawn under the offer (#578)", async () => {
+    const { app, host, tick, enter, segmentCount, engine } = harness();
+    const circles = () => engine.readScene((frame) => frame.arcs.length / 5);
+    host.autosave.record = {
+      name: "plan.dxf",
+      bytes: encode(cleanFile),
+      savedAt: 1,
+      exported: false,
+    };
+    await app.start();
+    enter("C", "10,10", "5");
+    await tick();
+    host.confirmAnswer = false;
+    app.recover();
+    await tick();
+    expect(host.confirmations).toEqual([DISCARD_CHANGES_MESSAGE]);
+    expect([circles(), segmentCount()]).toEqual([1, 0]);
+    // The offer stays, to be answered later.
+    expect(app.ui.getSnapshot().recovery?.name).toBe("plan.dxf");
+
+    host.confirmAnswer = true;
+    app.recover();
+    await tick();
+    expect([circles(), segmentCount()]).toEqual([0, 1]);
+    expect(app.ui.getSnapshot().recovery).toBeUndefined();
+
+    // Recovered, it is unsaved: opening another asks too.
+    enter("OPEN");
+    await tick();
+    expect(host.confirmations).toHaveLength(3);
+  });
+
   test("a kept drawing can be declined, which frees the slot", async () => {
     const { app, host } = harness();
     host.autosave.record = {
