@@ -10,8 +10,8 @@ use cad_geometry::{
 use crate::block::BlockId;
 pub use crate::block::BlockReferenceEntity;
 use crate::construction::{RayEntity, XLineEntity};
-use crate::dimension::DimensionEntity;
-use crate::hatch::HatchEntity;
+use crate::dimension::{DimensionEntity, DimensionError};
+use crate::hatch::{HatchEntity, HatchStyle};
 use crate::leader::LeaderEntity;
 use crate::mleader::{MLeaderContent, MLeaderEntity};
 pub use crate::mtext::MTextEntity;
@@ -1101,6 +1101,85 @@ impl Entity {
                     .map(|piece| LineEntity::new(piece.start, piece.end).into())
             }
             None => Some(self.clone()),
+        }
+    }
+
+    /// Whether every number that makes the entity up is one a file can hold
+    /// (#563): a coordinate that overflowed is written as `inf`, and no
+    /// reader takes the file back.
+    pub fn is_finite(&self) -> bool {
+        let points = |points: &[Point2]| points.iter().all(|point| point.is_finite());
+        let vector = |vector: Vec2| vector.x.is_finite() && vector.y.is_finite();
+        let numbers = |numbers: &[f64]| numbers.iter().all(|number| number.is_finite());
+        let text = |text: &TextEntity| {
+            text.insertion.is_finite()
+                && numbers(&[text.height, text.rotation, text.width_factor, text.oblique])
+        };
+        match self {
+            Entity::Line(line) => points(&[line.start, line.end]),
+            Entity::Circle(circle) => circle.center.is_finite() && circle.radius.is_finite(),
+            Entity::Arc(arc) => {
+                arc.center.is_finite() && numbers(&[arc.radius, arc.start_angle, arc.end_angle])
+            }
+            Entity::Ellipse(ellipse) => {
+                ellipse.center.is_finite()
+                    && vector(ellipse.major)
+                    && numbers(&[
+                        ellipse.ratio,
+                        ellipse.start_parameter,
+                        ellipse.end_parameter,
+                    ])
+            }
+            Entity::Spline(spline) => {
+                points(&spline.control)
+                    && points(&spline.fit)
+                    && numbers(&spline.knots)
+                    && numbers(&spline.weights)
+            }
+            Entity::AttributeDefinition(definition) => text(&definition.text),
+            Entity::Polyline(polyline) => {
+                points(&polyline.vertices)
+                    && polyline.bulges().all(f64::is_finite)
+                    && polyline.width.is_finite()
+            }
+            Entity::Text(entity) => text(entity),
+            Entity::MText(mtext) => {
+                mtext.insertion.is_finite() && numbers(&[mtext.width, mtext.height, mtext.rotation])
+            }
+            Entity::BlockRef(reference) => {
+                reference.insertion.is_finite() && numbers(&[reference.scale, reference.rotation])
+            }
+            Entity::Dimension(dimension) => {
+                !matches!(dimension.check(), Err(DimensionError::NotFinite))
+            }
+            Entity::Hatch(hatch) => {
+                hatch
+                    .loops
+                    .iter()
+                    .all(|path| points(&path.vertices) && numbers(&path.bulges))
+                    && match &hatch.style {
+                        HatchStyle::Solid => true,
+                        HatchStyle::Pattern {
+                            angle,
+                            scale,
+                            origin,
+                            ..
+                        } => origin.is_finite() && numbers(&[*angle, *scale]),
+                    }
+            }
+            Entity::Viewport(viewport) => {
+                points(&[viewport.center, viewport.view_center])
+                    && numbers(&[viewport.width, viewport.height, viewport.scale])
+            }
+            Entity::Point(point) => point.position.is_finite(),
+            Entity::Leader(leader) => points(&leader.vertices),
+            Entity::XLine(line) => line.base.is_finite() && vector(line.direction),
+            Entity::Ray(ray) => ray.start.is_finite() && vector(ray.direction),
+            Entity::Wipeout(wipeout) => points(&wipeout.vertices),
+            Entity::MLeader(mleader) => points(&mleader.points()),
+            Entity::Image(image) => {
+                image.insertion.is_finite() && vector(image.u) && vector(image.v)
+            }
         }
     }
 

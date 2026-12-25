@@ -329,3 +329,48 @@ fn a_circle_and_an_arc_are_picked_and_snapped_to_far_out() {
         h.escape();
     }
 }
+
+/// #563: a coordinate that overflows would be written as `inf`, and no
+/// reader takes the file back.
+#[test]
+fn a_point_that_overflows_is_refused_and_the_command_goes_on() {
+    let mut h = Harness::new();
+    h.enter_all(&["UNITS", "mm", "L", "0,0"]);
+    h.enter("1e306m,0");
+    assert_eq!(h.log().last().unwrap(), "\"1e306m\" is out of range.");
+    h.enter_all(&["10,0", ""]);
+    h.enter_all(&["L", "1e308,0", "@1e308,0"]);
+    assert_eq!(h.log().last().unwrap(), "That point is out of range.");
+    h.enter("@1e308<0");
+    assert_eq!(h.log().last().unwrap(), "That point is out of range.");
+    h.enter_all(&["1e308,5", ""]);
+    let lines = h.lines();
+    assert_eq!(lines.len(), 2);
+    assert!(
+        lines
+            .iter()
+            .all(|l| l.start.is_finite() && l.end.is_finite())
+    );
+}
+
+/// The last line, whatever command computed it: the transaction refuses.
+#[test]
+fn an_edit_that_would_overflow_is_refused_whole() {
+    let mut h = Harness::with_entities([
+        Entity::from(CircleEntity::new(Point2::new(1e307, 0.0), 1.0)),
+        Entity::from(LineEntity::new(Point2::ORIGIN, Point2::new(1.0, 0.0))),
+    ]);
+    let before = h.session.drawing().revision();
+    h.enter_all(&["SCALE", "ALL", "", "0,0", "100"]);
+    assert_eq!(h.session.drawing().revision(), before);
+    assert!(
+        h.log()
+            .iter()
+            .any(|line| line == "The edit would put geometry out of range."),
+        "{:?}",
+        h.log()
+    );
+    // The session goes on.
+    h.enter_all(&["SCALE", "ALL", "", "0,0", "2"]);
+    assert_ne!(h.session.drawing().revision(), before);
+}

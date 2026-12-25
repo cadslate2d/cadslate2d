@@ -173,7 +173,8 @@ pub struct ApplyReport {
     /// Whether a row of any table changed: a layer made, renamed, removed.
     pub tables_changed: bool,
     /// Why the transaction was not applied: it could not be settled with
-    /// the drawing's constraints (ADR-0038). Nothing changed.
+    /// the drawing's constraints (ADR-0038), or would have made geometry
+    /// that is not finite (#563). Nothing changed.
     pub refused: Option<String>,
 }
 
@@ -4036,7 +4037,12 @@ impl TransactionBuilder<'_> {
         if self.changes.is_empty() {
             return ApplyReport::default();
         }
-        if let Err(why) = self.settle() {
+        let settled = if self.is_finite() {
+            self.settle()
+        } else {
+            Err("The edit would put geometry out of range.".to_owned())
+        };
+        if let Err(why) = settled {
             self.drawing.refusals.push(why.clone());
             return ApplyReport {
                 refused: Some(why),
@@ -4059,6 +4065,20 @@ impl TransactionBuilder<'_> {
         let report = self.drawing.apply(&transaction);
         self.drawing.history.record(transaction);
         report
+    }
+
+    /// Whether every entity this transaction makes, in the drawing or in a
+    /// definition, is finite: the last line, whatever command made it.
+    fn is_finite(&self) -> bool {
+        self.changes.iter().all(|change| match change {
+            Change::Entity(
+                EntityChange::Insert { record, .. } | EntityChange::Replace { after: record, .. },
+            ) => record.entity.is_finite(),
+            Change::Block(
+                TableChange::Insert { row, .. } | TableChange::Replace { after: row, .. },
+            ) => row.entities.iter().all(|record| record.entity.is_finite()),
+            _ => true,
+        })
     }
 
     fn insert_record(&mut self, record: EntityRecord) -> EntityId {
