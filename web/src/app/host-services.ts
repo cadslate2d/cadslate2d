@@ -51,8 +51,13 @@ export interface FileAccess {
     mimeType: string,
     format?: DocumentFormat,
   ): Promise<FileTarget | undefined>;
-  /** Writes `content` back to `target`. `false` when the browser would not, so the caller asks where instead. */
-  write(target: FileTarget, content: FileContent): Promise<boolean>;
+  /**
+   * Writes `content`, a drawing in `format`, back to `target`. `false` when
+   * the browser would not, or the file is named as another format's — one
+   * opened may be, for OPEN reads the format from the bytes (#576) — so the
+   * caller asks where instead.
+   */
+  write(target: FileTarget, content: FileContent, format: DocumentFormat): Promise<boolean>;
 }
 
 /** The drawing as last kept in the browser (DESIGN §25; ADR-0019). */
@@ -225,6 +230,11 @@ export function isNamedAs(name: string, format: DocumentFormat): boolean {
   return name.toLowerCase().endsWith(format === "dxf" ? ".dxf" : ".dwg");
 }
 
+/** Whether a file of this name is one of the other kind than `format`: no drawing is written to it (#576). */
+function isNamedAsAnother(name: string, format: DocumentFormat): boolean {
+  return isNamedAs(name, format === "dxf" ? "dwg2000" : "dxf");
+}
+
 /** A cancelled picker rejects with an AbortError: that is an answer, not a failure. */
 function cancelled(error: unknown): boolean {
   return error instanceof DOMException && error.name === "AbortError";
@@ -299,8 +309,7 @@ export const fileSystemAccessFiles: FileAccess = {
         types: saveTypesFor(mimeType, format),
       });
       // The name can still be typed as the other kind's.
-      const other = format === "dxf" ? "dwg2000" : "dxf";
-      if (format !== undefined && isNamedAs(handle.name, other)) {
+      if (format !== undefined && isNamedAsAnother(handle.name, format)) {
         throw new Error(
           `${handle.name} is not a name for a ${format === "dxf" ? "DXF" : "DWG"}: SAVEAS writes another format`,
         );
@@ -313,9 +322,9 @@ export const fileSystemAccessFiles: FileAccess = {
     }
   },
 
-  async write(target, content) {
+  async write(target, content, format) {
     const { handle } = target;
-    if (!handle) return false;
+    if (!handle || isNamedAsAnother(handle.name, format)) return false;
     return inTurn(handle, async () => {
       if (!(await mayWrite(handle))) return false;
       await writeThrough(handle, content);

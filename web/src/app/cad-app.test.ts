@@ -280,9 +280,11 @@ class FakeHost implements HostServices {
   }
 }
 
-function harness() {
+/** The app with everything around it faked; with `files`, those in place of the fake ones. */
+function harness(files?: FileAccess) {
   const scheduled: (() => void)[] = [];
   const host = new FakeHost();
+  if (files) Object.assign(host, { files });
   const engine = new CadEngine();
   engine.resize(800, 600);
   /** Pending timers: the test fires them instead of the clock. */
@@ -820,7 +822,7 @@ describe("saving to a file", () => {
       } as unknown as FileSystemFileHandle;
     };
     const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
-    const older = fileSystemAccessFiles.write({ name: "A.dxf", handle: handle() }, "older");
+    const older = fileSystemAccessFiles.write({ name: "A.dxf", handle: handle() }, "older", "dxf");
     // The same file, chosen in a dialog: another handle on it.
     vi.stubGlobal("window", { showSaveFilePicker: () => Promise.resolve(handle()) });
     const newer = fileSystemAccessFiles.saveAs("A.dxf", "newer", "application/dxf");
@@ -995,6 +997,59 @@ describe("saving to a file", () => {
       }
       expect(written).toEqual(["plan.dxf", "plan.dwg", "plan", "plan.pdf"]);
     } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  test("SAVE and WBLOCK write no DXF into a file named as a DWG (#576)", async () => {
+    const written: string[] = [];
+    let typed = "";
+    const file = (name: string) =>
+      ({
+        name,
+        getFile: () =>
+          Promise.resolve({ name, arrayBuffer: () => Promise.resolve(encode(cleanFile).buffer) }),
+        queryPermission: () => Promise.resolve("granted"),
+        createWritable: () =>
+          Promise.resolve({
+            write: () => void written.push(name),
+            close: () => Promise.resolve(),
+          }),
+      }) as unknown as FileSystemFileHandle;
+    const suggested: (string | undefined)[] = [];
+    vi.stubGlobal("window", {
+      showOpenFilePicker: () => Promise.resolve([file("plan.dwg")]),
+      showSaveFilePicker: (options: { suggestedName?: string }) => {
+        suggested.push(options.suggestedName);
+        return Promise.resolve(file(typed));
+      },
+    });
+    const traced = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const { app, tick, enter } = harness(fileSystemAccessFiles);
+      const log = () => app.ui.getSnapshot().log.at(-1);
+      // DXF by its bytes, whatever its name: its file is not written back.
+      enter("OPEN");
+      await tick();
+      await tick();
+      expect(app.engine.uiState().documentFormat).toBe("dxf");
+      enter("C", "5,5", "1", "SAVE");
+      typed = "plan.dxf";
+      await tick();
+      await tick();
+      expect(suggested).toEqual(["plan.dxf"]);
+      expect(written).toEqual(["plan.dxf"]);
+      expect(app.ui.getSnapshot().documentName).toBe("plan.dxf");
+
+      typed = "block.dwg";
+      enter("SELECT", "ALL", "", "WBLOCK", "0,0", "block");
+      await tick();
+      await tick();
+      expect(suggested).toEqual(["plan.dxf", "block.dxf"]);
+      expect(log()).toMatch(/block\.dwg is not a name for a DXF/);
+      expect(written).toEqual(["plan.dxf"]);
+    } finally {
+      traced.mockRestore();
       vi.unstubAllGlobals();
     }
   });
