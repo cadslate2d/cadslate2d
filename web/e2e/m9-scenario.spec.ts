@@ -71,12 +71,13 @@ test("the M9 scenario: a file's layouts shown, a viewport added and scaled, a ti
     'Plotting the sheet of layout "Layout1" on A3, at 1:1.',
   );
 
-  // 6. Saved with it all: the two viewports — the new one at half its
-  // size — the title block on the paper, and the model as it was.
+  // 6. Saved with it all: the paper's own viewport (#631), the size of the
+  // sheet, then the two — the new one at half its size — the title block on
+  // the paper, and the model as it was.
   const file = await downloadFrom(page, () => enter(page, "DXFOUT"));
   const viewports = entities(file.text, "VIEWPORT", "BLOCKS");
-  expect(viewports).toHaveLength(2);
-  expect(viewports.map((viewport) => group(viewport, 40))).toEqual(["277.0", "50.0"]);
+  expect(viewports).toHaveLength(3);
+  expect(viewports.map((viewport) => group(viewport, 40))).toEqual(["420.0", "277.0", "50.0"]);
   const text = entities(file.text, "TEXT", "BLOCKS")[0];
   expect([group(text, 1), group(text, 67)]).toEqual(["Plan", "1"]);
   expect(entities(file.text, "LWPOLYLINE", "BLOCKS")).toHaveLength(2);

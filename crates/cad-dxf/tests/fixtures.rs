@@ -860,6 +860,95 @@ fn a_layouts_plot_settings_are_read_changed_and_written_back() {
     assert_eq!(export(&back.drawing), text, "stable on the second pass");
 }
 
+/// The viewports of the layout named `name`.
+fn windows(drawing: &Drawing, name: &str) -> Vec<ViewportEntity> {
+    let (id, _) = drawing
+        .layouts()
+        .iter()
+        .find(|(_, row)| row.name == name)
+        .unwrap();
+    drawing
+        .shown_in(id)
+        .filter_map(|(_, entity)| match entity {
+            Entity::Viewport(viewport) => Some(*viewport),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The numbers (69) of the viewports in a file, in its order.
+fn viewport_numbers(text: &str) -> Vec<&str> {
+    text.split("\n  0\nVIEWPORT\n")
+        .skip(1)
+        .map(|record| {
+            let (_, rest) = record.split_once("\n 69\n").expect("a number");
+            rest.lines().next().unwrap().trim()
+        })
+        .collect()
+}
+
+/// #631: the viewport another program numbers 1 is the paper's own and no
+/// window on it; ours writes one too, and numbers the windows from 2.
+#[test]
+fn the_papers_own_viewport_is_no_window_and_is_written_before_them() {
+    let import = load("valid", "ezdxf-r2010-layouts.dxf").unwrap();
+    let drawing = &import.drawing;
+    assert_eq!(import.report.viewports, 1);
+    assert!(windows(drawing, "Landscape").is_empty());
+    assert!(windows(drawing, "Letter").is_empty());
+    let window = windows(drawing, "Bordered");
+    assert_eq!(window.len(), 1);
+    assert_eq!((window[0].width, window[0].height), (300.0, 200.0));
+    assert_eq!(window[0].view_center, Point2::new(500.0, 250.0));
+
+    let text = export(drawing);
+    assert_eq!(viewport_numbers(&text), ["1", "2"]);
+    // The LAYOUT's active viewport (331) is the paper's own.
+    let own = text.split("\n  0\nVIEWPORT\n  5\n").nth(1).unwrap();
+    let own = own.lines().next().unwrap();
+    assert!(text.contains(&format!("\n331\n{own}\n")));
+    let back = cad_dxf::import(text.as_bytes()).unwrap().drawing;
+    assert_eq!(windows(&back, "Bordered"), window);
+
+    // Zoomed in on the paper, another program's is still its own.
+    let source = fs::read_to_string(fixtures("valid").join("ezdxf-r2010-layouts.dxf")).unwrap();
+    let zoomed = source.replace("\n 12\n200.0\n", "\n 12\n150.0\n");
+    assert_ne!(zoomed, source);
+    let zoomed = cad_dxf::import(zoomed.as_bytes()).unwrap().drawing;
+    assert_eq!(windows(&zoomed, "Bordered"), window);
+}
+
+/// #631: an earlier version numbered its windows from 1. They are windows
+/// still, even one that shows the model at itself, as `SHEETLAYOUT` makes
+/// at 1:1.
+#[test]
+fn a_window_an_earlier_version_numbered_1_is_still_a_window() {
+    let path = fixtures("valid").join("cadslate-0.4.0-layouts.dxf");
+    let source = fs::read_to_string(path).unwrap();
+    assert_eq!(viewport_numbers(&source), ["1"]);
+    let drawing = cad_dxf::import(source.as_bytes()).unwrap().drawing;
+    let window = windows(&drawing, "Sheet");
+    assert_eq!(window.len(), 1);
+    assert_eq!(window[0].center, Point2::new(210.0, 148.5));
+
+    let at_itself = source
+        .replace("\n 12\n500.0\n 22\n250.0\n", "\n 12\n210.0\n 22\n148.5\n")
+        .replace("\n 45\n1000.0\n", "\n 45\n200.0\n");
+    assert_ne!(at_itself, source);
+    let drawing = cad_dxf::import(at_itself.as_bytes()).unwrap().drawing;
+    let window = windows(&drawing, "Sheet");
+    assert_eq!(window.len(), 1);
+    assert_eq!(
+        (window[0].view_center, window[0].scale),
+        (window[0].center, 1.0)
+    );
+    // Written now, it is the second, and read back it is there.
+    let text = export(&drawing);
+    assert_eq!(viewport_numbers(&text), ["1", "2"]);
+    let back = cad_dxf::import(text.as_bytes()).unwrap().drawing;
+    assert_eq!(windows(&back, "Sheet"), window);
+}
+
 /// Whether two areas are one, to a rounding of the units they were in.
 fn same_area(a: Aabb, b: Aabb) -> bool {
     a.min().distance_to(b.min()) < 1e-9 && a.max().distance_to(b.max()) < 1e-9

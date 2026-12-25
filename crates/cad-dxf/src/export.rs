@@ -1389,6 +1389,16 @@ impl Writer {
             self.viewports_written = 0;
             self.active_viewport = None;
             self.block(&sheet.block_name, Point2::ORIGIN, 0, sheet.record, |w| {
+                // The paper's own viewport goes before the windows on it,
+                // for a reader takes the first, numbered 1, for it (#631).
+                let has_windows = records_in(drawing, sheet.id).into_iter().any(|id| {
+                    drawing
+                        .record(id)
+                        .is_some_and(|record| matches!(&*record.entity, Entity::Viewport(_)))
+                });
+                if has_windows {
+                    w.papers_own_viewport(layout, sheet.record, drawing);
+                }
                 for id in records_in(drawing, sheet.id) {
                     if let Some(record) = drawing.record(id) {
                         w.record_of(id, record, sheet.record, drawing);
@@ -1817,6 +1827,19 @@ impl Writer {
     /// written, the model point at its centre (12, 22), and the height of
     /// the model's view (45); the rest as every writer lays it out: a view
     /// straight down, no twist, no lens, no UCS.
+    /// The viewport through which a layout's paper is itself seen: the
+    /// sheet, at one to one, about its own centre.
+    fn papers_own_viewport(&mut self, layout: &Layout, owner: Handle, drawing: &Drawing) {
+        let sheet = layout.sheet();
+        let size = sheet.max() - sheet.min();
+        let viewport = ViewportEntity::new(sheet.center(), size.x, size.y, sheet.center(), 1.0);
+        self.record(
+            &EntityRecord::new(viewport, Properties::default()),
+            owner,
+            drawing,
+        );
+    }
+
     fn viewport_entity(&mut self, viewport: &ViewportEntity) {
         self.viewports_written += 1;
         if self.active_viewport.is_none() {

@@ -610,6 +610,36 @@ fn a_multileader_keeps_its_properties_group_and_space_s_draw_order() {
     }
 }
 
+/// #631: a DWG has no viewport numbers. The first on a layout is the
+/// paper's own, and the window after it is kept, even one that shows the
+/// model at itself, as `SHEETLAYOUT` makes at 1:1.
+#[test]
+fn a_window_that_shows_the_model_at_itself_is_kept_in_every_version() {
+    use cad_core::Point2;
+    use cad_document::{Layout, LineEntity, ViewportEntity};
+    let mut drawing = Drawing::from_entities([Entity::Line(LineEntity::new(
+        Point2::new(0.0, 0.0),
+        Point2::new(100.0, 0.0),
+    ))]);
+    let center = Point2::new(210.0, 148.5);
+    let window = ViewportEntity::new(center, 420.0, 297.0, center, 1.0);
+    let mut tx = drawing.transaction();
+    let sheet = tx.add_layout(Layout::named("Sheet")).unwrap();
+    tx.insert_in(sheet, window).unwrap();
+    tx.commit();
+    for version in VERSIONS {
+        let bytes = cad_dwg::export(&drawing, version).unwrap();
+        let back = cad_dwg::import(&bytes).unwrap().drawing;
+        let (id, _) = back
+            .layouts()
+            .iter()
+            .find(|(_, row)| row.name == "Sheet")
+            .unwrap();
+        let shown: Vec<&Entity> = back.shown_in(id).map(|(_, entity)| entity).collect();
+        assert_eq!(shown, [&Entity::Viewport(window)], "{version:?}");
+    }
+}
+
 /// ADR-0042 §4: this writer does not carry images yet. A drawing with one
 /// is written without it — the file still opens — and the loss is named
 /// before the export.
