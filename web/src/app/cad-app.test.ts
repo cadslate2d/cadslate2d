@@ -1,6 +1,13 @@
 import { readFile } from "node:fs/promises";
 import { beforeAll, describe, expect, test, vi } from "vitest";
-import { CadEngine, Dirty, EngineFailure, KeyAction, ToggleBit } from "../cad/engine";
+import {
+  CadEngine,
+  Dirty,
+  EngineFailure,
+  KeyAction,
+  ToggleBit,
+  type DocumentFormat,
+} from "../cad/engine";
 import { loadEngineForTests } from "../cad/test-support";
 import {
   AUTOSAVE_DELAY_MS,
@@ -18,7 +25,7 @@ import type {
 } from "./host-services";
 import type { CountedEvent } from "./counted-events";
 import { commands, DEFAULTS } from "../flange/flange";
-import { parseSettings, saveTypesFor } from "./host-services";
+import { fileSystemAccessFiles, parseSettings, saveTypesFor } from "./host-services";
 import { PAUSE, SELECTION } from "./macro";
 import type { HostServices, PickedFile, Settings, SettingsStore, Theme } from "./host-services";
 import type { DecodedPicture, PdfDocument, PdfReader, PictureDecoder } from "./pictures";
@@ -791,6 +798,45 @@ describe("saving to a file", () => {
     }
   });
 
+  // The browser's own dialog, faked: it answers with the name the user typed.
+  test("a format is not written into a file named as another's (#576)", async () => {
+    const written: string[] = [];
+    let typed = "";
+    vi.stubGlobal("window", {
+      showSaveFilePicker: () =>
+        Promise.resolve({
+          name: typed,
+          createWritable: () =>
+            Promise.resolve({
+              write: () => void written.push(typed),
+              close: () => Promise.resolve(),
+            }),
+        }),
+    });
+    try {
+      const save = (name: string, format?: DocumentFormat) => {
+        typed = name;
+        return fileSystemAccessFiles.saveAs("plan", "…", "application/dxf", format);
+      };
+      await expect(save("plan.dwg", "dxf")).rejects.toThrow(/plan\.dwg is not a name for a DXF/);
+      await expect(save("plan.DXF", "dwg2004")).rejects.toThrow(
+        /plan\.DXF is not a name for a DWG/,
+      );
+      expect(written).toEqual([]);
+      for (const [name, format] of [
+        ["plan.dxf", "dxf"],
+        ["plan.dwg", "dwg2007"],
+        ["plan", "dxf"],
+        ["plan.pdf", undefined],
+      ] as const) {
+        expect(await save(name, format)).toMatchObject({ name });
+      }
+      expect(written).toEqual(["plan.dxf", "plan.dwg", "plan", "plan.pdf"]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   test("a write the browser refuses falls back to asking where", async () => {
     const { host, tick, enter } = harness();
     host.files.writesBack = true;
@@ -997,9 +1043,6 @@ describe("open", () => {
     });
     expect(saveTypesFor("application/acad", "dwg2004").map((type) => type.description)).toEqual([
       "DWG drawing (AutoCAD 2004)",
-      "DXF drawing (R2000)",
-      "DWG drawing (AutoCAD 2000)",
-      "DWG drawing (AutoCAD 2007)",
     ]);
 
     // SAVE writes the same format back to the same file.
