@@ -50,7 +50,7 @@ When a drawing opens and looks empty, type `ZOOM` and `E`. Many drawings sit far
 
 ## If the tab closes
 
-A second after each change, the drawing is stored in this browser. If the tab closes or the computer stops before you have saved, open the editor again and it asks: **Recover** brings the drawing back, and **Discard** deletes it.
+A second after each change, the drawing is stored in this browser. If the tab closes or the computer stops before you have saved, open the editor again and it asks: **Recover** brings the drawing back, and **Discard** deletes it. A drawing that is still open in another tab is left alone.
 
 This is a safety net and not a filing cabinet. It holds one drawing, on this computer, in this browser, and clearing the browser's data empties it. Save a file of anything you want to keep.
 

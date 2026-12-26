@@ -61,7 +61,7 @@ IndexedDB is the page's own storage; the end-to-end test records every request t
 - **OPFS alone.** As fast or faster, and a real file. Rejected for Safari's main thread and for the Worker it would eventually pull in.
 - **`localStorage`.** Synchronous and simple, but capped at a few megabytes in every browser: a 50,000-line drawing does not fit.
 - **Autosave by time rather than by change.** A timer every N seconds writes the drawing whether or not it changed. Rejected: the revision is already there, and writing an unchanged 16 MB drawing every half minute is work for nothing.
-- **Several slots, or a history of autosaves.** One slot answers the question §25 asks — the work since the last export. More is a native project format's job (§39).
+- **Several slots, or a history of autosaves.** (A slot for each open tab came later, below.) One slot answers the question §25 asks — the work since the last export. More is a native project format's job (§39).
 
 ## Consequences
 
@@ -78,3 +78,11 @@ IndexedDB is the page's own storage; the end-to-end test records every request t
 ## Extended in M7 (2026-10-12): after a panic in the engine (#176)
 
 A Rust panic aborts the WASM call it happens in and leaves the session unusable. The engine's panic hook keeps the message; the TypeScript engine wraps every call into the session, and on the first trap reads the message (`panic_message`, one static and nothing of the session), tells the app once, and declines every call after. The app stops the frame loop, cancels the pending autosave and never writes the slot again, and shows what happened and when the drawing was last kept; the only way on is a reload, which this ADR's recovery then offers the kept drawing, as of the last pause before the failure. The slot is never overwritten by a failed engine, so what it holds is a drawing that was whole. `panic_for_test` is the one call that fails on purpose, reached only from the debug handle, so the path is exercised end to end.
+
+## Extended (2026-12-25): a slot for each open tab (#577, #579)
+
+One slot did not consider two open tabs. A second tab offered the first one's drawing as left behind while it was still open; *Discard* there deleted the first one's autosave, and drawing in both made each overwrite the other's. Within one tab, what was drawn while the offer was up went into the slot the offer was about, and *Discard* deleted it.
+
+Each tab now keeps its drawing in a slot of its own, a record under a key of its own in the same object store, and holds a [Web Lock](https://developer.mozilla.org/en-US/docs/Web/API/Web_Locks_API) on it for as long as it lives; the browser lets go of the lock however the tab ends. On start, a slot nobody holds was left behind: the tab claims it, so two tabs starting at once are not offered the same one, drops it if a file holds its drawing, and offers the newest. *Recover* makes that slot the tab's own; *Discard* deletes it, and nothing else, and offers the next. A reloaded page may start before the page it was has let go, so a tab remembers its claims in its `sessionStorage` and waits up to a second for those. A slot that cannot be read is passed over and its claim let go, so it hides no other. A browser without Web Locks — none this program supports lacks them in a secure context — cannot say whether a slot's tab is open, so a tab there changes no slot but its own: *Recover* keeps a copy, *Discard* only stops the offer in that tab — until a reload, where its storage refuses the answer — and what is left behind stays in the store, offered again to the next tab. A drawing offered once too often is the price of never deleting the only backup of one being drawn. The single slot of earlier versions, under the key `current`, is read as one left behind.
+
+The record also says the format of the drawing's own file and what its import left out (#575): what is kept is DXF whatever the file was, and a recovered DWG is written back as one, warned of like any other. A recovered drawing is unsaved from the start, since no file holds it.

@@ -12,6 +12,7 @@ import { FrameLoop, type ScheduleFrame } from "./frame-loop";
 import { pauseState, type Macro, type MacroStep, type PausedMacro } from "./macro";
 import {
   browserHost,
+  isNamedAs,
   lacksClick,
   type AutosaveRecord,
   type FileTarget,
@@ -419,10 +420,16 @@ export class CadApp {
    */
   async start(): Promise<void> {
     this.#restoreSettings();
+    await this.#offerLeftBehind();
+  }
+
+  /** Offers the newest drawing a tab no longer open left behind; whether there was one. */
+  async #offerLeftBehind(): Promise<boolean> {
     const record = await this.#host.autosave.load().catch(() => undefined);
-    if (!record || record.exported) return;
+    if (!record) return false;
     this.#recoverable = record;
     this.#offerRecovery(record);
+    return true;
   }
 
   // ── settings (#186) ──
@@ -549,28 +556,69 @@ export class CadApp {
     if (this.#recoverable) this.#offerRecovery(this.#recoverable);
   }
 
-  /** Recovering is a normal open: the kept drawing replaces the current one. */
+  /**
+   * Recovering is a normal open: the kept drawing replaces the current one,
+   * once its unsaved changes may go; until they may, the offer stays (#578).
+   * One that cannot be read leaves the drawing, its file, and the offer as
+   * they were, and the log says why (#575).
+   */
   recover(): void {
-    this.#part = undefined;
     const record = this.#recoverable;
-    this.#recoverable = undefined;
-    this.ui.setRecovery(undefined);
-    if (!record || this.#failed) return;
-    const dirty = this.engine.loadDrawing(record.bytes, record.name ?? RECOVERED_FILE_NAME);
+    if (!record || this.#failed) {
+      this.#endRecovery();
+      return;
+    }
+    if (!this.#mayReplaceDrawing()) return;
+    const name = record.name ?? RECOVERED_FILE_NAME;
+    const dirty = this.engine.recoverDrawing(
+      record.bytes,
+      name,
+      record.format,
+      record.losses ?? [],
+    );
     this.loop.invalidate(dirty);
+    if ((dirty & Dirty.Scene) === 0) return;
+    this.#endRecovery();
     this.#replaced();
+    // A record from before the format was kept may be of a DWG: its file is
+    // written back only when it is named as what would be written (#575).
+    // One whose name is not its file's was kept while the drawing went from
+    // one file to another: which is meant, nothing says, and SAVE asks.
+    const { documentFormat } = this.engine.uiState();
     this.#target =
-      record.handle && record.name ? { name: record.name, handle: record.handle } : undefined;
-    // What was recovered is still unexported: it stays recoverable.
+      record.handle?.name === name && isNamedAs(name, documentFormat)
+        ? { name, handle: record.handle }
+        : undefined;
+    // What was recovered is still unexported: it stays recoverable, and is
+    // this tab's to keep from now on.
+    this.#cancelAutosave?.();
     this.#keptRevision = this.engine.uiState().revision;
+    void this.#host.autosave.adopt().catch(() => undefined);
   }
 
-  /** The kept drawing is not wanted: it goes, and the slot is free. */
+  /** The offer is answered, and a part that waited for the answer is let go. */
+  #endRecovery(): void {
+    this.#part = undefined;
+    this.#recoverable = undefined;
+    this.ui.setRecovery(undefined);
+  }
+
+  /**
+   * The kept drawing is not wanted: it goes, and it alone — what was drawn
+   * under the offer is kept apart (#577). Another left behind is offered
+   * next; with none, a part that waited is drawn.
+   */
   discardRecovery(): void {
     if (!this.#failed) this.#dropOvertakenPart();
     this.#recoverable = undefined;
     this.ui.setRecovery(undefined);
-    void this.#host.autosave.clear().catch(() => undefined);
+    void this.#discardAndGoOn();
+  }
+
+  async #discardAndGoOn(): Promise<void> {
+    await this.#host.autosave.discard().catch(() => undefined);
+    if (this.#failed || (await this.#offerLeftBehind())) return;
+    this.#dropOvertakenPart();
     const part = this.#part;
     this.#part = undefined;
     if (part) this.openPart(part.runs);
@@ -617,7 +665,6 @@ export class CadApp {
     }, this.#autosaveDelay);
   }
 
-  /** Writes the drawing to the autosave slot; `exported` says a file holds it too. */
   /**
    * Keeps the drawing in the browser, `exported` when a file holds it. One
    * keep at a time (#407): the engine writes one snapshot at a time, so a
@@ -643,6 +690,9 @@ export class CadApp {
   async #keepNow(exported: boolean): Promise<void> {
     if (this.#failed) return;
     const state = this.engine.uiState();
+    // The file goes with the name read here: a SAVEAS done while the
+    // snapshot is written gives the drawing another of both (#575).
+    const handle = this.#target?.handle;
     // Whether a file holds what is kept is read now, with the drawing it
     // keeps: a keep that waited may find the drawing changed since the
     // file was written (#407).
@@ -658,13 +708,14 @@ export class CadApp {
     }
     try {
       // Only a real handle survives the structured clone into storage.
-      const handle = this.#target?.handle;
       const storable =
         typeof FileSystemFileHandle !== "undefined" && handle instanceof FileSystemFileHandle;
       const savedAt = Date.now();
       await this.#host.autosave.save({
         name: state.documentName,
         handle: storable ? handle : undefined,
+        format: state.documentFormat,
+        losses: state.exportLosses,
         bytes,
         savedAt,
         exported: held,
@@ -916,17 +967,24 @@ export class CadApp {
   /** WBLOCK's file (#222): saved where the user chooses. */
   async #writeBlock(): Promise<void> {
     const file = this.engine.takeBlockFile();
-    if (file) await this.#host.files.saveAs(file.name, file.text, DXF_MIME_TYPE);
+    if (file) await this.#host.files.saveAs(file.name, file.text, DXF_MIME_TYPE, "dxf");
+  }
+
+  /**
+   * Whether another drawing may take this one's place: what puts one there
+   * asks here first, and the user says whether unsaved changes may go.
+   */
+  #mayReplaceDrawing(): boolean {
+    return !this.engine.uiState().unsavedChanges || this.#host.confirm(DISCARD_CHANGES_MESSAGE);
   }
 
   /**
    * File › New (#245): an empty drawing, once unsaved work may go. Nothing
-   * is left to recover, so the kept drawing goes too, and there is no file
-   * to save back to.
+   * of it is left to recover, so what was kept of it goes too, and there is
+   * no file to save back to.
    */
   async #newDrawing(): Promise<void> {
-    if (this.engine.uiState().unsavedChanges && !this.#host.confirm(DISCARD_CHANGES_MESSAGE))
-      return;
+    if (!this.#mayReplaceDrawing()) return;
     this.loop.invalidate(this.engine.newDrawing());
     this.ui.refresh(this.engine);
     this.#replaced();
@@ -937,10 +995,15 @@ export class CadApp {
   }
 
   async #openFile(): Promise<void> {
-    if (this.engine.uiState().unsavedChanges && !this.#host.confirm(DISCARD_CHANGES_MESSAGE))
-      return;
+    if (!this.#mayReplaceDrawing()) return;
+    const [document, { revision }] = [this.#document, this.engine.uiState()];
     const file = await this.#host.files.open(DRAWING_ACCEPT);
-    if (!file) return;
+    if (!file || this.#failed) return;
+    // The dialog and a slow read take a while: what the user agreed to let
+    // go was the drawing as it was then. Changed since, or another in its
+    // place, it is asked about again.
+    const same = document === this.#document && revision === this.engine.uiState().revision;
+    if (!same && !this.#mayReplaceDrawing()) return;
     const dirty = this.engine.loadDrawing(file.bytes, file.name);
     this.loop.invalidate(dirty);
     // A file that cannot be read leaves the drawing as it was (#406): it
@@ -1122,7 +1185,7 @@ export class CadApp {
     let asks = ask || !files.writesBack;
     let target: FileTarget | undefined;
     try {
-      if (!asks && known && (await files.write(known, content))) {
+      if (!asks && known && (await files.write(known, content, format))) {
         target = known;
       } else {
         asks = true;

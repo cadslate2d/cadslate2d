@@ -79,6 +79,8 @@ describe("WASM API surface", () => {
       // #254: an intent document run against a copy and kept as the proposal, in one
       // call, with the picture its request went with (#529).
       "propose",
+      // #575: the drawing the browser kept read whole, with its file's format, in one call.
+      "recover_drawing",
       // #254: the proposal dropped, in one call.
       "reject_proposal",
       "resize",
