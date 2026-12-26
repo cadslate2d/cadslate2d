@@ -88,7 +88,8 @@ pub struct Names {
     pub ltype_bylayer: u64,
     pub ltype_continuous: u64,
     /// The viewports on each paper, by its block record, in order: each
-    /// one's handle, and whether it is numbered 1 (69), the paper's own.
+    /// one's handle, and whether it is the paper's own, which its number
+    /// alone does not say (`cad_dxf::numbered_its_papers_own`).
     pub viewports: HashMap<u64, Vec<(u64, bool)>>,
 }
 
@@ -363,21 +364,14 @@ struct ViewportHeader {
 
 /// The headers AutoCAD writes for the viewports of the paper last on screen,
 /// from the handle `first` on: one of no viewport, then theirs in order. None
-/// where the records number no viewport there 1: then none is the paper's
-/// own, and the file does not say one is (#631). Nor are there any where a
-/// paper not on screen has none first: a file with these says every paper has.
-fn viewport_headers(entities: &[(&Record, Placement)], first: u64) -> Vec<ViewportHeader> {
-    let on_paper =
-        |(record, place): &&(&Record, Placement)| record.kind == "VIEWPORT" && place.entmode == 1;
+/// where no viewport there is the paper's own: the file does not say one is
+/// (#631). Nor are there any where a paper not on screen has none first: a
+/// file with these says every paper has.
+fn viewport_headers(on_paper: Option<&Vec<(u64, bool)>>, first: u64) -> Vec<ViewportHeader> {
     let mut headers = vec![("", 0)];
-    headers.extend(entities.iter().filter(on_paper).map(|(record, _)| {
-        let f = Fields::new(&record.groups);
-        let name = if f.int(69) == Some(1) {
-            crate::papers::OWN
-        } else {
-            ""
-        };
-        (name, f.handle(5).unwrap_or(0))
+    headers.extend(on_paper.into_iter().flatten().map(|&(handle, own)| {
+        let name = if own { crate::papers::OWN } else { "" };
+        (name, handle)
     }));
     if headers.iter().all(|(name, _)| name.is_empty()) {
         return Vec::new();
@@ -739,17 +733,18 @@ impl<'a> Plan<'a> {
             .and_then(|g| Fields::new(g).handle(5))
             .unwrap_or(0)
             .max(max_handle + 1);
+        let own = cad_dxf::numbered_its_papers_own(records);
         for (record, place) in &entities {
             if record.kind == "VIEWPORT" {
-                let f = Fields::new(&record.groups);
-                let viewport = (f.handle(5).unwrap_or(0), f.int(69) == Some(1));
+                let handle = Fields::new(&record.groups).handle(5).unwrap_or(0);
+                let is_own = own.get(&handle).copied().unwrap_or(false);
                 let paper = names.viewports.entry(place.owner).or_default();
-                paper.push(viewport);
+                paper.push((handle, is_own));
             }
         }
         let (vx_control, vx_headers) = if version == Version::R2000 {
             let headers = if names.every_paper_has_its_own_first() {
-                viewport_headers(&entities, seed + 1)
+                viewport_headers(names.viewports.get(&names.paper_space), seed + 1)
             } else {
                 Vec::new()
             };

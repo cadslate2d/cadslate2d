@@ -136,6 +136,78 @@ fn a_window_an_earlier_version_wrote_at_itself_is_still_a_window() {
     }
 }
 
+/// The records of a DXF text: its groups cut at every record and header
+/// variable, without the markers of its sections.
+fn records_of(text: &str) -> Vec<cad_dxf::Record> {
+    use cad_dxf::{Record, Section};
+    let lines: Vec<&str> = text.lines().collect();
+    let (pairs, _) = lines.as_chunks::<2>();
+    let mut section = None;
+    let mut records: Vec<Record> = Vec::new();
+    for (at, [code, value]) in pairs.iter().enumerate() {
+        let code: i32 = code.trim().parse().unwrap();
+        match (code, *value) {
+            (0, "SECTION") => {
+                section = match pairs[at + 1][1] {
+                    "HEADER" => Some(Section::Header),
+                    "CLASSES" => Some(Section::Classes),
+                    "TABLES" => Some(Section::Tables),
+                    "BLOCKS" => Some(Section::Blocks),
+                    "ENTITIES" => Some(Section::Entities),
+                    "OBJECTS" => Some(Section::Objects),
+                    _ => None,
+                }
+            }
+            (0, "ENDSEC" | "EOF") => {}
+            (2, _) if at > 0 && pairs[at - 1][1] == "SECTION" => {}
+            (0 | 9, kind) if code == 0 || section == Some(Section::Header) => {
+                records.push(Record {
+                    section: section.unwrap(),
+                    kind: kind.to_owned(),
+                    groups: Vec::new(),
+                });
+            }
+            (_, value) => {
+                let record = records.last_mut().unwrap();
+                record.groups.push((code, value.to_owned()));
+            }
+        }
+    }
+    records
+}
+
+/// #631: the records of a file version 0.4.0 saved, written as a DWG. It
+/// numbered windows from 1 and wrote no viewport for the paper, so the
+/// number does not say that the only one is the paper's own: the DWG opens
+/// with the window the DXF opens with. Signed by another program, the same
+/// number does say it, in both.
+#[test]
+fn a_window_an_earlier_version_numbered_1_is_a_window_in_a_dwg_of_its_records() {
+    use cad_dwg::Version;
+    let source = root().join("test-data/dxf/valid/cadslate-0.4.0-layouts.dxf");
+    let text = fs::read_to_string(source).unwrap();
+    let records = records_of(&text);
+    let numbered = records.iter().filter(|record| {
+        let has = |code, value: &str| record.groups.contains(&(code, value.to_owned()));
+        record.kind == "VIEWPORT" && has(69, "1") && has(90, "0")
+    });
+    assert_eq!(numbered.count(), 1);
+    let mut signed = records.clone();
+    signed.insert(0, another_programs());
+    for (records, windows) in [(records, 1), (signed, 0)] {
+        let limits = cad_dxf::ImportLimits::default();
+        let dxf = cad_dxf::import_records(records.clone(), &limits).unwrap();
+        let expected = all_windows(&dxf.drawing);
+        assert_eq!(expected.len(), windows);
+        for version in [Version::R2000, Version::R2004, Version::R2007] {
+            let bytes = cad_dwg::write_records(&records, version).unwrap();
+            let dwg = cad_dwg::import(&bytes).unwrap();
+            assert_eq!(all_windows(&dwg.drawing), expected, "{version:?}");
+            assert_eq!(dwg.report.viewports, windows, "{version:?}");
+        }
+    }
+}
+
 /// #631: the viewport a LAYOUT names (331) is the last one worked in, not
 /// the paper's own. A file saved with a model window active, by a program
 /// that says which viewport is the paper's — in R2000 by its name in the
@@ -234,12 +306,23 @@ fn a_sheet_saved_with_a_window_active_opens_with_its_windows_alone() {
     }
 }
 
+/// The header variable by which records are another program's: no version of
+/// ours writes it.
+fn another_programs() -> cad_dxf::Record {
+    cad_dxf::Record {
+        section: cad_dxf::Section::Header,
+        kind: "$ACADMAINTVER".to_owned(),
+        groups: vec![(70, "6".to_owned())],
+    }
+}
+
 /// #631: a file of ours names the paper's own viewport — in R2000 on the
 /// sheet last on screen, from R2004 on in each LAYOUT's list — and that says
 /// it whatever it shows: a paper zoomed in on, moved half off the screen, or
 /// at rest on a corner of the sheet, before a window or alone. A viewport
 /// that is only where the paper's own is put, as on another sheet of an R2000
-/// file, is held to how it looks.
+/// file, is held to how it looks. The records are signed as another program's:
+/// ours have no paper zoomed in on, and a number is not enough there.
 #[test]
 fn a_paper_zoomed_in_on_is_no_window_where_the_file_names_its_own_viewport() {
     use cad_core::Point2;
@@ -254,6 +337,7 @@ fn a_paper_zoomed_in_on_is_no_window_where_the_file_names_its_own_viewport() {
     tx.commit();
     let written = |sheet: usize, change: &dyn Fn(i32, f64) -> f64, version: Version| {
         let mut records = cad_dxf::export_records(&drawing);
+        records.insert(0, another_programs());
         let own = |record: &&mut cad_dxf::Record| {
             record.kind == "VIEWPORT" && record.groups.iter().any(|(c, v)| *c == 69 && v == "1")
         };
@@ -300,7 +384,8 @@ fn a_paper_zoomed_in_on_is_no_window_where_the_file_names_its_own_viewport() {
 /// shows at 1:1 the part of the model that is as the sheet is — which the
 /// name of the writer, ours, says nothing of — whichever sheet it is on, and
 /// whatever the other sheets have. So is one that comes before its paper's
-/// own.
+/// own, and one numbered 1 without the status of a paper's own, as ours to
+/// 0.4.0 numbered windows.
 #[test]
 fn a_window_on_a_sheet_written_without_its_own_viewport_is_kept() {
     use cad_core::Point2;
@@ -346,12 +431,16 @@ fn a_window_on_a_sheet_written_without_its_own_viewport_is_kept() {
     };
     for version in [Version::R2000, Version::R2004, Version::R2007] {
         assert_eq!(read(&source, version), [[window]; 2], "{version:?}");
-        for without in [&[0][..], &[1], &[0, 1]] {
+        let without = [&[0][..], &[1], &[0, 1]];
+        let numbers = ["2", "1"];
+        for (without, number) in without.iter().flat_map(|w| numbers.map(|n| (*w, n))) {
             let mut records = source.clone();
             for &sheet in without.iter().rev() {
                 let own = records.remove(papers_own[sheet]);
-                let left = &records[papers_own[sheet]];
-                assert!(left.kind == "VIEWPORT" && has(left, 69, "2"));
+                let left = &mut records[papers_own[sheet]];
+                assert!(left.kind == "VIEWPORT" && has(left, 69, "2") && has(left, 90, "0"));
+                let numbered = left.groups.iter_mut().find(|(c, _)| *c == 69).unwrap();
+                numbered.1 = number.to_owned();
                 let left = value(left, 5);
                 let own = value(&own, 5);
                 let layout = records
@@ -367,7 +456,7 @@ fn a_window_on_a_sheet_written_without_its_own_viewport_is_kept() {
             }
             let sheets = read(&records, version);
             for (at, sheet) in sheets.iter().enumerate() {
-                let context = format!("{version:?}, without {without:?}, sheet {at}");
+                let context = format!("{version:?}, {number}, without {without:?}, sheet {at}");
                 assert!(sheet.contains(&window), "{context}");
                 // From R2004 on each sheet says for itself; an R2000 file
                 // says it of all of them or of none.

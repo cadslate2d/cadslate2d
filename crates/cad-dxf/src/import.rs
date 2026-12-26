@@ -623,6 +623,9 @@ type PaperEntities = Vec<(Entity, Pending)>;
 /// drawing.
 pub const OWN_VIEWPORT: i32 = -331;
 
+/// The header variable every program that writes layouts gives but this one.
+const ANOTHER_PROGRAMS: &str = "$ACADMAINTVER";
+
 /// The same for the first viewport on a paper, where the file does not name
 /// the paper's own but the program that wrote it puts it first. It is the
 /// paper's own when it looks it.
@@ -1102,7 +1105,7 @@ impl<'a> Reader<'a> {
                         self.declare_unit(code);
                     }
                 }
-                ("$ACADMAINTVER", _) => self.header.of_another_program = true,
+                (ANOTHER_PROGRAMS, _) => self.header.of_another_program = true,
                 ("$CLAYER", 8) => self.header.current_layer = Some(group.value.to_owned()),
                 ("$DIMSTYLE", 2) => self.header.current_dim_style = Some(group.value.to_owned()),
                 ("$TEXTSTYLE", 7) => {
@@ -2729,17 +2732,16 @@ impl<'a> Reader<'a> {
         let numbered = viewports
             .iter()
             .find(|(.., pending)| pending.viewport_number == Some(1));
-        let numbered_so = numbered.filter(|_| self.header.of_another_program);
+        let looks_it =
+            |(_, viewport, pending): &&OnPaper| looks_its_own(viewport, pending.viewport_flags);
+        let numbered_so =
+            numbered.filter(|on_paper| self.header.of_another_program || looks_it(on_paper));
         let named = paper.and_then(|paper| of_handle(&viewports, paper.own.as_deref()?));
         let own = numbered_so.or(named).or_else(|| {
-            numbered
-                .or_else(|| paper.and_then(|paper| paper.is_where_its_own_is(&viewports)))
-                .filter(|(_, viewport, pending)| {
-                    shows_the_paper_at_itself(viewport)
-                        && pending
-                            .viewport_flags
-                            .is_some_and(|flags| flags & VIEWPORT_ENABLED != 0)
-                })
+            let placed = paper.filter(|_| numbered.is_none());
+            placed
+                .and_then(|paper| paper.is_where_its_own_is(&viewports))
+                .filter(looks_it)
         });
         if let Some(at) = own.map(|(at, ..)| *at) {
             entities.remove(at);
@@ -3423,6 +3425,53 @@ impl PaperView {
                 .iter()
                 .any(|corner| frame.contains(&Aabb::from_points(sheet.min(), *corner)))
     }
+}
+
+/// Whether a viewport looks as a paper's own does: it shows the paper at
+/// itself, and has the status bit ours of windows alone have not.
+fn looks_its_own(viewport: &ViewportEntity, status: Option<i64>) -> bool {
+    shows_the_paper_at_itself(viewport) && status.is_some_and(|flags| flags & VIEWPORT_ENABLED != 0)
+}
+
+/// Whether each `VIEWPORT` of `records` is its paper's own by its number
+/// (69), by its handle: the rule the reader goes by, for a writer of another
+/// format, which has to say it in that format's way (#631).
+///
+/// The number 1 alone does not say it. Records signed by another program
+/// (`$ACADMAINTVER`) number a paper's own so, whatever it shows; ours do not
+/// say which version made them, and one to 0.4.0 numbered windows from 1, so
+/// there it must look it too.
+pub fn numbered_its_papers_own(records: &[Record]) -> HashMap<u64, bool> {
+    let of_another_program = records
+        .iter()
+        .any(|record| record.section == Section::Header && record.kind == ANOTHER_PROGRAMS);
+    let is_own = |record: &Record| {
+        let mut body = RecordBody::default();
+        for (code, value) in &record.groups {
+            let group = Group {
+                code: *code,
+                value: value.trim(),
+                raw: value,
+                line: 0,
+            };
+            // One with a value that is no number has none, and is refused
+            // where it is read.
+            let _ = body.absorb(group);
+        }
+        body.viewport_number == Some(1)
+            && (of_another_program
+                || matches!(body.viewport(0), Ok(Some(viewport))
+                    if looks_its_own(&viewport, body.viewport_flags)))
+    };
+    records
+        .iter()
+        .filter(|record| record.kind == "VIEWPORT")
+        .filter_map(|record| {
+            let (_, handle) = record.groups.iter().find(|(code, _)| *code == 5)?;
+            let handle = u64::from_str_radix(handle.trim(), 16).ok()?;
+            Some((handle, is_own(record)))
+        })
+        .collect()
 }
 
 /// Whether a viewport shows the paper it is on where it is: the point at

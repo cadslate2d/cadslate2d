@@ -33,6 +33,6 @@ pub use export::{
 };
 pub use import::{
     FIRST_VIEWPORT, Import, ImportLimits, OWN_VIEWPORT, Record, Section, from_code_page, import,
-    import_records, import_with_limits,
+    import_records, import_with_limits, numbered_its_papers_own,
 };
 pub use report::ImportReport;
