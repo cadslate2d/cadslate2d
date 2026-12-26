@@ -52,8 +52,9 @@ pub fn section(classes: &[ClassDef], instances: &[u32], version: Version) -> Vec
         data.bs(if class.is_entity { 0x1f2 } else { 0x1f3 });
         if r2004 {
             data.bl(instances.get(i).copied().unwrap_or(0) as i32);
-            data.bs(i16::from(version.number()));
-            data.bs(0); // the maintenance version
+            // Longs, as the reader reads them (ADR-0036 errata).
+            data.bl(i32::from(version.number()));
+            data.bl(0); // the maintenance version
             data.bl(0);
             data.bl(0);
         }

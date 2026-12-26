@@ -49,6 +49,13 @@ Six sheets are made in acadrust 0.6.9 and written by it, by the same example, wi
 | `acadrust-paper-alone` | A sheet of A3 with the viewport `add_layout` gives it, the paper's own, laid over the paper; no window. |
 | `acadrust-paper-and-window` | The same with a window, which is the active one. |
 
+Two sources are written a second time with what AutoCAD writes and acadrust does not of itself, by a name ending in `.autocad` (`fixtures -- ezdxf-r2010-mtext.autocad`), through acadrust 0.6.9, in `AC1018` and `AC1021`, which is where these came in. They make the same drawing as their source, but for what the table says they lose:
+
+| Files | What they cover |
+| --- | --- |
+| `ezdxf-r2010-mixed-content.autocad.*.dwg` | Classes of maintenance version 329, more than a byte; layers and entities with a colour from a colour book, its names in the layer; in the entity, the line that is green in the source, by the handle of a `DBCOLOR` that has the RGB value (226, 144, 0): it opens in the nearest index, and that is reported. |
+| `ezdxf-r2010-mtext.autocad.*.dwg` | The same classes and layers; `MTEXT` with a background, its scale 1.25, which is reported. |
+
 Three fixtures are crafted from `ezdxf-r2010-draw-order.AC1015.dwg` by rewriting one entity's type and its CRC (the `craft` tool of #313's working notes; the result is checked by the tests, not by hand):
 
 | File | What it covers |

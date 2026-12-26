@@ -509,7 +509,7 @@ impl File<'_> {
                         None => data.handle()?,
                     })
                 }
-                Cmc => Value::Color(data.cmc(version, limits)?),
+                Cmc => Value::Color(data.cmc(strings.as_mut(), version, limits)?),
             };
             values.push((name, value));
         }

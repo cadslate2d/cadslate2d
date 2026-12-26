@@ -440,7 +440,7 @@ mod tests {
             prop_assert_eq!((h.code, h.value), (code, value));
             let limits = ImportLimits::default();
             prop_assert_eq!(r.text(&limits).unwrap(), text.as_bytes());
-            prop_assert_eq!(r.cmc(Version::R2000, &limits).unwrap().index, 7);
+            prop_assert_eq!(r.cmc(None, Version::R2000, &limits).unwrap().index, 7);
         }
     }
 }

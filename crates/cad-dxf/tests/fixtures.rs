@@ -3014,6 +3014,39 @@ fn columns_and_an_attributes_paragraph_are_reported() {
     assert_eq!(export(&again.drawing), text, "export → import → export");
 }
 
+/// What is drawn behind an MTEXT or round it (90) is not held, and said:
+/// a background of a colour (1) or the canvas's (3), a frame (16). None (0)
+/// is nothing lost.
+#[test]
+fn an_mtexts_background_and_frame_are_reported() {
+    let path = fixtures("valid").join("ezdxf-r2010-mtext.dxf");
+    let source = fs::read_to_string(path).unwrap();
+    let (background, frame) = ("(MTEXT background)", "(MTEXT frame)");
+    let cases: [(&str, &[&str]); 5] = [
+        ("0", &[]),
+        ("1", &[background]),
+        ("3", &[background]),
+        ("16", &[frame]),
+        ("17", &[background, frame]),
+    ];
+    let words = |import: &Import| paragraphs(&import.drawing);
+    let plain = cad_dxf::import(source.as_bytes()).unwrap();
+    for (flags, keys) in cases {
+        let marker = "\n100\nAcDbMText\n";
+        let groups = format!("{marker} 90\n{flags}\n 63\n2\n 45\n1.25\n441\n0\n");
+        let import = cad_dxf::import(source.replace(marker, &groups).as_bytes()).unwrap();
+        for key in [background, frame] {
+            let expected = keys.contains(&key).then_some(&plain.report.texts);
+            assert_eq!(
+                import.report.unsupported.get(key),
+                expected,
+                "{flags}: {key}"
+            );
+        }
+        assert_eq!(words(&import), words(&plain), "{flags}");
+    }
+}
+
 /// A newer file's MTEXT: words and line breaks kept, formatting dropped
 /// and reported, attachment points placed, long text in pieces joined.
 #[test]

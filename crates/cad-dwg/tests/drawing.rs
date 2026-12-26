@@ -32,6 +32,19 @@ const WRITER_LOSSES: &[(&str, &str)] = &[
     // A DWG holds no current multileader style (#431): "Callout" is the
     // DXF's alone.
     ("ezdxf-r2010-multileaders", "current multileader style"),
+    // The backgrounds the generator gives these texts, which their source
+    // has none of, are reported.
+    ("ezdxf-r2010-mtext.autocad", "(MTEXT background)"),
+    // So is the colour book colour it gives the line that is green there:
+    // `a_colour_book_colour_is_its_own_and_reported` holds what it opens as.
+    (
+        "ezdxf-r2010-mixed-content.autocad",
+        "end: Point2 { x: 6, y: 6 }",
+    ),
+    (
+        "ezdxf-r2010-mixed-content.autocad",
+        "Properties the drawing cannot hold were dropped from 1 entity.",
+    ),
 ];
 
 #[test]
