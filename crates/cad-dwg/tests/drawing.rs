@@ -27,6 +27,9 @@ const WRITER_LOSSES: &[(&str, &str)] = &[
     // A DWG holds no current multileader style (#431): "Callout" is the
     // DXF's alone.
     ("ezdxf-r2010-multileaders", "current multileader style"),
+    // The backgrounds the generator gives these texts, which their source
+    // has none of, are reported.
+    ("ezdxf-r2010-mtext.autocad", "(MTEXT background)"),
 ];
 
 #[test]

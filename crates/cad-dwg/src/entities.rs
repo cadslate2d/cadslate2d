@@ -514,8 +514,9 @@ fn mtext(
     let spacing_style = d.bs()?;
     let spacing_factor = d.bd()?;
     d.bit()?;
+    let mut background = 0;
     if version >= Version::R2004 {
-        let background = d.bl()?;
+        background = d.bl()?;
         if background & 1 != 0 {
             // A BD, where §20.4.46 says a BL (ADR-0036 errata): the
             // file's default is 1.5.
@@ -543,6 +544,10 @@ fn mtext(
     groups.point3(11, direction, dz);
     groups.int(73, spacing_style);
     groups.real(44, spacing_factor);
+    if background != 0 {
+        // The drawing holds none: the reader of the records reports it.
+        groups.int(90, i64::from(background));
+    }
     extrusion_groups(groups, [extrusion.x, extrusion.y, ez]);
     Ok(())
 }

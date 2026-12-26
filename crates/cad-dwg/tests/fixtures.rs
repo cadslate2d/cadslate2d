@@ -261,6 +261,28 @@ fn drawings_with_what_autocad_writes_are_read_whole() {
     }
 }
 
+/// The drawing holds no background behind a multiline text: each one lost is
+/// in the report, and so in the warning before a save (DESIGN §24.2). The
+/// same texts without one lose nothing by it.
+#[test]
+fn a_multiline_texts_background_is_reported() {
+    const KEY: &str = "(MTEXT background)";
+    for version in ["AC1018", "AC1021"] {
+        let import =
+            |name: &str| cad_dwg::import(&fixture(&format!("{name}.{version}.dwg"))).unwrap();
+        let masked = import("ezdxf-r2010-mtext.autocad");
+        let plain = import("ezdxf-r2010-mtext");
+        assert_eq!(masked.report.texts, plain.report.texts, "{version}");
+        assert!(masked.report.texts > 0, "{version}");
+        let reported = &masked.report.unsupported;
+        assert_eq!(reported.get(KEY), Some(&masked.report.texts), "{version}");
+        assert!(masked.report.has_unsupported_content());
+        let losses = masked.report.losses();
+        assert!(losses.iter().any(|line| line.contains(KEY)), "{losses:?}");
+        assert!(!plain.report.unsupported.contains_key(KEY), "{version}");
+    }
+}
+
 #[test]
 fn the_header_variables_of_every_fixture_name_the_spaces_and_the_current_layer() {
     for (name, bytes) in each("valid") {
