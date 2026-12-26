@@ -186,7 +186,7 @@ pub fn layout(
     h.handle()?; // the base UCS
     h.handle()?; // the named UCS
     // The viewports on its paper: the first is the paper's own where its
-    // writer puts that first (`crate::papers`, #631).
+    // writer means that by it (`crate::papers::Writer`, #631).
     let mut listed = None;
     for _ in 0..viewports {
         let viewport = h.handle()?.resolve(handle);

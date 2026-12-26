@@ -87,6 +87,32 @@ pub struct Names {
     pub ltype_byblock: u64,
     pub ltype_bylayer: u64,
     pub ltype_continuous: u64,
+    /// The viewports on each paper, by its block record, in order: each
+    /// one's handle, and whether it is numbered 1 (69), the paper's own.
+    pub viewports: HashMap<u64, Vec<(u64, bool)>>,
+}
+
+impl Names {
+    /// The viewports a `LAYOUT` lists from R2004 on, its paper's own first,
+    /// as the reader takes the first to be (#631). None where none on the
+    /// paper is its own: the records may be another program's, and a window
+    /// at the head of the list would be read as the paper's.
+    pub fn listed_viewports(&self, block_record: u64) -> Vec<u64> {
+        let on_paper = self.viewports.get(&block_record);
+        let mut on_paper = on_paper.cloned().unwrap_or_default();
+        on_paper.sort_by_key(|(_, own)| !own);
+        if !on_paper.first().is_some_and(|(_, own)| *own) {
+            return Vec::new();
+        }
+        on_paper.into_iter().map(|(handle, _)| handle).collect()
+    }
+
+    /// Whether every paper with viewports has its own before any window,
+    /// which is what a reader makes of an R2000 file that names one.
+    fn every_paper_has_its_own_first(&self) -> bool {
+        let mut papers = self.viewports.values();
+        papers.all(|on_paper| on_paper.first().is_some_and(|(_, own)| *own))
+    }
 }
 
 /// The attributes an INSERT owns, in order, and the SEQEND: R2000 names
@@ -338,7 +364,8 @@ struct ViewportHeader {
 /// The headers AutoCAD writes for the viewports of the paper last on screen,
 /// from the handle `first` on: one of no viewport, then theirs in order. None
 /// where the records number no viewport there 1: then none is the paper's
-/// own, and the file does not say one is (#631).
+/// own, and the file does not say one is (#631). Nor are there any where a
+/// paper not on screen has none first: a file with these says every paper has.
 fn viewport_headers(entities: &[(&Record, Placement)], first: u64) -> Vec<ViewportHeader> {
     let on_paper =
         |(record, place): &&(&Record, Placement)| record.kind == "VIEWPORT" && place.entmode == 1;
@@ -489,6 +516,7 @@ impl<'a> Plan<'a> {
             ltype_byblock: 0,
             ltype_bylayer: 0,
             ltype_continuous: 0,
+            viewports: HashMap::new(),
         };
         for (i, class) in classes.iter().enumerate() {
             names
@@ -711,8 +739,21 @@ impl<'a> Plan<'a> {
             .and_then(|g| Fields::new(g).handle(5))
             .unwrap_or(0)
             .max(max_handle + 1);
+        for (record, place) in &entities {
+            if record.kind == "VIEWPORT" {
+                let f = Fields::new(&record.groups);
+                let viewport = (f.handle(5).unwrap_or(0), f.int(69) == Some(1));
+                let paper = names.viewports.entry(place.owner).or_default();
+                paper.push(viewport);
+            }
+        }
         let (vx_control, vx_headers) = if version == Version::R2000 {
-            (Some(seed), viewport_headers(&entities, seed + 1))
+            let headers = if names.every_paper_has_its_own_first() {
+                viewport_headers(&entities, seed + 1)
+            } else {
+                Vec::new()
+            };
+            (Some(seed), headers)
         } else {
             (None, Vec::new())
         };
