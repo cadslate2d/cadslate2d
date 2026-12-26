@@ -49,9 +49,9 @@ pub(crate) struct TitleBlockCommand {
     /// 1:N.
     ratio: f64,
     fields: Fields,
-    /// On a layout's paper: drawn in millimetres, at 1.
+    /// On a layout's paper: drawn true size, at 1:1.
     on_paper: bool,
-    /// Drawing units to the millimetre at 1:1.
+    /// Units of the space it is drawn in to the millimetre at 1:1.
     unit_per_mm: f64,
 }
 
@@ -75,16 +75,10 @@ impl TitleBlockCommand {
     /// Drawing units to a millimetre of paper.
     fn scale(&self) -> f64 {
         if self.on_paper {
-            1.0
+            self.unit_per_mm
         } else {
             self.ratio * self.unit_per_mm
         }
-    }
-
-    /// Drawing units to a millimetre of the object drawn on the sheet: on
-    /// a layout's paper, where the sheet is drawn in millimetres, 1.
-    fn real_unit_per_mm(&self) -> f64 {
-        if self.on_paper { 1.0 } else { self.unit_per_mm }
     }
 
     fn fields(&self) -> Fields {
@@ -113,7 +107,7 @@ impl TitleBlockCommand {
                 &fields,
                 at,
                 self.scale(),
-                self.real_unit_per_mm(),
+                self.unit_per_mm,
             ),
         ) {
             Ok((_, name)) => ctx.message(format!(
@@ -136,7 +130,7 @@ impl Command for TitleBlockCommand {
     fn start(&mut self, ctx: &mut CommandContext<'_>) -> Step {
         self.on_paper = ctx.space != LayoutId::MODEL;
         // A unitless drawing is taken in millimetres.
-        self.unit_per_mm = ctx.drawing.unit().map_or(1.0, |unit| 0.001 / unit.metres());
+        self.unit_per_mm = ctx.unit().map_or(1.0, |unit| 0.001 / unit.metres());
         Step::Continue
     }
 

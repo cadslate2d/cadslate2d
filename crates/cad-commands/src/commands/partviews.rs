@@ -228,7 +228,7 @@ impl Command for PartViewsCommand {
         self.state = match (self.state, input) {
             (State::How, CommandInput::Keyword(k)) if k == SELECT => State::Select,
             (State::How, CommandInput::Keyword(_) | CommandInput::Accept) => State::Json,
-            (State::Json, CommandInput::Text(text)) => match parse_in(&text, ctx.drawing.unit()) {
+            (State::Json, CommandInput::Text(text)) => match parse_in(&text, ctx.unit()) {
                 Ok(part) => self.checked(part, ctx, State::Json),
                 Err(why) => {
                     ctx.message(why);

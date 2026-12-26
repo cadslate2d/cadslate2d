@@ -7,7 +7,7 @@
 
 use std::fmt::Debug;
 
-use cad_core::{Aabb, EntityId, Point2, Vec2, View};
+use cad_core::{Aabb, EntityId, LengthUnit, Point2, Vec2, View};
 use cad_document::{Drawing, Entity, ImageDef, ImageDefId, LayoutId, TransactionBuilder};
 use cad_input::{CommandAliases, ExpectedInput, Keyword};
 
@@ -177,6 +177,13 @@ impl CommandContext<'_> {
     /// one way a command changes the drawing.
     pub fn transaction(&mut self) -> TransactionBuilder<'_> {
         self.drawing.transaction().in_space(self.space)
+    }
+
+    /// The unit of the current space: the drawing's in the model, the
+    /// paper's on a layout. What a length in a unit of its own — a typed
+    /// one, a door's standard width — is turned into.
+    pub fn unit(&self) -> Option<LengthUnit> {
+        self.drawing.unit_in(self.space)
     }
 
     /// Writes a line to the command log.

@@ -2,7 +2,7 @@
 
 **Status:** Accepted (2026-10-13)  
 **Date:** 2026-10-13  
-**Kind:** Design (#187; extended for a layout, #194, and its plot settings, #208)  
+**Kind:** Design (#187; extended for a layout, #194, and its plot settings, #208; where a layout's paper lies and what its rotation does, §5 and §6, are amended by [ADR-0044](0044-where-a-layouts-paper-lies.md))  
 **Design refs:** §24, §36; ADR-0001, ADR-0002, ADR-0009, ADR-0016, ADR-0020, ADR-0021
 
 ## Context
@@ -32,7 +32,7 @@ The plot of one of everything (`the_sample_plot_for_a_reader`, written to `targe
 ## Consequences
 
 - `PLOT` plots every entity kind (`every_entity_kind_lands_on_the_page`); lineweights measure on the page at their width (`lineweights_measure_on_the_page_at_their_width`); every primitive of a random drawing lands inside the printable area (`every_primitive_lands_inside_the_page`).
-- A layout's settings shape its page (`a_layouts_plot_settings_shape_the_page`, `a_layouts_kept_plot_settings_are_read_from_its_groups`, `a_layouts_page_is_its_sheet_at_its_own_scale_within_its_margins`), travel through DXF (`a_layouts_plot_settings_are_read_changed_and_written_back`), and the layouts fixture's `Layout1` plots turned a quarter turn end to end (`paper-space.spec.ts`).
+- A layout's settings shape its page (`a_layouts_plot_settings_shape_the_page`, `a_layouts_kept_plot_settings_are_read_from_its_groups`, `a_layouts_page_is_its_sheet_at_its_own_scale`), travel through DXF (`a_layouts_plot_settings_are_read_changed_and_written_back`), and the layouts fixture's `Layout1` plots with its paper held the other way end to end (`paper-space.spec.ts`).
 - A layout with two viewports at different scales plots both at their scale, clipped, with a title line at one to one and no frames (`a_layout_plots_its_paper_at_one_to_one_and_the_model_through_each_viewport_at_its_scale`); on a random layout every point the paper draws is on the sheet, every viewport's clip is its frame on the page, and every point drawn through a viewport is a model point at the viewport's scale (`every_primitive_of_a_layout_lands_on_the_sheet_and_the_model_through_each_viewport`). The layouts fixture's `Layout1` plots its viewport and its title line end to end (`paper-space.spec.ts`).
 - The frame's walk is shared, so a new entity kind is added once (in `walk_entity`) for the screen and the page alike.
 - Plotting is not saving: the drawing stays unexported, and no autosave is written for it.

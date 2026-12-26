@@ -2,8 +2,8 @@
 //! PSPACE, MSPACE; a view per space; what a command makes is in the
 //! space the session is on; the model worked through a viewport.
 
-use cad_core::Point2;
-use cad_document::{Entity, LayoutId, ViewportEntity};
+use cad_core::{LengthUnit, Point2};
+use cad_document::{Drawing, Entity, Layout, LayoutId, ViewportEntity};
 
 use crate::testing::Harness;
 use crate::{Dirty, OverlayItem};
@@ -450,4 +450,169 @@ fn leaving_a_viewport_for_another_space_keeps_each_spaces_view() {
     assert_eq!(view_of(&h), paper);
     h.enter("MODEL");
     assert_eq!(view_of(&h), model_now);
+}
+
+/// A drawing in `unit` with a sheet whose plot settings are in inches, a
+/// letter's: the session on it.
+fn on_an_inch_sheet(unit: Option<LengthUnit>) -> Harness {
+    let mut drawing = Drawing::new().with_unit(unit);
+    let groups = [
+        (40, "0"),
+        (41, "0"),
+        (42, "0"),
+        (43, "0"),
+        (44, "215.9"),
+        (45, "279.4"),
+        (72, "0"),
+    ];
+    let mut tx = drawing.transaction();
+    let sheet = tx
+        .add_layout(Layout {
+            kept: groups
+                .map(|(code, value)| (code, value.to_owned()))
+                .to_vec(),
+            ..Layout::named("Letter")
+        })
+        .unwrap();
+    tx.commit();
+    let mut h = Harness::with_drawing(drawing);
+    h.enter_all(&["L", "0,0", "1000,500", ""]);
+    h.session.set_space(sheet);
+    h
+}
+
+/// #630: a paper in inches has units of its own, whatever the model is in.
+#[test]
+fn a_length_typed_on_a_sheet_is_in_the_papers_unit() {
+    let ends = |h: &Harness| {
+        let space = h.session.space();
+        let drawing = h.session.drawing();
+        let lines = drawing
+            .shown_in(space)
+            .filter_map(|(_, entity)| match entity {
+                Entity::Line(line) => Some(line.end),
+                _ => None,
+            });
+        lines.last().expect("a line")
+    };
+    for unit in [
+        Some(LengthUnit::Millimetres),
+        Some(LengthUnit::Metres),
+        Some(LengthUnit::Inches),
+        None,
+    ] {
+        let mut h = on_an_inch_sheet(unit);
+        h.enter_all(&["L", "0,0", "1in,50.8mm", ""]);
+        let end = ends(&h);
+        assert!(
+            end.distance_to(Point2::new(1.0, 2.0)) < 1e-12,
+            "{unit:?}: {end:?}"
+        );
+        h.enter_all(&["DIST", "0,0", "3,0"]);
+        assert!(
+            h.log().last().unwrap().contains("= 3.0000 in"),
+            "{:?}",
+            h.log()
+        );
+
+        // Through a viewport the model is worked in, and in its own unit.
+        h.enter_all(&["MVIEW", "1,1", "5,5", "MSPACE"]);
+        assert_eq!(h.session.space(), LayoutId::MODEL);
+        if let Some(unit) = unit {
+            h.enter_all(&["L", "0,0", "1in,0", ""]);
+            let inch = LengthUnit::Inches.convert(1.0, unit);
+            assert!(
+                (ends(&h).x - inch).abs() < 1e-12,
+                "{unit:?}: {:?}",
+                ends(&h)
+            );
+        }
+        h.enter_all(&["PSPACE", "L", "0,0", "2in,0", ""]);
+        assert!((ends(&h).x - 2.0).abs() < 1e-12, "{unit:?}");
+    }
+
+    // A sheet in millimetres, of a model in inches.
+    let mut h = Harness::with_drawing(Drawing::new().with_unit(Some(LengthUnit::Inches)));
+    h.enter_all(&["LAYOUT", "N", "Sheet1", "L", "0,0", "1in,0", ""]);
+    assert!((ends(&h).x - 25.4).abs() < 1e-12);
+}
+
+/// What a command knows in millimetres or metres of its own — a sheet's
+/// border, a stair's width — is drawn in the paper's unit too.
+#[test]
+fn a_title_block_on_a_sheet_in_inches_is_its_size_in_inches() {
+    let mut h = on_an_inch_sheet(Some(LengthUnit::Millimetres));
+    h.enter_all(&["TITLEBLOCK", "A4", "P", "BRACKET", "", "", "", "", "T", ""]);
+    let space = h.session.space();
+    let drawing = h.session.drawing();
+    let extents = drawing.extents_in(space).unwrap();
+    let size = extents.max() - extents.min();
+    assert!((size.x - 210.0 / 25.4).abs() < 1e-9 && (size.y - 297.0 / 25.4).abs() < 1e-9);
+    let (_, group) = drawing.groups().iter().next().unwrap();
+    let frame = crate::titleblock::SheetFrame::read(&group.description).unwrap();
+    assert!((frame.scale() - 1.0).abs() < 1e-12);
+}
+
+/// A part that says its units (#594) is drawn in the paper's.
+#[test]
+fn a_part_in_millimetres_on_a_sheet_in_inches_is_its_size_in_inches() {
+    let mut h = on_an_inch_sheet(Some(LengthUnit::Millimetres));
+    let part =
+        r#"{"units": "mm", "profile": [[0,0],[50.8,0],[50.8,25.4],[0,25.4]], "depth": 25.4}"#;
+    h.enter_all(&["PARTVIEWS", "", part, "T", "N", "0,0"]);
+    assert_eq!(h.prompt(), "Command:", "{:?}", h.log());
+    let drawing = h.session.drawing();
+    let extents = drawing.extents_in(h.session.space()).expect("the views");
+    let front = drawing
+        .shown_in(h.session.space())
+        .filter(|(_, entity)| !matches!(entity, Entity::Text(_)))
+        .map(|(_, entity)| entity.bounds(drawing.tables()))
+        .find(|bounds| (bounds.max().x - bounds.min().x - 2.0).abs() < 1e-9);
+    assert!(front.is_some(), "no edge 2 in long in {extents:?}");
+}
+
+/// An intent's part is drawn on a sheet at the size of its rectangle: both
+/// in the document's unit, on a paper whose unit is not the model's.
+#[test]
+fn a_parts_views_by_intent_on_a_sheet_in_inches_are_the_rectangles_size() {
+    let on_the_sheet = |operation: &str| {
+        let mut h = on_an_inch_sheet(Some(LengthUnit::Millimetres));
+        let intent = cad_intent::parse(&format!(
+            r#"{{"version": {}, "units": "mm", "operations": [{operation}]}}"#,
+            cad_intent::VERSION
+        ))
+        .unwrap();
+        h.session.run_intent(&intent).unwrap();
+        h
+    };
+    let rectangle =
+        on_the_sheet(r#"{"op": "rectangle", "corner": [0, 0], "opposite": [25.4, 12.7]}"#);
+    let views = on_the_sheet(
+        r#"{"op": "part_views", "at": [0, 0], "part":
+            {"profile": [[0, 0], [25.4, 0], [25.4, 12.7], [0, 12.7]], "depth": 50.8}}"#,
+    );
+    let sheet = rectangle.session.space();
+    let extents = rectangle.session.drawing().extents_in(sheet).unwrap();
+    assert!(
+        (extents.max() - p(1.0, 0.5)).length() < 1e-12,
+        "{extents:?}"
+    );
+    // The front view stands at `at`, its edges those of the rectangle.
+    let drawing = views.session.drawing();
+    let front: Vec<_> = drawing
+        .shown_in(sheet)
+        .filter(|(_, entity)| !matches!(entity, Entity::Text(_)))
+        .map(|(_, entity)| entity.bounds(drawing.tables()))
+        .filter(|edge| {
+            let slack = extents.expanded(1e-9);
+            slack.contains_point(edge.min()) && slack.contains_point(edge.max())
+        })
+        .collect();
+    let covered = front.iter().copied().reduce(|a, b| a.union(&b));
+    let covered = covered.expect("the front view's edges");
+    assert!(
+        (covered.max() - extents.max()).length() < 1e-9
+            && (covered.min() - extents.min()).length() < 1e-9,
+        "{covered:?} is not {extents:?}"
+    );
 }
