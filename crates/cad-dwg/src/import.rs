@@ -190,15 +190,16 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
         }
     }
 
-    // The colours that are a colour book's, once every object is read. A
-    // vertex and a SEQEND are drawn in their polyline's.
+    // The colours that are a colour book's, once every object is read. What
+    // is not decoded is counted by its kind alone; a vertex and a SEQEND are
+    // drawn in their polyline's.
     for handle in &order {
         let Some(entity) = entities.get_mut(handle) else {
             continue;
         };
         if let Some(book) = entity.color_book
-            && !entity.take_book_color(book_colors.get(&book).copied())
             && !entity.undecoded
+            && !entity.take_book_color(book_colors.get(&book).copied())
             && !matches!(entity.kind.as_str(), "VERTEX" | "SEQEND")
         {
             unreadable.push(COLOUR_BOOK.to_owned());

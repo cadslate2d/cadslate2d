@@ -404,6 +404,7 @@ pub fn decode(
             // reader would try to read from groups is marked, so that it
             // is counted and not refused.
             out.groups = Groups::default();
+            out.common = 0;
             out.undecoded = true;
         }
     }

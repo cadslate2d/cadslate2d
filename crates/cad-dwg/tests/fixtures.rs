@@ -367,6 +367,53 @@ fn a_colour_book_colour_the_file_has_not_is_reported() {
     }
 }
 
+/// A kind this crate does not decode, a TOLERANCE, is counted by its kind
+/// whatever its colour: one from a colour book, whose `DBCOLOR` the file has
+/// or has not, says nothing more of it, and the rest of the drawing opens. So
+/// is a 3DFACE, which is decoded and not drawn.
+#[test]
+fn an_entity_not_decoded_is_reported_whatever_its_colour() {
+    use acadrust::entities::{EntityType, Face3D, Line, Tolerance};
+    use acadrust::types::{Color as Theirs, Vector3};
+    use acadrust::{CadDocument, DwgWriter, DxfVersion};
+    use cad_document::{Color, nearest_index};
+    let mut doc = CadDocument::new();
+    let [a, b, c] = [(0.0, 0.0), (10.0, 0.0), (0.0, 10.0)].map(|(x, y)| Vector3::new(x, y, 0.0));
+    let mut lost = Tolerance::with_text(a, "0.1");
+    lost.common.color_book_handle = Some(doc.header.named_objects_dict_handle);
+    let booked = [
+        EntityType::Tolerance(Tolerance::with_text(a, "0.1")),
+        EntityType::Face3D(Face3D::new(a, b, c, c)),
+        EntityType::Line(Line::from_points(a, b)),
+    ];
+    for mut entity in booked {
+        let common = entity.common_mut();
+        common.color = Theirs::from_rgb(226, 144, 0);
+        common.color_name = Some("BOOK$COLOUR".to_owned());
+        doc.add_entity(entity).unwrap();
+    }
+    doc.add_entity(EntityType::Tolerance(lost)).unwrap();
+    for version in [DxfVersion::AC1018, DxfVersion::AC1021] {
+        let mut doc = doc.clone();
+        doc.version = version;
+        let bytes = DwgWriter::write_to_vec(&doc).unwrap();
+        let file = File::open(&bytes).unwrap();
+        let of_a_book = file.objects().filter(|object| {
+            let object = object.as_ref().unwrap();
+            let (_, mut streams) = file.open_object(object).unwrap();
+            let common = |streams| file.entity_common(streams, object).unwrap();
+            object.type_code == types::TOLERANCE && common(&mut streams).color.has_book_handle
+        });
+        assert_eq!(of_a_book.count(), 2, "{version:?}");
+        let import = cad_dwg::import(&bytes).unwrap();
+        let own = Color::Index(nearest_index([226, 144, 0]));
+        assert_eq!(colours(&import), [own], "{version:?}");
+        let reported = import.report.unsupported.iter();
+        let reported: Vec<(&str, usize)> = reported.map(|(kind, n)| (kind.as_str(), *n)).collect();
+        assert_eq!(reported, [("3DFACE", 1), ("TOLERANCE", 2)], "{version:?}");
+    }
+}
+
 #[test]
 fn the_header_variables_of_every_fixture_name_the_spaces_and_the_current_layer() {
     for (name, bytes) in each("valid") {
