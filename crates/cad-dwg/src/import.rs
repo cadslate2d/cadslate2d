@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 use cad_dxf::{Record, Section};
 
+use crate::bits::Handle;
 use crate::entities::{self, Decoded, LinetypeRef};
 use crate::groups::Groups;
 use crate::objects::{fixed_type_is_entity, types};
@@ -62,6 +63,11 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
     let mut order: Vec<u64> = Vec::new();
     let mut objects: Vec<ObjectRecord> = Vec::new();
     let mut unreadable: Vec<String> = Vec::new();
+    // The extended data the reader takes something from — a dimension's and
+    // a dimension style's — by their handles, and the applications' names
+    // by theirs.
+    let mut extended: HashMap<u64, Vec<(Handle, Vec<u8>)>> = HashMap::new();
+    let mut applications: HashMap<u64, String> = HashMap::new();
 
     for object in file.objects() {
         let object = match object {
@@ -80,7 +86,7 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
         }
         let is_entity = fixed_type_is_entity(object.type_code)
             .unwrap_or_else(|| class.is_some_and(|c| c.is_entity()));
-        let Ok((_, mut streams)) = file.open_object(&object) else {
+        let Ok((header, mut streams)) = file.open_object(&object) else {
             unreadable.push(UNREADABLE.to_owned());
             continue;
         };
@@ -92,6 +98,9 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
                 class.map(|c| c.dxf_name.as_str()),
             ) {
                 Ok(decoded) => {
+                    if decoded.kind == "DIMENSION" {
+                        extended.insert(object.handle, header.eed);
+                    }
                     order.push(decoded.handle);
                     entities.insert(decoded.handle, decoded);
                 }
@@ -161,7 +170,15 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
             (types::LTYPE, _) => tables::linetype(file, &mut streams, &common, handle).map(Some),
             (types::STYLE, _) => tables::text_style(file, &mut streams, &common, handle).map(Some),
             (types::DIMSTYLE, _) => {
+                extended.insert(handle, header.eed);
                 tables::dim_style(file, &mut streams, &common, handle).map(Some)
+            }
+            (types::APPID, _) => {
+                // One with no name to be read says nothing of the drawing.
+                if let Ok(name) = tables::name(file, &mut streams) {
+                    applications.insert(handle, name);
+                }
+                Ok(None)
             }
             (types::BLOCK_HEADER, _) => {
                 match tables::block_header(file, &mut streams, &common, handle) {
@@ -205,6 +222,16 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
         .chain(blocks.iter().map(|b| (b.handle, b.name.as_str())))
         .collect();
     let name_of = |handle: u64| names.get(&handle).copied();
+
+    let extended_groups = |handle: u64| -> Vec<(i32, String)> {
+        let data = extended.get(&handle).into_iter().flatten();
+        data.filter_map(|(application, bytes)| {
+            let name = applications.get(&application.resolve(handle))?;
+            Some(crate::extended::groups(name, bytes, file.version()).0)
+        })
+        .flatten()
+        .collect()
+    };
 
     let mut out: Vec<Record> = Vec::new();
 
@@ -268,6 +295,7 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
         {
             groups.text(7, name);
         }
+        groups.0.extend(extended_groups(row.handle));
         out.push(Record {
             section: Section::Tables,
             kind: row.kind.to_owned(),
@@ -342,6 +370,7 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
                 &decoded.groups.0[..]
             };
             groups.0.extend(own.iter().cloned());
+            groups.0.extend(extended_groups(decoded.handle));
             out.push(Record {
                 section,
                 kind: decoded.kind.clone(),

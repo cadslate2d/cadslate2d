@@ -13,6 +13,7 @@
 
 #![cfg_attr(test, allow(clippy::float_cmp))]
 
+mod dim_fill;
 mod error;
 mod export;
 mod hatch;
