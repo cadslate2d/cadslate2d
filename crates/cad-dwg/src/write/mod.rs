@@ -355,35 +355,43 @@ struct ViewportHeader {
     next: u64,
 }
 
-/// The headers AutoCAD writes for the viewports of the paper last on screen,
-/// from the handle `first` on: one of no viewport, then theirs in order. None
-/// where no viewport there is the paper's own: the file does not say one is
-/// (#631).
-fn viewport_headers(on_paper: Option<&Vec<(u64, bool)>>, first: u64) -> Vec<ViewportHeader> {
-    let mut headers = vec![("", 0)];
-    headers.extend(on_paper.into_iter().flatten().map(|&(handle, own)| {
-        let name = if own { crate::papers::OWN } else { "" };
-        (name, handle)
-    }));
-    if headers.iter().all(|(name, _)| name.is_empty()) {
-        return Vec::new();
+/// The headers of the viewports on these papers, from the handle `first` on,
+/// as AutoCAD writes those of the paper last on screen: one of no viewport,
+/// then each paper's in order.
+fn viewport_headers<'a>(
+    papers: impl IntoIterator<Item = &'a Vec<(u64, bool)>>,
+    first: u64,
+) -> Vec<ViewportHeader> {
+    let none = ViewportHeader {
+        handle: first,
+        name: "",
+        viewport: 0,
+        next: 0,
+    };
+    let mut headers = vec![none];
+    for on_paper in papers {
+        for (at, &(viewport, own)) in on_paper.iter().enumerate() {
+            let handle = first + headers.len() as u64;
+            let is_last = at + 1 == on_paper.len();
+            headers.push(ViewportHeader {
+                handle,
+                name: if own { crate::papers::OWN } else { "" },
+                viewport,
+                next: if is_last { 0 } else { handle + 1 },
+            });
+        }
     }
-    let last = headers.len() - 1;
-    let numbered = (first..).zip(headers).enumerate();
-    numbered
-        .map(|(at, (handle, (name, viewport)))| ViewportHeader {
-            handle,
-            name,
-            viewport,
-            next: if at == 0 || at == last { 0 } else { handle + 1 },
-        })
-        .collect()
+    headers
 }
 
-/// The viewports a reader of an R2000 file that names a paper's own takes for
-/// the other papers' (`crate::papers`): the first on each, where it looks it.
-/// `first` says which that is, by the paper's block record.
-fn read_as_papers_own(records: &[Record], first: impl Fn(u64) -> Option<u64>) -> HashSet<u64> {
+/// The viewports a DWG of these records is read to have for its papers' own,
+/// where it says this of each paper, by its block record: a viewport, and
+/// whether the file names it so ([`cad_dxf::OWN_VIEWPORT`]) or only puts it
+/// first ([`cad_dxf::FIRST_VIEWPORT`]).
+fn read_as_papers_own(
+    records: &[Record],
+    said: impl Fn(u64) -> Option<(i32, u64)>,
+) -> HashSet<u64> {
     let mut unnumbered: Vec<Record> = records
         .iter()
         .filter(|record| record.section != Section::Header)
@@ -395,16 +403,15 @@ fn read_as_papers_own(records: &[Record], first: impl Fn(u64) -> Option<u64>) ->
         .collect();
     for record in &mut unnumbered {
         let paper = Fields::new(&record.groups).subclass("AcDbLayout");
-        let first = paper.handle(330).and_then(&first);
+        let said = paper.handle(330).and_then(&said);
         match record.kind.as_str() {
             "VIEWPORT" => record.groups.retain(|(code, _)| *code != 69),
             "LAYOUT" => {
-                let said = [cad_dxf::OWN_VIEWPORT, cad_dxf::FIRST_VIEWPORT];
-                record.groups.retain(|(code, _)| !said.contains(code));
-                if let Some(first) = first {
-                    let first = (cad_dxf::FIRST_VIEWPORT, format!("{first:X}"));
-                    record.groups.push(first);
-                }
+                let codes = [cad_dxf::OWN_VIEWPORT, cad_dxf::FIRST_VIEWPORT];
+                record.groups.retain(|(code, _)| !codes.contains(code));
+                record
+                    .groups
+                    .extend(said.map(|(code, viewport)| (code, format!("{viewport:X}"))));
             }
             _ => {}
         }
@@ -785,22 +792,60 @@ impl<'a> Plan<'a> {
                 paper.push((handle, is_own));
             }
         }
-        let (vx_control, vx_headers) = if version == Version::R2000 {
-            // Naming one says of the other papers that their first is their
-            // own. Where that would lose a window, none is named.
-            let first = |paper: u64| {
-                let on_paper = names.viewports.get(&paper)?;
-                let other = paper != names.paper_space;
-                other.then(|| on_paper.first().map(|(first, _)| *first))?
+        let own_of = |paper: u64| {
+            let mut on_paper = names.viewports.get(&paper)?.iter();
+            on_paper.find(|(_, own)| *own).map(|(handle, _)| *handle)
+        };
+        let named = |paper: u64| own_of(paper).map(|own| (cad_dxf::OWN_VIEWPORT, own));
+        let first = |paper: u64| {
+            let (first, _) = names.viewports.get(&paper)?.first()?;
+            Some((cad_dxf::FIRST_VIEWPORT, *first))
+        };
+        // The papers whose viewports have headers in R2000, the one on screen
+        // before the others.
+        let mut listed: Vec<u64> = Vec::new();
+        if version == Version::R2000 && names.viewports.values().flatten().any(|(_, own)| *own) {
+            let mut papers: Vec<u64> = names.viewports.keys().copied().collect();
+            papers.sort_by_key(|paper| (*paper != names.paper_space, *paper));
+            // AutoCAD's has the one on screen alone, and that one is named
+            // says of the others that their first is their own. So has this,
+            // but for a paper of which that would say what is not so; and all
+            // are there where it would name none.
+            let by_place = read_as_papers_own(records, first);
+            let is_so = |paper: &u64| {
+                let mut on_paper = names.viewports[paper].iter();
+                on_paper.all(|(handle, own)| by_place.contains(handle) == *own)
             };
-            let headers = if read_as_papers_own(records, first).is_subset(&own) {
-                viewport_headers(names.viewports.get(&names.paper_space), seed + 1)
+            listed.extend(
+                papers
+                    .iter()
+                    .filter(|p| **p == names.paper_space || !is_so(p)),
+            );
+            if !listed.iter().any(|paper| own_of(*paper).is_some()) {
+                listed = papers;
+            }
+        }
+        // What the reader will make of it is what it made of the records, or
+        // they are not written: a sheet would open with a window it has not,
+        // or without one it has.
+        let read = read_as_papers_own(records, |paper| {
+            if version != Version::R2000 || listed.contains(&paper) {
+                named(paper)
             } else {
-                Vec::new()
-            };
-            (Some(seed), headers)
+                first(paper).filter(|_| !listed.is_empty())
+            }
+        });
+        if read != own {
+            return Err(WriteError::new(
+                "VIEWPORT",
+                "a paper's own viewport, on a paper that is no LAYOUT's",
+            ));
+        }
+        let vx_control = (version == Version::R2000).then_some(seed);
+        let vx_headers = if listed.is_empty() {
+            Vec::new()
         } else {
-            (None, Vec::new())
+            viewport_headers(listed.iter().map(|paper| &names.viewports[paper]), seed + 1)
         };
         for header in vx_headers.iter().filter(|header| header.viewport != 0) {
             let viewport = Some(header.viewport);
@@ -930,10 +975,15 @@ impl<'a> Plan<'a> {
         }
         if let Some(vx_control) = self.vx_control {
             out.insert("VIEWPORT_ENTITY_HEADER_CONTROL", handle(3, vx_control));
+            let on_paper = self.names.viewports.get(&self.names.paper_space);
+            let on_screen = |viewport: u64| {
+                let mut on_paper = on_paper.into_iter().flatten();
+                on_paper.any(|(handle, _)| *handle == viewport)
+            };
             let own = self
                 .vx_headers
                 .iter()
-                .find(|header| !header.name.is_empty());
+                .find(|header| !header.name.is_empty() && on_screen(header.viewport));
             let own = own.map_or(0, |header| header.handle);
             out.insert("CURRENT_VIEWPORT_ENTITY_HEADER", handle(5, own));
         }

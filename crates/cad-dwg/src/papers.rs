@@ -13,7 +13,9 @@ pub(crate) const OWN: &str = "1";
 /// A viewport entity header (§20.4.71), R2000's: its name, and the viewport
 /// it is of. AutoCAD writes one for each viewport of the paper last on
 /// screen, the paper's own named [`OWN`] and its windows nothing; one more
-/// is of no viewport.
+/// is of no viewport. We write them for another paper too, where its first
+/// viewport would be taken for what it is not: a paper with headers has said
+/// all there is to say of it.
 pub(crate) fn viewport_entity_header(
     file: &File<'_>,
     streams: &mut Streams<'_>,

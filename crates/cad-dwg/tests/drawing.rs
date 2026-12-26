@@ -386,13 +386,13 @@ fn another_programs() -> cad_dxf::Record {
     }
 }
 
-/// #631: a file of ours names the paper's own viewport — in R2000 on the
-/// sheet last on screen, from R2004 on in each LAYOUT's list — and that says
-/// it whatever it shows: a paper zoomed in on, moved half off the screen, or
-/// at rest on a corner of the sheet, before a window or alone. A viewport
-/// that is only where the paper's own is put, as on another sheet of an R2000
-/// file, is held to how it looks. The records are signed as another program's:
-/// ours have no paper zoomed in on, and a number is not enough there.
+/// #631: a file of ours names the paper's own viewport — in R2000 by its
+/// header, on any sheet whose paper's own does not look it, from R2004 on in
+/// each LAYOUT's list — and that says it whatever it shows: a paper zoomed in
+/// on, moved half off the screen, or at rest on a corner of the sheet, before
+/// a window or alone, on screen or not. The DWG opens with the windows the
+/// records do. They are signed as another program's: ours have no paper
+/// zoomed in on, and a number is not enough there.
 #[test]
 fn a_paper_zoomed_in_on_is_no_window_where_the_file_names_its_own_viewport() {
     use cad_core::Point2;
@@ -418,7 +418,9 @@ fn a_paper_zoomed_in_on_is_no_window_where_the_file_names_its_own_viewport() {
             }
         }
         let bytes = cad_dwg::write_records(&records, version).unwrap();
-        cad_dwg::import(&bytes).unwrap()
+        let limits = cad_dxf::ImportLimits::default();
+        let source = cad_dxf::import_records(records, &limits).unwrap();
+        (source, cad_dwg::import(&bytes).unwrap())
     };
     let as_it_was = |_, value: f64| value;
     // The view twice as high as its frame.
@@ -436,13 +438,11 @@ fn a_paper_zoomed_in_on_is_no_window_where_the_file_names_its_own_viewport() {
     for (at, change) in changes.into_iter().enumerate() {
         for version in [Version::R2000, Version::R2004, Version::R2007] {
             for sheet in [0, 1] {
-                let import = written(sheet, change, version);
-                let windows = all_windows(&import.drawing);
-                let named = sheet == 0 || version != Version::R2000;
-                let kept = if named || at == 0 { 1 } else { 2 };
-                assert_eq!(windows.len(), kept, "{version:?}, {sheet}, {at}");
-                assert!(windows.contains(&window), "{version:?}, {sheet}, {at}");
-                assert_eq!(import.report.viewports, kept, "{version:?}, {sheet}, {at}");
+                let (source, import) = written(sheet, change, version);
+                let context = format!("{version:?}, {sheet}, {at}");
+                assert_eq!(all_windows(&source.drawing), [window], "{context}");
+                assert_eq!(all_windows(&import.drawing), [window], "{context}");
+                assert_eq!(import.report.viewports, 1, "{context}");
             }
         }
     }
@@ -531,17 +531,7 @@ fn a_window_on_a_sheet_written_without_its_own_viewport_is_kept() {
             for (at, sheet) in sheets.iter().enumerate() {
                 let context =
                     format!("{version:?}, {number}, {status}, without {without:?}, sheet {at}");
-                assert!(sheet.contains(&window), "{context}");
-                // From R2004 on each sheet says for itself. An R2000 file
-                // says it of the first alone, and only where the window on
-                // the second is not taken for its paper's own by that.
-                let named = !without.contains(&0) && (without != [1] || status == "0");
-                let kept = if without.contains(&at) || named || version != Version::R2000 {
-                    1
-                } else {
-                    2
-                };
-                assert_eq!(sheet.len(), kept, "{context}");
+                assert_eq!(sheet, &[window], "{context}");
             }
         }
         // The window before the paper's own.
@@ -549,9 +539,29 @@ fn a_window_on_a_sheet_written_without_its_own_viewport_is_kept() {
             let mut records = source.clone();
             records.swap(at, at + 1);
             for sheet in read(&records, version) {
-                assert!(sheet.contains(&window), "{version:?}, {at}");
+                assert_eq!(sheet, [window], "{version:?}, {at}");
             }
         }
+    }
+}
+
+/// #631: a DWG says which viewport is a paper's own by its LAYOUT, or by a
+/// header a LAYOUT leads to. Records with one on a paper that has none are
+/// refused rather than written with it as a window.
+#[test]
+fn a_papers_own_viewport_with_no_layout_to_say_it_is_refused() {
+    use cad_dwg::Version;
+    let mut records = cad_dxf::export_records(&Drawing::default());
+    let limits = cad_dxf::ImportLimits::default();
+    records.retain(|record| {
+        let is_model = |(code, value): &(i32, String)| *code == 1 && value == "Model";
+        record.kind != "LAYOUT" || record.groups.iter().any(is_model)
+    });
+    let source = cad_dxf::import_records(records.clone(), &limits).unwrap();
+    assert!(all_windows(&source.drawing).is_empty());
+    for version in [Version::R2000, Version::R2004, Version::R2007] {
+        let error = cad_dwg::write_records(&records, version).unwrap_err();
+        assert_eq!(error.kind, "VIEWPORT", "{version:?}: {error}");
     }
 }
 

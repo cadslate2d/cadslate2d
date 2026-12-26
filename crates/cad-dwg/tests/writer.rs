@@ -642,7 +642,8 @@ fn a_window_that_shows_the_model_at_itself_is_kept_in_every_version() {
 /// #631: an R2000 file says which viewport is the paper's own as AutoCAD's
 /// does, in the viewport entity headers of the paper last on screen: one of
 /// no viewport, then the paper's own, named 1, then the windows, named
-/// nothing. A drawing with no layout has a paper's own there too.
+/// nothing. A drawing with no layout has a paper's own there too, and another
+/// sheet, whose first viewport is its own and looks it, is not there.
 #[test]
 fn an_r2000_file_names_its_papers_own_viewport() {
     use cad_core::Point2;
@@ -670,6 +671,12 @@ fn an_r2000_file_names_its_papers_own_viewport() {
         let window = ViewportEntity::new(center, 80.0, 60.0, Point2::ORIGIN, 1.0);
         tx.insert_in(sheet, window).unwrap();
     }
+    tx.commit();
+    assert_eq!(headers(&drawing), ["", "1", "", ""]);
+    let mut tx = drawing.transaction();
+    let other = tx.add_layout(Layout::named("Other")).unwrap();
+    let window = ViewportEntity::new(Point2::ORIGIN, 80.0, 60.0, Point2::ORIGIN, 1.0);
+    tx.insert_in(other, window).unwrap();
     tx.commit();
     assert_eq!(headers(&drawing), ["", "1", "", ""]);
 }

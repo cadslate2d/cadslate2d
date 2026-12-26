@@ -68,8 +68,9 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
     let mut objects: Vec<ObjectRecord> = Vec::new();
     let mut book_colors: HashMap<u64, Color> = HashMap::new();
     let mut unreadable: Vec<String> = Vec::new();
-    // The viewports an R2000 file names its papers' own.
-    let mut own_viewports: Vec<u64> = Vec::new();
+    // The viewports with a header in an R2000 file, and whether it names
+    // each its paper's own.
+    let mut with_headers: HashMap<u64, bool> = HashMap::new();
     // The dimensions and dimension styles with extended data, where they lie
     // in the file, and the applications whose data on them is read, by their
     // handles. Whose the data is shows only once every object has been met,
@@ -176,8 +177,8 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
             (types::VIEWPORT_ENTITY_HEADER, _) => {
                 papers::viewport_entity_header(file, &mut streams, &common, handle).map(
                     |(name, viewport)| {
-                        if name == papers::OWN && viewport != 0 {
-                            own_viewports.push(viewport);
+                        if viewport != 0 {
+                            with_headers.insert(viewport, name == papers::OWN);
                         }
                         None
                     },
@@ -547,7 +548,7 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
     let named_on_a_paper = viewports_on
         .values()
         .flatten()
-        .any(|viewport| own_viewports.contains(viewport));
+        .any(|viewport| with_headers.get(viewport) == Some(&true));
     let writer = Writer::of(file);
     for mut object in objects {
         if object.kind == "LAYOUT" {
@@ -555,9 +556,13 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
             let listed = groups.take_handle(cad_dxf::FIRST_VIEWPORT);
             let paper = groups.last_handle(330).unwrap_or(0);
             let viewports = viewports_on.get(&paper).map_or(&[][..], Vec::as_slice);
-            let named = viewports.iter().find(|v| own_viewports.contains(v));
+            let named = viewports
+                .iter()
+                .find(|v| with_headers.get(v) == Some(&true));
+            // Headers say all there is to say of the paper they are of.
+            let has_headers = viewports.iter().any(|v| with_headers.contains_key(v));
             let ours = listed.filter(|_| writer == Writer::Ours);
-            let own_first = named_on_a_paper || writer == Writer::AutoCad;
+            let own_first = (named_on_a_paper && !has_headers) || writer == Writer::AutoCad;
             let first = listed.or(viewports.first().copied()).filter(|_| own_first);
             if let Some(own) = named.copied().or(ours) {
                 groups.handle(cad_dxf::OWN_VIEWPORT, own);
