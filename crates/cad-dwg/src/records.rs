@@ -185,8 +185,12 @@ pub fn layout(
     let active_viewport = h.handle()?.resolve(handle);
     h.handle()?; // the base UCS
     h.handle()?; // the named UCS
+    // The viewports on its paper: the first is the paper's own where its
+    // writer means that by it (`crate::papers::Writer`, #631).
+    let mut listed = None;
     for _ in 0..viewports {
-        h.handle()?;
+        let viewport = h.handle()?.resolve(handle);
+        listed.get_or_insert(viewport);
     }
     groups.text(100, "AcDbLayout");
     groups.text(1, &name);
@@ -205,6 +209,9 @@ pub fn layout(
     groups.handle(330, block_record);
     if active_viewport != 0 {
         groups.handle(331, active_viewport);
+    }
+    if let Some(first) = listed.filter(|first| *first != 0) {
+        groups.handle(cad_dxf::FIRST_VIEWPORT, first);
     }
     Ok(ObjectRecord {
         kind: "LAYOUT",

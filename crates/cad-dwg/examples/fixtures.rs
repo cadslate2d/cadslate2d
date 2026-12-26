@@ -5,11 +5,17 @@
 //! entity names is defined: a DWG holds rows by handle and has no way to
 //! say a name the file never defines, and the writer would drop it. Run
 //! deliberately, like the screenshot baselines, and look at what the tests
-//! make of the result:
+//! make of the result. Each sheet is saved as another program leaves one
+//! that was worked on: every viewport with the status bits a drafter's has,
+//! and its last window the active one, not the paper's own (#631):
 //!
 //! ```text
 //! cargo run -p cad-dwg --example fixtures -- minimal-line ezdxf-r2010-mixed-content
 //! ```
+//!
+//! A name beginning with `acadrust-` has no DXF source: it is a sheet made
+//! in acadrust and written by it, with no part of this project in between,
+//! so that the viewports on it are the ones that library puts there (#631).
 //!
 //! A name ending in `.autocad` — `ezdxf-r2010-mtext.autocad` — is the same
 //! drawing with the values AutoCAD writes and acadrust does not of itself
@@ -18,6 +24,9 @@
 use std::io::Cursor;
 use std::path::Path;
 
+use acadrust::entities::{Line, Viewport};
+use acadrust::objects::{Layout, ObjectType};
+use acadrust::types::Vector3;
 use acadrust::{CadDocument, Color, DwgWriter, DxfReader, DxfVersion, EntityType};
 
 /// What drawings AutoCAD saved hold that made this crate misread them,
@@ -59,20 +68,19 @@ fn main() {
         std::process::exit(2);
     }
     for name in names {
-        let plain = name.strip_suffix(".autocad");
-        let source = root
-            .join("test-data/dxf/valid")
-            .join(format!("{}.dxf", plain.unwrap_or(&name)));
-        let bytes = std::fs::read(&source).unwrap_or_else(|e| panic!("{}: {e}", source.display()));
-        let imported = cad_dxf::import(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
-        let normalised = cad_dxf::export(&imported.drawing);
-        let doc = DxfReader::from_reader(Cursor::new(normalised.into_bytes()))
-            .and_then(|r| r.read())
-            .unwrap_or_else(|e| panic!("{name} through acadrust: {e}"));
+        let doc = if name.starts_with("acadrust-") {
+            made_in_acadrust(&name)
+        } else {
+            let plain = name.strip_suffix(".autocad").unwrap_or(&name);
+            let source = root
+                .join("test-data/dxf/valid")
+                .join(format!("{plain}.dxf"));
+            read_through_acadrust(&name, &source)
+        };
         for version in [DxfVersion::AC1015, DxfVersion::AC1018, DxfVersion::AC1021] {
             let mut doc = doc.clone();
             doc.version = version;
-            if plain.is_some() {
+            if name.ends_with(".autocad") {
                 if version == DxfVersion::AC1015 {
                     continue;
                 }
@@ -85,6 +93,139 @@ fn main() {
                 .join(format!("{name}.{version:?}.dwg"));
             std::fs::write(&target, &bytes).unwrap();
             println!("{}: {} bytes", target.display(), bytes.len());
+        }
+    }
+}
+
+/// The DXF fixture, normalised by this project and read by acadrust.
+fn read_through_acadrust(name: &str, source: &Path) -> CadDocument {
+    let bytes = std::fs::read(source).unwrap_or_else(|e| panic!("{}: {e}", source.display()));
+    let imported = cad_dxf::import(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let normalised = cad_dxf::export(&imported.drawing);
+    let mut doc = DxfReader::from_reader(Cursor::new(normalised.into_bytes()))
+        .and_then(|r| r.read())
+        .unwrap_or_else(|e| panic!("{name} through acadrust: {e}"));
+    work_in_the_last_window(&mut doc);
+    doc
+}
+
+/// A line in the model and one sheet, made as a program that uses acadrust
+/// makes it.
+fn made_in_acadrust(name: &str) -> CadDocument {
+    let mut doc = CadDocument::new();
+    let line = Line::from_points(Vector3::new(0.0, 0.0, 0.0), Vector3::new(100.0, 50.0, 0.0));
+    doc.add_entity(EntityType::Line(line)).unwrap();
+    // As `new` gives it: at the origin, showing the model there at 1:1.
+    let window = || EntityType::Viewport(Box::new(Viewport::new()));
+    match name {
+        // The only window on `Layout1`, put in its block: the LAYOUT names
+        // no viewport at all.
+        "acadrust-window-unlisted" => {
+            doc.add_paper_space_entity(window()).unwrap();
+        }
+        // The same, put on the layout, whose list it then heads.
+        "acadrust-window-alone" => {
+            doc.add_entity_to_layout(window(), "Layout1").unwrap();
+        }
+        // That one, and a second window after it.
+        "acadrust-two-windows" => {
+            doc.add_entity_to_layout(window(), "Layout1").unwrap();
+            doc.add_entity_to_layout(second_window(), "Layout1")
+                .unwrap();
+        }
+        // The only window on a sheet of A3 with no margins, over all of it
+        // and showing at 1:1 the part of the model that is as the sheet is.
+        "acadrust-window-over-the-sheet" => {
+            let mut window = Viewport::new();
+            window.center = Vector3::new(210.0, 148.5, 0.0);
+            window.view_center = window.center;
+            (window.width, window.height) = (420.0, 297.0);
+            window.view_height = 297.0;
+            let window = EntityType::Viewport(Box::new(window));
+            doc.add_entity_to_layout(window, "Layout1").unwrap();
+            let layout = sheet(&mut doc, "Layout1");
+            (layout.paper_width, layout.paper_height) = (420.0, 297.0);
+            layout.plot_paper_units = 1;
+            layout.min_limits = (0.0, 0.0);
+            layout.max_limits = (420.0, 297.0);
+        }
+        // A sheet with the viewport `add_layout` gives it, its paper's own,
+        // over the paper as a plotting program leaves it; and nothing else.
+        "acadrust-paper-alone" => {
+            doc.add_layout("Sheet").unwrap();
+            lay_the_paper_out(&mut doc);
+        }
+        // The same with a window, being worked in when it was saved.
+        "acadrust-paper-and-window" => {
+            doc.add_layout("Sheet").unwrap();
+            lay_the_paper_out(&mut doc);
+            let window = doc.add_entity_to_layout(second_window(), "Sheet").unwrap();
+            sheet(&mut doc, "Sheet").viewport = window;
+        }
+        _ => panic!("no document {name} is made here"),
+    }
+    doc
+}
+
+/// A window beside the first on its sheet, showing another part of the model.
+fn second_window() -> EntityType {
+    let mut window = Viewport::new();
+    window.center = Vector3::new(200.0, 150.0, 0.0);
+    window.view_center = Vector3::new(50.0, 25.0, 0.0);
+    EntityType::Viewport(Box::new(window))
+}
+
+/// The layout of a name.
+fn sheet<'a>(doc: &'a mut CadDocument, name: &str) -> &'a mut Layout {
+    let mut objects = doc.objects.values_mut();
+    objects
+        .find_map(|object| match object {
+            ObjectType::Layout(layout) if layout.name == name => Some(layout),
+            _ => None,
+        })
+        .expect("the layout")
+}
+
+/// `Sheet` on A3 with margins of 10, in millimetres, its first viewport over
+/// all of it.
+fn lay_the_paper_out(doc: &mut CadDocument) {
+    let layout = sheet(doc, "Sheet");
+    (layout.paper_width, layout.paper_height) = (420.0, 297.0);
+    layout.plot_paper_units = 1;
+    layout.plot_margin_left = 10.0;
+    layout.plot_margin_bottom = 10.0;
+    layout.plot_margin_right = 10.0;
+    layout.plot_margin_top = 10.0;
+    layout.min_limits = (-10.0, -10.0);
+    layout.max_limits = (410.0, 287.0);
+    let own = layout.viewport;
+    for entity in doc.entities_mut() {
+        if let EntityType::Viewport(viewport) = entity
+            && viewport.common.handle == own
+        {
+            viewport.center = Vector3::new(200.0, 138.5, 0.0);
+            viewport.view_center = viewport.center;
+            (viewport.width, viewport.height) = (480.0, 320.0);
+            viewport.view_height = 320.0;
+        }
+    }
+}
+
+/// Each layout's active viewport the last on its sheet, and every viewport
+/// on, as they are once a drafter has worked in a window and saved.
+fn work_in_the_last_window(doc: &mut CadDocument) {
+    let mut last = std::collections::HashMap::new();
+    for entity in doc.entities_mut() {
+        if let EntityType::Viewport(viewport) = entity {
+            viewport.status.is_on = true;
+            last.insert(viewport.common.owner_handle, viewport.common.handle);
+        }
+    }
+    for object in doc.objects.values_mut() {
+        if let ObjectType::Layout(layout) = object
+            && let Some(viewport) = last.get(&layout.block_record)
+        {
+            layout.viewport = *viewport;
         }
     }
 }

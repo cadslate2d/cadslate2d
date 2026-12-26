@@ -185,8 +185,10 @@ fn layout(f: &Fields<'_>, type_code: u16, handle: u64, owner: u64, names: &Names
         l.point(15).unwrap_or(Point2::new(-1e20, -1e20)),
         l.real(35).unwrap_or(-1e20),
     );
+    let block_record = l.handle(330).unwrap_or(0);
+    let viewports = names.listed_viewports(block_record);
     if r2004 {
-        w.data.bl(0); // no viewports listed
+        w.data.bl(viewports.len() as i32);
     }
     w.object_handles(owner, 0);
     let r2007 = w.r2007();
@@ -197,10 +199,15 @@ fn layout(f: &Fields<'_>, type_code: u16, handle: u64, owner: u64, names: &Names
     if r2007 {
         h.handle(5, 0); // the visual style
     }
-    h.handle(4, l.handle(330).unwrap_or(0)); // the block record
+    h.handle(4, block_record);
     h.handle(4, l.handle(331).unwrap_or(0)); // the active viewport
     h.handle(5, 0); // the base UCS
     h.handle(5, 0); // the named UCS
+    if r2004 {
+        for viewport in viewports {
+            h.handle(4, viewport);
+        }
+    }
     w.finish()
 }
 

@@ -2,7 +2,7 @@
 
 **Status:** Accepted (2026-10-13)  
 **Date:** 2026-10-13  
-**Kind:** Design (#192; the drawing of its contents lands with #193)  
+**Kind:** Design (#192; the drawing of its contents lands with #193; the numbers viewports are written with, §2, are amended by [ADR-0044](0044-where-a-layouts-paper-lies.md) §6)  
 **Design refs:** §12, §19; ADR-0003, ADR-0021, ADR-0022, ADR-0028, ADR-0029
 
 ## Context

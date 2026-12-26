@@ -28,6 +28,7 @@ mod import;
 mod limits;
 mod lz77;
 pub mod objects;
+mod papers;
 mod r2000;
 pub mod r2004;
 pub mod r2007;
