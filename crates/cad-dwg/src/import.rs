@@ -8,10 +8,10 @@ use std::collections::{HashMap, HashSet};
 
 use cad_dxf::{Record, Section};
 
-use crate::bits::{Color, Handle};
+use crate::bits::Color;
 use crate::entities::{self, Decoded, LinetypeRef};
 use crate::groups::Groups;
-use crate::objects::{fixed_type_is_entity, types};
+use crate::objects::{RawObject, fixed_type_is_entity, types};
 use crate::records::{self, ObjectRecord};
 use crate::tables::{self, BlockHeader, Row};
 use crate::{DwgError, File, ImportLimits};
@@ -67,10 +67,11 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
     let mut objects: Vec<ObjectRecord> = Vec::new();
     let mut book_colors: HashMap<u64, Color> = HashMap::new();
     let mut unreadable: Vec<String> = Vec::new();
-    // The extended data the reader takes something from — a dimension's and
-    // a dimension style's — by their handles, as the file's bytes, and the
-    // applications whose data it reads, by theirs.
-    let mut extended: HashMap<u64, Vec<(Handle, Vec<u8>)>> = HashMap::new();
+    // The dimensions and dimension styles with extended data, where they lie
+    // in the file, and the applications whose data on them is read, by their
+    // handles. Whose the data is shows only once every object has been met,
+    // so none is kept until then.
+    let mut extended: HashMap<u64, RawObject<'_>> = HashMap::new();
     let mut applications: HashMap<u64, String> = HashMap::new();
 
     for object in file.objects() {
@@ -102,8 +103,8 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
                 class.map(|c| c.dxf_name.as_str()),
             ) {
                 Ok(decoded) => {
-                    if decoded.kind == "DIMENSION" {
-                        extended.insert(object.handle, header.eed);
+                    if decoded.kind == "DIMENSION" && !header.eed.is_empty() {
+                        extended.insert(object.handle, object);
                     }
                     order.push(decoded.handle);
                     entities.insert(decoded.handle, decoded);
@@ -178,7 +179,9 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
             (types::LTYPE, _) => tables::linetype(file, &mut streams, &common, handle).map(Some),
             (types::STYLE, _) => tables::text_style(file, &mut streams, &common, handle).map(Some),
             (types::DIMSTYLE, _) => {
-                extended.insert(handle, header.eed);
+                if !header.eed.is_empty() {
+                    extended.insert(handle, object);
+                }
                 tables::dim_style(file, &mut streams, &common, handle).map(Some)
             }
             (types::APPID, _) => {
@@ -253,10 +256,14 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
     // is not read out, and of these only what the fill behind a dimension's
     // text comes to is the record's.
     let text_fill = |handle: u64| -> Vec<(i32, String)> {
-        let data = extended.get(&handle).into_iter().flatten();
+        let opened = extended
+            .get(&handle)
+            .filter(|_| !applications.is_empty())
+            .and_then(|object| file.open_object(object).ok());
+        let data = opened.into_iter().flat_map(|(header, _)| header.eed);
         data.filter_map(|(application, bytes)| {
             let name = applications.get(&application.resolve(handle))?;
-            let groups = crate::extended::groups(name, bytes, file.version());
+            let groups = crate::extended::groups(name, &bytes, file.version());
             Some(cad_dxf::text_fill_groups(&groups.0))
         })
         .find(|groups| !groups.is_empty())
