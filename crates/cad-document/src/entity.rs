@@ -10,8 +10,8 @@ use cad_geometry::{
 use crate::block::BlockId;
 pub use crate::block::BlockReferenceEntity;
 use crate::construction::{RayEntity, XLineEntity};
-use crate::dimension::DimensionEntity;
-use crate::hatch::HatchEntity;
+use crate::dimension::{DimensionEntity, DimensionError};
+use crate::hatch::{HatchEntity, HatchStyle};
 use crate::leader::LeaderEntity;
 use crate::mleader::{MLeaderContent, MLeaderEntity};
 pub use crate::mtext::MTextEntity;
@@ -1101,6 +1101,158 @@ impl Entity {
                     .map(|piece| LineEntity::new(piece.start, piece.end).into())
             }
             None => Some(self.clone()),
+        }
+    }
+
+    /// Whether every number a file holds of the entity is finite (#563): a
+    /// coordinate that overflowed is written as `inf`, and no reader takes
+    /// the file back. That is the numbers that make it up, and those worked
+    /// out of them for the file: an angle in degrees, where a centred text
+    /// starts, the height of a viewport's view, a hatch's lines as placed, a
+    /// dimension as it is laid out.
+    pub fn is_finite(&self, tables: Tables<'_>) -> bool {
+        let points = |points: &[Point2]| points.iter().all(|point| point.is_finite());
+        let vector = |vector: Vec2| vector.x.is_finite() && vector.y.is_finite();
+        let numbers = |numbers: &[f64]| numbers.iter().all(|number| number.is_finite());
+        // In degrees, as a file has them, they are the larger.
+        let angles = |angles: &[f64]| angles.iter().all(|angle| angle.to_degrees().is_finite());
+        let text = |text: &TextEntity| {
+            points(&[text.insertion, text.start()])
+                && numbers(&[text.height, text.width_factor])
+                && angles(&[text.rotation, text.oblique])
+        };
+        let laid_out = || {
+            let bounds = self.bounds(tables);
+            points(&[bounds.min(), bounds.max()])
+        };
+        match self {
+            Entity::Line(line) => points(&[line.start, line.end]),
+            Entity::Circle(circle) => circle.center.is_finite() && circle.radius.is_finite(),
+            Entity::Arc(arc) => {
+                arc.center.is_finite()
+                    && arc.radius.is_finite()
+                    && angles(&[arc.start_angle, arc.end_angle])
+            }
+            Entity::Ellipse(ellipse) => {
+                ellipse.center.is_finite()
+                    && vector(ellipse.major)
+                    && numbers(&[
+                        ellipse.ratio,
+                        ellipse.start_parameter,
+                        ellipse.end_parameter,
+                    ])
+            }
+            Entity::Spline(spline) => {
+                points(&spline.control)
+                    && points(&spline.fit)
+                    && numbers(&spline.knots)
+                    && numbers(&spline.weights)
+            }
+            Entity::AttributeDefinition(definition) => text(&definition.text),
+            Entity::Polyline(polyline) => {
+                points(&polyline.vertices)
+                    && polyline.bulges().all(f64::is_finite)
+                    && polyline.width.is_finite()
+            }
+            Entity::Text(entity) => text(entity),
+            Entity::MText(mtext) => {
+                mtext.insertion.is_finite()
+                    && numbers(&[mtext.width, mtext.height])
+                    && angles(&[mtext.rotation])
+            }
+            Entity::BlockRef(reference) => {
+                // Its attributes are written where it places them.
+                let placed = |definition: &AttributeDefinitionEntity, base| {
+                    let label = Entity::Text(definition.text.clone());
+                    reference.place(&label, base).is_finite(tables)
+                };
+                reference.insertion.is_finite()
+                    && reference.scale.is_finite()
+                    && angles(&[reference.rotation])
+                    && tables.blocks.get(reference.block).is_none_or(|block| {
+                        let mut definitions = block.attribute_definitions();
+                        definitions.all(|definition| placed(definition, block.base))
+                    })
+            }
+            Entity::Dimension(dimension) => {
+                !matches!(dimension.check(), Err(DimensionError::NotFinite)) && {
+                    let layout = dimension.layout(tables.dim_style(dimension.style));
+                    layout.value.is_finite() && text(&layout.text) && laid_out()
+                }
+            }
+            Entity::Hatch(hatch) => {
+                hatch
+                    .loops
+                    .iter()
+                    .all(|path| points(&path.vertices) && numbers(&path.bulges))
+                    && match &hatch.style {
+                        HatchStyle::Solid => true,
+                        HatchStyle::Pattern {
+                            angle,
+                            scale,
+                            origin,
+                            ..
+                        } => {
+                            origin.is_finite()
+                                && scale.is_finite()
+                                && angles(&[*angle])
+                                && hatch.families().iter().all(|family| {
+                                    family.origin.is_finite()
+                                        && vector(family.step())
+                                        && numbers(&family.dashes)
+                                        && angles(&[family.angle])
+                                })
+                        }
+                    }
+            }
+            Entity::Viewport(viewport) => {
+                points(&[viewport.center, viewport.view_center])
+                    && numbers(&[
+                        viewport.width,
+                        viewport.height,
+                        viewport.scale,
+                        viewport.view_height(),
+                    ])
+            }
+            Entity::Point(point) => point.position.is_finite(),
+            Entity::Leader(leader) => points(&leader.vertices) && laid_out(),
+            Entity::XLine(line) => line.base.is_finite() && vector(line.direction),
+            Entity::Ray(ray) => ray.start.is_finite() && vector(ray.direction),
+            Entity::Wipeout(wipeout) => {
+                // Its corners are written as fractions of its size.
+                let bounds = wipeout.bounds();
+                points(&wipeout.vertices) && vector(bounds.max() - bounds.min())
+            }
+            Entity::MLeader(mleader) => {
+                // Its note is read by itself: a box leaves out what is not a
+                // number.
+                let layout = mleader.layout(tables.mleader_style(mleader.style), tables);
+                points(&mleader.points())
+                    && layout.text.as_ref().is_none_or(text)
+                    && layout.block.is_none_or(|(reference, frame)| {
+                        points(&[reference.insertion, frame.min(), frame.max()])
+                    })
+                    && laid_out()
+            }
+            Entity::Image(image) => {
+                image.insertion.is_finite() && vector(image.u) && vector(image.v)
+            }
+        }
+    }
+
+    /// Whether a file can hold the entity and give it back (#563), or why
+    /// an edit that would leave it so is refused: its numbers finite
+    /// ([`Self::is_finite`]), and a wipeout, whose corners are written as
+    /// fractions of its size, of a size.
+    pub fn check_writable(&self, tables: Tables<'_>) -> Result<(), &'static str> {
+        if !self.is_finite(tables) {
+            return Err("The edit would put geometry out of range.");
+        }
+        match self {
+            Entity::Wipeout(wipeout) if wipeout.check().is_err() => {
+                Err("The edit would leave a wipeout with no area.")
+            }
+            _ => Ok(()),
         }
     }
 

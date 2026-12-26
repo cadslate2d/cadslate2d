@@ -2096,7 +2096,7 @@ impl Session {
             Input::Text(text) => Ok(self.feed(CommandInput::Text(text))),
             Input::DirectDistance(distance) => {
                 let target = self.direct_distance_target(distance).ok_or(NO_DIRECTION)?;
-                Ok(self.feed(CommandInput::Point(target)))
+                self.feed_point(target)
             }
             // Enter at the idle prompt repeats the last command (DESIGN §13.4).
             Input::Accept if self.active.is_none() => Ok(self
@@ -2150,6 +2150,11 @@ impl Session {
     /// the point itself, or the distance or angle it makes with the command's
     /// base point. Typed coordinates and pointer clicks both arrive here.
     fn feed_point(&mut self, point: Point2) -> Result<Dirty, &'static str> {
+        // Relative coordinates and a direct distance are finite as typed;
+        // where they land may not be (#563).
+        if !point.is_finite() {
+            return Err("That point is out of range.");
+        }
         if let Some(shape) = &mut self.selection_shape {
             shape.points.push(point);
             self.last_point = point;

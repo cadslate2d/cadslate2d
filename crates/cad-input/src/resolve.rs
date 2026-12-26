@@ -691,6 +691,38 @@ mod tests {
         );
     }
 
+    /// #563: finite as typed, not in the drawing's unit.
+    #[test]
+    fn a_number_out_of_range_is_said_to_be() {
+        use LengthUnit::Millimetres;
+        let message =
+            |text: &str, expected: &ExpectedInput| message_in(Millimetres, text, expected);
+        for (text, expected, said) in [
+            (
+                "1e306m",
+                ExpectedInput::distance(),
+                "\"1e306m\" is out of range.",
+            ),
+            (
+                "1e306m,0",
+                ExpectedInput::point(),
+                "\"1e306m\" is out of range.",
+            ),
+            (
+                "@1e306m<45",
+                ExpectedInput::point(),
+                "\"1e306m\" is out of range.",
+            ),
+            (
+                "1e400,0",
+                ExpectedInput::point(),
+                "\"1e400\" is out of range.",
+            ),
+        ] {
+            assert_eq!(message(text, &expected), said, "{text}");
+        }
+    }
+
     #[test]
     fn a_factor_is_a_plain_number_and_takes_no_unit() {
         let factor = ExpectedInput::factor();
