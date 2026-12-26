@@ -27,6 +27,7 @@ use cad_document::{
     XLineEntity, check_name, nearest_index, same_name,
 };
 
+use crate::dim_fill;
 use crate::export::{VIEWPORT_ENABLED, insunits_code};
 use crate::properties::{
     LAYER_FROZEN, LAYER_LOCKED, LINETYPE_BY_BLOCK, LINETYPE_BY_LAYER, color_from_dxf,
@@ -1273,6 +1274,11 @@ impl<'a> Reader<'a> {
                 embedded |= group.code == EMBEDDED_OBJECT;
                 attribute |= group.is(100, "AcDbAttributeDefinition");
                 let of_the_attribute = attribute && matches!(group.code, 71 | 72);
+                // Extended data, which says what a dimension overrides of
+                // its style: read by `crate::dim_fill`.
+                if group.code >= 1000 && matches!(record.value, "DIMENSION" | "DIMSTYLE") {
+                    body.extended.push((group.code, group.value.to_owned()));
+                }
                 if embedded {
                     let value = match group.code {
                         1 | 3 => group.raw,
@@ -1838,7 +1844,8 @@ impl<'a> Reader<'a> {
     /// is named (3) and made if the file did not define it; the anonymous
     /// block is not read, the layout engine drawing the dimension afresh
     /// (ADR-0020). An ordinate dimension (6), one of a kind unknown, and
-    /// one that cannot be laid out are reported.
+    /// one that cannot be laid out are reported; so is a fill behind the
+    /// text that the dimension's overrides give it (`crate::dim_fill`).
     fn dimension(&mut self, body: &RecordBody) -> Result<(), DxfError> {
         let point = |x: Option<f64>, y: Option<f64>| Some(Point2::new(x?, y?));
         let (p10, p11) = (point(body.x0, body.y0), point(body.x1, body.y1));
@@ -1932,6 +1939,10 @@ impl<'a> Reader<'a> {
             self.report.count_unsupported(INVALID);
             return Ok(());
         }
+        // A fill its style has is the style's, reported there.
+        if dim_fill::in_extended_data(&body.extended).is_some_and(dim_fill::fills) {
+            self.report.count_unsupported(dim_fill::DIMENSION);
+        }
         let mut pending = body.pending();
         pending.dim_style = body.description.clone();
         self.push(Entity::Dimension(dimension), pending)
@@ -1982,7 +1993,8 @@ impl<'a> Reader<'a> {
     /// size (41), text gap (147), extension offset (42) and overshoot (44),
     /// decimals (271), and the suffix
     /// (DIMPOST, 3, where `<>` stands for the value). A value a dimension
-    /// cannot be drawn by is reported and the default stands.
+    /// cannot be drawn by is reported and the default stands; so is a fill
+    /// behind the text (DIMTFILL, 69), which the drawing does not hold.
     fn table_dim_style(&mut self, body: &RecordBody) -> Result<(), DxfError> {
         let Some(name) = body.name.as_deref().filter(|name| check_name(name).is_ok()) else {
             self.report.count_unsupported(BAD_DIM_STYLE_NAME);
@@ -2058,6 +2070,12 @@ impl<'a> Reader<'a> {
         }
         if dropped {
             self.report.count_unsupported(BAD_DIM_STYLE);
+        }
+        let fill = body
+            .dim_text_fill
+            .or_else(|| dim_fill::in_extended_data(&body.extended));
+        if fill.is_some_and(dim_fill::fills) {
+            self.report.count_unsupported(dim_fill::STYLE);
         }
         self.tables
             .add_dim_style(style)
@@ -3478,6 +3496,8 @@ struct RecordBody {
     /// The groups of the object embedded in the record (101, #625), whose
     /// codes have meanings of their own.
     embedded: Vec<(i32, String)>,
+    /// A DIMENSION's or a DIMSTYLE's extended data (1000 and up), in order.
+    extended: Vec<(i32, String)>,
     /// Group 90 of an MTEXT: what is drawn behind it and round it, bit by
     /// bit.
     background: i64,
@@ -3551,6 +3571,8 @@ struct RecordBody {
     dim_gap: Option<f64>,
     dim_linear_factor: Option<f64>,
     dim_decimals: Option<i64>,
+    /// Group 69 of a dimension style: the fill behind its text, DIMTFILL.
+    dim_text_fill: Option<i64>,
     /// Group 43: an LWPOLYLINE's constant width, which is dropped; a
     /// reference's Z scale, which a plane does without.
     /// Group 5 and group 340 (#205): the record's handle, and a LEADER's
@@ -3714,7 +3736,11 @@ impl RecordBody {
             22 => self.view_center_y = Some(real(group)?),
             45 => self.view_height = Some(real(group)?),
             68 => self.status = group.value.trim().parse().ok(),
-            69 => self.viewport_number = group.value.trim().parse().ok(),
+            // DIMTFILL in a DIMSTYLE, a VIEWPORT's number in one.
+            69 => {
+                self.viewport_number = group.value.trim().parse().ok();
+                self.dim_text_fill = self.viewport_number;
+            }
             90 => self.viewport_flags = group.value.trim().parse().ok(),
             420 => self.true_color = group.value.parse::<i64>().ok(),
             49 => self.elements.push(real(group)?),

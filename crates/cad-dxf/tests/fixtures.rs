@@ -3936,3 +3936,67 @@ fn whether_image_frames_are_shown_is_kept() {
     // Shown, with no image, the file has none of it.
     assert!(!export(&Drawing::new()).contains("RASTERVARIABLES"));
 }
+
+/// What is drawn behind the words of a dimension or a multileader is not
+/// held, and said (§24.2): of a style that has it, once, whatever is drawn
+/// by it; of a dimension whose own override gives it one; of a multileader.
+/// The flags every writer puts down at zero lose nothing.
+#[test]
+fn a_fill_behind_a_dimensions_or_a_multileaders_text_is_reported() {
+    let import = load("valid", "ezdxf-r2010-text-fills.dxf").unwrap();
+    let report = &import.report;
+    assert_eq!((report.dimensions, report.mleaders), (4, 3));
+    let expected = [
+        ("(DIMENSION text background)", 1),
+        ("(DIMSTYLE text background)", 2),
+        ("(MULTILEADER text background)", 2),
+    ];
+    for (key, count) in expected {
+        assert_eq!(report.unsupported.get(key), Some(&count), "{key}");
+        assert!(report.losses().iter().any(|line| line.contains(key)));
+    }
+    // What the drawing holds of it is written, and read again, without one.
+    let text = export(&import.drawing);
+    let again = cad_dxf::import(text.as_bytes()).unwrap();
+    assert!(!again.report.has_unsupported_content());
+    assert_eq!(export(&again.drawing), text, "export → import → export");
+}
+
+/// Before R2007 a style has no DIMTFILL: AutoCAD keeps it as extended data,
+/// of the style and of the dimension that overrides it.
+#[test]
+fn a_fill_kept_as_extended_data_is_reported() {
+    let import = load("valid", "ezdxf-r2000-text-fills.dxf").unwrap();
+    let report = &import.report;
+    assert_eq!(report.dimensions, 3);
+    for key in ["(DIMENSION text background)", "(DIMSTYLE text background)"] {
+        assert_eq!(report.unsupported.get(key), Some(&1), "{key}");
+    }
+}
+
+/// Only the fill flag (292) of a multileader's note is a fill: the canvas's
+/// colour chosen for one that is off (291), the frame round the text (292
+/// after the context data), and the flags of a note with no words are not.
+#[test]
+fn a_multileader_with_its_fill_off_reports_none() {
+    let source = fs::read_to_string(fixtures("valid").join("ezdxf-r2010-text-fills.dxf")).unwrap();
+    let count = |text: &str| {
+        let import = cad_dxf::import(text.as_bytes()).unwrap();
+        assert_eq!(import.report.mleaders, 3);
+        let reported = import.report.unsupported;
+        reported.get("(MULTILEADER text background)").copied()
+    };
+    let off = source.replace("\n292\n1\n173\n", "\n292\n0\n173\n");
+    assert_ne!(off, source);
+    assert!(
+        off.contains("\n291\n1\n292\n0\n173\n"),
+        "the colour is chosen"
+    );
+    assert_eq!(count(&off), None);
+    let framed = off.replace("\n292\n0\n 93\n", "\n292\n1\n 93\n");
+    assert_ne!(framed, off);
+    assert_eq!(count(&framed), None);
+    let wordless = source.replace("\n304\nwindow\n", "\n304\n\n");
+    assert_ne!(wordless, source);
+    assert_eq!(count(&wordless), Some(1), "the yellow one's");
+}

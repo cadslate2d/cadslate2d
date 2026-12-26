@@ -21,6 +21,7 @@ mod classes;
 mod crc;
 pub mod entities;
 mod error;
+mod extended;
 mod groups;
 pub mod header;
 mod import;
