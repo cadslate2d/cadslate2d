@@ -12,9 +12,10 @@
 //! as names, and the names are resolved — rows made for the undefined
 //! ones, and reported — once the whole file has been read.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use cad_core::{EntityId, LengthUnit, Point2, Vec2};
+use cad_core::tolerance::{LinearTolerance, ParametricTolerance};
+use cad_core::{Aabb, EntityId, LengthUnit, Point2, Vec2};
 use cad_document::{
     ArcEntity, AttributeDefinitionEntity, Axis, Block, BlockId, BlockReferenceEntity, BlockTable,
     CircleEntity, Color, Constraint, DimStyle, DimStyleId, DimensionEntity, Drawing, DrawingParts,
@@ -27,7 +28,7 @@ use cad_document::{
 };
 
 use crate::dim_fill;
-use crate::export::insunits_code;
+use crate::export::{VIEWPORT_ENABLED, insunits_code};
 use crate::properties::{
     LAYER_FROZEN, LAYER_LOCKED, LINETYPE_BY_BLOCK, LINETYPE_BY_LAYER, color_from_dxf,
     lineweight_from_dxf, pattern_from_dxf,
@@ -227,55 +228,39 @@ pub fn import_records(
     limits: &ImportLimits,
 ) -> Result<Import, DxfError> {
     let mut reader = Reader::new(Groups::new("", limits.max_value_bytes), limits);
-    for mut record in records {
-        // A value carries what a file does: an escape for each character
-        // its code page lacks — a DWG before R2007 writes them, as AutoCAD
-        // does — read as the character, as the file's text is (#428).
-        for (_, value) in &mut record.groups {
-            if let std::borrow::Cow::Owned(decoded) = unescaped(value, read_as_character) {
-                *value = decoded;
-            }
-        }
-        match record.section {
-            Section::Header => {
-                for (code, value) in &record.groups {
-                    reader.header_variable(
-                        &record.kind,
-                        Group {
-                            code: *code,
-                            value: trimmed(value),
-                            raw: value,
-                            line: 0,
-                        },
-                    );
-                }
-            }
-            // A class definition says nothing a drawing holds.
-            Section::Classes => {}
-            section => {
-                let context = match section {
-                    Section::Tables => RecordContext::Tables,
-                    Section::Blocks => RecordContext::Blocks,
-                    Section::Entities => RecordContext::Entities,
-                    _ => RecordContext::Objects,
-                };
-                let kind = Group {
-                    code: 0,
-                    value: &record.kind,
-                    raw: &record.kind,
-                    line: 0,
-                };
-                let mut groups = record.groups.iter().map(|(code, value)| Group {
-                    code: *code,
-                    value: trimmed(value),
-                    raw: value,
-                    line: 0,
-                });
-                reader.take_record(context, kind, || Ok(groups.next()))?;
-            }
-        }
+    for record in records {
+        reader.hand_over(record)?;
     }
     reader.finish()
+}
+
+/// The viewports among `records` that are their papers' own and no windows,
+/// by handle: those this reader leaves out of the drawing it makes of them,
+/// found by reading the sheets and no more. A writer of another format, which
+/// has to say in that format's way which they are, asks here rather than by a
+/// rule of its own: the number 1 is not enough to say it, nor is another
+/// number to deny it (#631).
+///
+/// A record that cannot be read says nothing.
+pub fn papers_own_viewports(records: &[Record]) -> HashSet<u64> {
+    let limits = ImportLimits::default();
+    let mut reader = Reader::new(Groups::new("", limits.max_value_bytes), &limits);
+    let of_a_sheet = |record: &&Record| match record.section {
+        Section::Header => record.kind == ANOTHER_PROGRAMS,
+        Section::Classes => false,
+        Section::Tables => record.kind == "BLOCK_RECORD",
+        Section::Blocks => matches!(record.kind.as_str(), "BLOCK" | "VIEWPORT" | "ENDBLK"),
+        Section::Entities => record.kind == "VIEWPORT",
+        Section::Objects => record.kind == "LAYOUT",
+    };
+    for record in records.iter().filter(of_a_sheet) {
+        let _ = reader.hand_over(record.clone());
+    }
+    reader.layouts();
+    let handles = reader.papers_own.iter();
+    handles
+        .filter_map(|handle| u64::from_str_radix(handle, 16).ok())
+        .collect()
 }
 
 /// Imports an ASCII DXF file into a fresh drawing with an empty history.
@@ -514,6 +499,10 @@ struct Pending {
     dropped: bool,
     /// Group 67: the entity is in paper space (#191).
     paper: bool,
+    /// Group 69: a viewport's number, 1 for the paper's own (#631).
+    viewport_number: Option<i64>,
+    /// Group 90: a viewport's status, bit by bit.
+    viewport_flags: Option<i64>,
     /// Group 5: the record's own handle, by which a leader names its
     /// note (#205).
     handle: Option<String>,
@@ -536,6 +525,8 @@ impl Default for Pending {
             mleader_style: None,
             dropped: false,
             paper: false,
+            viewport_number: None,
+            viewport_flags: None,
             handle: None,
             annotation: None,
             image_def: None,
@@ -546,6 +537,9 @@ impl Default for Pending {
 /// The header variables the drawing has settings for.
 #[derive(Debug, Default)]
 struct Header {
+    /// `$ACADMAINTVER` is there, which every program that writes layouts
+    /// writes but ours: a viewport numbered 1 is the paper's own (#631).
+    of_another_program: bool,
     current_layer: Option<String>,
     current_dim_style: Option<String>,
     /// `$TEXTSTYLE`: the style new texts take, by name (#221).
@@ -605,6 +599,21 @@ struct BlockBuilder {
 
 /// A layout's entities as read, before their names are resolved.
 type PaperEntities = Vec<(Entity, Pending)>;
+
+/// The code under which a LAYOUT record of another reader's gives the
+/// viewport the file names as the paper's own, by its handle: a DWG of
+/// release 2000 names it, a DXF gives it the number 1 (69), and has no code
+/// here (#631). No file has a negative code, and this one never reaches a
+/// drawing.
+pub const OWN_VIEWPORT: i32 = -331;
+
+/// The header variable every program that writes layouts gives but this one.
+const ANOTHER_PROGRAMS: &str = "$ACADMAINTVER";
+
+/// The same for the first viewport on a paper, where the file does not name
+/// the paper's own but the program that wrote it puts it first. It is the
+/// paper's own when it looks it.
+pub const FIRST_VIEWPORT: i32 = -332;
 
 /// A paper-space block (#191): the entities of a layout, read like the
 /// drawing's own, and the records the drawing has no entity for, kept as
@@ -841,6 +850,8 @@ struct Reader<'a> {
     /// `*Paper_Space` also takes what the ENTITIES section flags as paper
     /// (67), as R12 and some writers put the active layout there.
     paper_blocks: Vec<PaperBlock>,
+    /// The handles of the viewports left out as their papers' own.
+    papers_own: Vec<String>,
     /// LAYOUT objects as the file held them.
     layouts: Vec<Vec<RawGroup>>,
     /// Block record handles to their names, to pair a layout with its block.
@@ -1009,6 +1020,7 @@ impl<'a> Reader<'a> {
             open_block: None,
             total: 0,
             paper_blocks: Vec::new(),
+            papers_own: Vec::new(),
             layouts: Vec::new(),
             block_record_names: HashMap::new(),
             group_records: Vec::new(),
@@ -1080,6 +1092,7 @@ impl<'a> Reader<'a> {
                         self.declare_unit(code);
                     }
                 }
+                (ANOTHER_PROGRAMS, _) => self.header.of_another_program = true,
                 ("$CLAYER", 8) => self.header.current_layer = Some(group.value.to_owned()),
                 ("$DIMSTYLE", 2) => self.header.current_dim_style = Some(group.value.to_owned()),
                 ("$TEXTSTYLE", 7) => {
@@ -2555,7 +2568,14 @@ impl<'a> Reader<'a> {
     fn layouts(&mut self) -> Vec<(Layout, PaperEntities)> {
         let mut kept: Vec<(i64, Layout, PaperEntities)> = Vec::new();
         let mut paper_blocks = std::mem::take(&mut self.paper_blocks);
-        for groups in std::mem::take(&mut self.layouts) {
+        // Whether the file numbers the viewport of a paper itself 1, as
+        // another program does the one on screen.
+        let numbers_them = self.header.of_another_program
+            && paper_blocks
+                .iter()
+                .flat_map(|block| &block.entities)
+                .any(|(_, pending)| pending.viewport_number == Some(1));
+        for mut groups in std::mem::take(&mut self.layouts) {
             // The AcDbLayout subclass holds the name (1), the tab order
             // (71), and the block record (330); the plot settings before
             // it hold a 1 of their own.
@@ -2604,21 +2624,30 @@ impl<'a> Reader<'a> {
             let at = paper_blocks
                 .iter()
                 .position(|block| block.name.eq_ignore_ascii_case(&block_name));
-            let block = at.map(|at| paper_blocks.remove(at)).unwrap_or_default();
+            let mut block = at.map(|at| paper_blocks.remove(at)).unwrap_or_default();
             let order = after(71).and_then(|v| v.parse().ok()).unwrap_or(0);
-            kept.push((
-                order,
-                Layout {
-                    name,
-                    paper_size: None,
-                    plot: None,
-                    kept: placed_by_its_origin(groups),
-                    block_record_handle,
-                    block_name,
-                    kept_entities: block.kept,
-                },
-                block.entities,
-            ));
+            let own = after(OWN_VIEWPORT).map(|handle| handle.to_uppercase());
+            let first = after(FIRST_VIEWPORT).map(|handle| handle.to_uppercase());
+            let active = after(331).map(|handle| handle.to_uppercase());
+            groups.retain(|(code, _)| !matches!(*code, OWN_VIEWPORT | FIRST_VIEWPORT));
+            let layout = Layout {
+                name,
+                paper_size: None,
+                plot: None,
+                kept: placed_by_its_origin(groups),
+                block_record_handle,
+                block_name,
+                kept_entities: block.kept,
+            };
+            let paper = PaperView {
+                own,
+                first,
+                active: active.filter(|_| numbers_them),
+                sheet: layout.sheet(),
+                printed: layout.printable_area(),
+            };
+            self.leave_out_the_papers_own_viewport(&mut block.entities, Some(&paper));
+            kept.push((order, layout, block.entities));
         }
         kept.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.name.cmp(&b.1.name)));
         let mut layouts: Vec<(Layout, PaperEntities)> = kept
@@ -2628,7 +2657,8 @@ impl<'a> Reader<'a> {
         // A paper block no LAYOUT object names — an R12 file's, or a
         // file without an OBJECTS section — is a layout of its own when
         // something is on it, named like a writer would name it.
-        for block in paper_blocks {
+        for mut block in paper_blocks {
+            self.leave_out_the_papers_own_viewport(&mut block.entities, None);
             if block.entities.is_empty() && block.kept.is_empty() {
                 continue;
             }
@@ -2654,6 +2684,57 @@ impl<'a> Reader<'a> {
             ));
         }
         layouts
+    }
+
+    /// Takes out the viewport through which a paper is itself seen, which
+    /// programs write first and number 1 (69), and which is no window on
+    /// it (#631).
+    ///
+    /// One the file names so, by that number or in a DWG's way
+    /// ([`OWN_VIEWPORT`]), is so whatever it shows: the paper may have been
+    /// zoomed in on, or left half off the screen.
+    ///
+    /// Not every file names it: a DWG has no numbers, a DXF may number the
+    /// viewports of a sheet not on screen 0, and one of ours to 0.4.0 wrote
+    /// no such viewport and numbered its windows from 1. One numbered 1
+    /// there, or one whose place says it is the paper's
+    /// ([`PaperView::is_where_its_own_is`]), is so when it shows the paper at
+    /// itself — the point at its centre its own, at one to one — and has the
+    /// status every viewport has ([`VIEWPORT_ENABLED`]) but those of our
+    /// versions that wrote none for the paper. One that lacks either, and
+    /// one nothing in the file says is the paper's, is a window, and kept.
+    fn leave_out_the_papers_own_viewport(
+        &mut self,
+        entities: &mut PaperEntities,
+        paper: Option<&PaperView>,
+    ) {
+        let viewports: Vec<OnPaper> = entities
+            .iter()
+            .enumerate()
+            .filter_map(|(at, (entity, pending))| match entity {
+                Entity::Viewport(viewport) => Some((at, *viewport, pending)),
+                _ => None,
+            })
+            .collect();
+        let numbered = viewports
+            .iter()
+            .find(|(.., pending)| pending.viewport_number == Some(1));
+        let looks_it =
+            |(_, viewport, pending): &&OnPaper| looks_its_own(viewport, pending.viewport_flags);
+        let numbered_so =
+            numbered.filter(|on_paper| self.header.of_another_program || looks_it(on_paper));
+        let named = paper.and_then(|paper| of_handle(&viewports, paper.own.as_deref()?));
+        let own = numbered_so.or(named).or_else(|| {
+            let placed = paper.filter(|_| numbered.is_none());
+            placed
+                .and_then(|paper| paper.is_where_its_own_is(&viewports))
+                .filter(looks_it)
+        });
+        if let Some(at) = own.map(|(at, ..)| *at) {
+            let (_, pending) = entities.remove(at);
+            self.papers_own.extend(pending.handle);
+            self.report.viewports -= 1;
+        }
     }
 
     /// A GROUP object as a group (#214): its name from its dictionary
@@ -3019,6 +3100,57 @@ impl<'a> Reader<'a> {
         drawing.import_orders(orders);
     }
 
+    /// Takes a record of another front end's.
+    fn hand_over(&mut self, mut record: Record) -> Result<(), DxfError> {
+        // A value carries what a file does: an escape for each character
+        // its code page lacks — a DWG before R2007 writes them, as AutoCAD
+        // does — read as the character, as the file's text is (#428).
+        for (_, value) in &mut record.groups {
+            if let std::borrow::Cow::Owned(decoded) = unescaped(value, read_as_character) {
+                *value = decoded;
+            }
+        }
+        match record.section {
+            Section::Header => {
+                for (code, value) in &record.groups {
+                    self.header_variable(
+                        &record.kind,
+                        Group {
+                            code: *code,
+                            value: trimmed(value),
+                            raw: value,
+                            line: 0,
+                        },
+                    );
+                }
+            }
+            // A class definition says nothing a drawing holds.
+            Section::Classes => {}
+            section => {
+                let context = match section {
+                    Section::Tables => RecordContext::Tables,
+                    Section::Blocks => RecordContext::Blocks,
+                    Section::Entities => RecordContext::Entities,
+                    _ => RecordContext::Objects,
+                };
+                let kind = Group {
+                    code: 0,
+                    value: &record.kind,
+                    raw: &record.kind,
+                    line: 0,
+                };
+                let mut groups = record.groups.iter().map(|(code, value)| Group {
+                    code: *code,
+                    value: trimmed(value),
+                    raw: value,
+                    line: 0,
+                });
+                self.take_record(context, kind, || Ok(groups.next()))?;
+            }
+        }
+        Ok(())
+    }
+
     fn finish(mut self) -> Result<Import, DxfError> {
         // The multileader styles first: the multileaders name them.
         let mleader_styles = self.mleader_styles()?;
@@ -3267,6 +3399,88 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// What a LAYOUT says of the viewports on its paper, where none has a
+/// number to say it (#631).
+struct PaperView {
+    /// The one the file names as the paper's own ([`OWN_VIEWPORT`]).
+    own: Option<String>,
+    /// The first, where its writer puts the paper's own ([`FIRST_VIEWPORT`]).
+    first: Option<String>,
+    /// The active one (331), in a DXF that numbers another sheet's own 1:
+    /// the last worked in, a window as likely as the paper's own.
+    active: Option<String>,
+    /// The whole sheet, and its printable area.
+    sheet: Aabb,
+    printed: Aabb,
+}
+
+/// A viewport on a paper: its place among the paper's entities, itself, and
+/// what its record says.
+type OnPaper<'a> = (usize, ViewportEntity, &'a Pending);
+
+/// The viewport of a handle.
+fn of_handle<'a>(viewports: &'a [OnPaper<'a>], handle: &str) -> Option<&'a OnPaper<'a>> {
+    viewports
+        .iter()
+        .find(|(.., pending)| pending.handle.as_deref() == Some(handle))
+}
+
+impl PaperView {
+    /// Which of the viewports on the paper is where the paper's own is, no
+    /// name saying it: the first, where the file's writer puts it there or,
+    /// in a DXF that numbers one 1 on another sheet, where they are numbered
+    /// 0, as on a sheet not on screen, and the layout names one of them as
+    /// active. Where the file says neither, none is: a window may be the
+    /// first on its sheet, and lie and look exactly as the paper's own does.
+    ///
+    /// It is so only when it lies over all of the paper, as the paper's own
+    /// does.
+    fn is_where_its_own_is<'a>(&self, viewports: &'a [OnPaper<'a>]) -> Option<&'a OnPaper<'a>> {
+        let own = match (&self.first, &self.active) {
+            (Some(first), _) => of_handle(viewports, first),
+            (None, Some(active)) => of_handle(viewports, active)
+                .and(viewports.first())
+                .filter(|(.., pending)| pending.viewport_number == Some(0)),
+            (None, None) => None,
+        }?;
+        self.covers_the_sheet(&own.1).then_some(own)
+    }
+
+    /// Whether a viewport covers the sheet: its centre where the paper is
+    /// printed on, and its frame around the whole sheet, margins and all.
+    /// Some writers lay their paper's own as the plotter holds the paper,
+    /// not as the sheet is seen.
+    fn covers_the_sheet(&self, viewport: &ViewportEntity) -> bool {
+        let (sheet, printed) = (self.sheet, self.printed);
+        let slack = LinearTolerance::DEFAULT.around(&sheet.corners()).value();
+        let (low, centre, high) = (printed.min(), viewport.center, printed.max());
+        let within = |low: f64, at: f64, high: f64| low + slack < at && at < high - slack;
+        let centred = within(low.x, centre.x, high.x) && within(low.y, centre.y, high.y);
+        let size = sheet.max() - sheet.min();
+        let turned = sheet.min() + Vec2::new(size.y, size.x);
+        let frame = viewport.frame().expanded(slack);
+        centred
+            && [sheet.max(), turned]
+                .iter()
+                .any(|corner| frame.contains(&Aabb::from_points(sheet.min(), *corner)))
+    }
+}
+
+/// Whether a viewport looks as a paper's own does: it shows the paper at
+/// itself, and has the status bit ours of windows alone have not.
+fn looks_its_own(viewport: &ViewportEntity, status: Option<i64>) -> bool {
+    shows_the_paper_at_itself(viewport) && status.is_some_and(|flags| flags & VIEWPORT_ENABLED != 0)
+}
+
+/// Whether a viewport shows the paper it is on where it is: the point at
+/// its centre its own, at one to one.
+fn shows_the_paper_at_itself(viewport: &ViewportEntity) -> bool {
+    LinearTolerance::DEFAULT
+        .around(&[viewport.center, viewport.view_center])
+        .coincident(viewport.center, viewport.view_center)
+        && ParametricTolerance::DEFAULT.eq(viewport.scale, 1.0)
+}
+
 /// Whether a LAYOUT is one a version of this program to 0.4.0 wrote for a
 /// layout made in it: no plotter's name (2), margins of 7.5 and 20, and
 /// limits from the origin, which no other program puts together.
@@ -3432,6 +3646,8 @@ struct RecordBody {
     view_center_y: Option<f64>,
     view_height: Option<f64>,
     status: Option<i64>,
+    viewport_number: Option<i64>,
+    viewport_flags: Option<i64>,
 }
 
 impl RecordBody {
@@ -3508,7 +3724,6 @@ impl RecordBody {
             147 => self.dim_gap = Some(real(group)?),
             144 => self.dim_linear_factor = Some(real(group)?),
             271 => self.dim_decimals = group.value.parse().ok(),
-            69 => self.dim_text_fill = group.value.parse().ok(),
             66 => self.follow = group.value.trim() != "0",
             70 => self.flags = group.value.parse().unwrap_or(0),
             210 => self.normal[0] = Some(real(group)?),
@@ -3568,6 +3783,12 @@ impl RecordBody {
             22 => self.view_center_y = Some(real(group)?),
             45 => self.view_height = Some(real(group)?),
             68 => self.status = group.value.trim().parse().ok(),
+            // DIMTFILL in a DIMSTYLE, a VIEWPORT's number in one.
+            69 => {
+                self.viewport_number = group.value.trim().parse().ok();
+                self.dim_text_fill = self.viewport_number;
+            }
+            90 => self.viewport_flags = group.value.trim().parse().ok(),
             420 => self.true_color = group.value.parse::<i64>().ok(),
             49 => self.elements.push(real(group)?),
             74 => self.has_shapes |= group.value.parse::<i64>().unwrap_or(0) != 0,
@@ -3607,6 +3828,8 @@ impl RecordBody {
         Pending {
             handle: self.handle.clone(),
             annotation: self.annotation.clone(),
+            viewport_number: self.viewport_number,
+            viewport_flags: self.viewport_flags,
             image_def: None,
             layer: self.layer.clone().unwrap_or_else(|| Layer::ZERO.to_owned()),
             color: color.unwrap_or(Color::ByLayer),

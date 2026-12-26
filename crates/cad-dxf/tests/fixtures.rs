@@ -860,6 +860,218 @@ fn a_layouts_plot_settings_are_read_changed_and_written_back() {
     assert_eq!(export(&back.drawing), text, "stable on the second pass");
 }
 
+/// The viewports of the layout named `name`.
+fn windows(drawing: &Drawing, name: &str) -> Vec<ViewportEntity> {
+    let (id, _) = drawing
+        .layouts()
+        .iter()
+        .find(|(_, row)| row.name == name)
+        .unwrap();
+    drawing
+        .shown_in(id)
+        .filter_map(|(_, entity)| match entity {
+            Entity::Viewport(viewport) => Some(*viewport),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The numbers (69) of the viewports in a file, in its order.
+fn viewport_numbers(text: &str) -> Vec<&str> {
+    text.split("\n  0\nVIEWPORT\n")
+        .skip(1)
+        .map(|record| {
+            let (_, rest) = record.split_once("\n 69\n").expect("a number");
+            rest.lines().next().unwrap().trim()
+        })
+        .collect()
+}
+
+/// #631: the viewport another program numbers 1 is the paper's own and no
+/// window on it; ours writes one too, and numbers the windows from 2.
+#[test]
+fn the_papers_own_viewport_is_no_window_and_is_written_before_them() {
+    let import = load("valid", "ezdxf-r2010-layouts.dxf").unwrap();
+    let drawing = &import.drawing;
+    assert_eq!(import.report.viewports, 1);
+    assert!(windows(drawing, "Landscape").is_empty());
+    assert!(windows(drawing, "Letter").is_empty());
+    let window = windows(drawing, "Bordered");
+    assert_eq!(window.len(), 1);
+    assert_eq!((window[0].width, window[0].height), (300.0, 200.0));
+    assert_eq!(window[0].view_center, Point2::new(500.0, 250.0));
+
+    // Each paper has its own, the two with no windows as well, which its
+    // LAYOUT names as active (331).
+    let text = export(drawing);
+    assert_eq!(viewport_numbers(&text), ["1", "1", "1", "2"]);
+    assert_eq!(active_viewports(&text), papers_own_viewports(&text));
+    let back = cad_dxf::import(text.as_bytes()).unwrap().drawing;
+    assert_eq!(windows(&back, "Bordered"), window);
+
+    // Zoomed in on the paper, another program's is still its own.
+    let source = fs::read_to_string(fixtures("valid").join("ezdxf-r2010-layouts.dxf")).unwrap();
+    let zoomed = source.replace("\n 12\n200.0\n", "\n 12\n150.0\n");
+    assert_ne!(zoomed, source);
+    let zoomed = cad_dxf::import(zoomed.as_bytes()).unwrap().drawing;
+    assert_eq!(windows(&zoomed, "Bordered"), window);
+}
+
+/// #631: in a file that numbers the paper on screen's own 1, a sheet that
+/// was not on screen may have its viewports numbered 0, as AutoCAD writes
+/// them. The first there is still the paper's own, unless it does not show
+/// the paper at itself or has not the status all have, or its LAYOUT names no
+/// viewport of the sheet, or it does not lie over the whole of the paper,
+/// whatever else is on it. In a file that numbers none 1, nothing says that
+/// any is, and all are kept.
+#[test]
+fn the_papers_own_viewport_is_the_first_where_a_sheet_off_screen_numbers_them_0() {
+    let source = fs::read_to_string(fixtures("valid").join("ezdxf-r2010-layouts.dxf")).unwrap();
+    let windows_of = |text: &str| {
+        let drawing = cad_dxf::import(text.as_bytes()).unwrap().drawing;
+        ["Landscape", "Letter", "Bordered"].map(|sheet| windows(&drawing, sheet).len())
+    };
+    // `Landscape` was on screen.
+    let (others, on_screen) = source.rsplit_once("\n 69\n1\n").unwrap();
+    let others = others
+        .replace("\n 69\n1\n", "\n 69\n0\n")
+        .replace("\n 69\n3\n", "\n 69\n0\n");
+    let unnumbered = format!("{others}\n 69\n1\n{on_screen}");
+    assert_eq!(viewport_numbers(&unnumbered), ["0", "0", "0", "1"]);
+    assert_eq!(windows_of(&unnumbered), [0, 0, 1]);
+    let none_numbered = unnumbered.replace("\n 69\n1\n", "\n 69\n0\n");
+    assert_eq!(windows_of(&none_numbered), [1, 1, 2]);
+    let elsewhere = unnumbered.replace("\n 12\n200.0\n", "\n 12\n150.0\n");
+    assert_eq!(windows_of(&elsewhere), [0, 0, 2]);
+    let without_status = unnumbered.replace("\n 90\n557088\n", "\n 90\n0\n");
+    assert_eq!(windows_of(&without_status), [0, 1, 2]);
+
+    let actives = active_viewports(&source);
+    assert_eq!(actives.len(), 3);
+    let mut unnamed = unnumbered.clone();
+    for active in actives {
+        unnamed = unnamed.replace(&format!("\n331\n{active}\n"), "\n331\n0\n");
+    }
+    assert_ne!(unnamed, unnumbered);
+    assert_eq!(windows_of(&unnamed), [0, 1, 2]);
+    // `Letter`'s, moved whole to the corner of its paper.
+    let at_the_corner = unnumbered
+        .replace("\n 10\n5.0\n 20\n4.0\n", "\n 10\n0.0\n 20\n0.0\n")
+        .replace("\n 12\n5.0\n 22\n4.0\n", "\n 12\n0.0\n 22\n0.0\n");
+    assert_ne!(at_the_corner, unnumbered);
+    assert_eq!(windows_of(&at_the_corner), [0, 1, 1]);
+    // `Bordered`'s, over what is printed of its paper and no more, as a
+    // window fitted to it is. There is another on that sheet.
+    let (before, own) = unnumbered
+        .split_once("\n 40\n462.00000000000006\n")
+        .unwrap();
+    // Its frame's height, and its view's.
+    let own = own.replacen("\n326.70000000000005\n", "\n277.0\n", 2);
+    let fitted = format!(
+        "{before}\n 40\n400.0\n 41\n{}",
+        own.trim_start_matches(" 41\n")
+    );
+    assert_ne!(fitted, unnumbered);
+    assert_eq!(windows_of(&fitted), [0, 0, 2]);
+}
+
+/// #631: an earlier version numbered its windows from 1. They are windows
+/// still, even one that shows the model at itself, as `SHEETLAYOUT` makes
+/// at 1:1.
+#[test]
+fn a_window_an_earlier_version_numbered_1_is_still_a_window() {
+    let path = fixtures("valid").join("cadslate-0.4.0-layouts.dxf");
+    let source = fs::read_to_string(path).unwrap();
+    assert_eq!(viewport_numbers(&source), ["1"]);
+    let drawing = cad_dxf::import(source.as_bytes()).unwrap().drawing;
+    let window = windows(&drawing, "Sheet");
+    assert_eq!(window.len(), 1);
+    assert_eq!(window[0].center, Point2::new(210.0, 148.5));
+
+    let at_itself = source
+        .replace("\n 12\n500.0\n 22\n250.0\n", "\n 12\n210.0\n 22\n148.5\n")
+        .replace("\n 45\n1000.0\n", "\n 45\n200.0\n");
+    assert_ne!(at_itself, source);
+    let drawing = cad_dxf::import(at_itself.as_bytes()).unwrap().drawing;
+    let window = windows(&drawing, "Sheet");
+    assert_eq!(window.len(), 1);
+    assert_eq!(
+        (window[0].view_center, window[0].scale),
+        (window[0].center, 1.0)
+    );
+    // Written now, it is the second, and read back it is there.
+    let text = export(&drawing);
+    assert_eq!(viewport_numbers(&text), ["1", "2", "1"]);
+    let back = cad_dxf::import(text.as_bytes()).unwrap().drawing;
+    assert_eq!(windows(&back, "Sheet"), window);
+
+    // So is one on a layout that version read from another program's file,
+    // whose margins are not the ones it wrote on its own: nothing in the
+    // file says the window is the paper's.
+    let imported = at_itself.replace("\n 40\n7.5\n 41\n20.0\n", "\n 40\n10.0\n 41\n10.0\n");
+    assert_ne!(imported, at_itself);
+    let import = cad_dxf::import(imported.as_bytes()).unwrap();
+    assert_eq!(windows(&import.drawing, "Sheet"), window);
+    assert_eq!(import.report.viewports, 1);
+}
+
+/// The handles of the viewports numbered 1 in a file, in its order.
+fn papers_own_viewports(text: &str) -> Vec<&str> {
+    text.split("\n  0\nVIEWPORT\n  5\n")
+        .skip(1)
+        .filter(|record| record.split_once("\n 69\n").unwrap().1.starts_with("1\n"))
+        .map(|record| record.lines().next().unwrap())
+        .collect()
+}
+
+/// The active viewport (331) of each LAYOUT in a file that names one.
+fn active_viewports(text: &str) -> Vec<&str> {
+    text.split("\n  0\nLAYOUT\n")
+        .skip(1)
+        .filter_map(|record| {
+            let record = record.split("\n  0\n").next().unwrap();
+            let (_, rest) = record.split_once("\n331\n")?;
+            rest.lines().next()
+        })
+        .collect()
+}
+
+/// #631: every paper has a viewport of its own, numbered 1 and named by its
+/// LAYOUT, with no window on it, with nothing on it, and in a drawing with
+/// no layout, whose file has an empty `Layout1`. Read back it is nothing.
+#[test]
+fn a_paper_with_no_windows_is_written_with_its_own_viewport() {
+    let line = |x: f64| LineEntity::new(Point2::ORIGIN, Point2::new(x, 0.0));
+    let mut titled = Drawing::from_entities([line(100.0).into()]);
+    let mut tx = titled.transaction();
+    let sheet = tx.add_layout(Layout::named("Title")).unwrap();
+    tx.insert_in(sheet, line(50.0)).unwrap();
+    tx.add_layout(Layout::named("Bare")).unwrap();
+    tx.commit();
+    let plain = Drawing::from_entities([line(100.0).into()]);
+    for (drawing, papers) in [(titled, 2), (plain, 1)] {
+        let text = export(&drawing);
+        assert_eq!(viewport_numbers(&text), vec!["1"; papers]);
+        let own = papers_own_viewports(&text);
+        assert_eq!(own.len(), papers);
+        assert_eq!(active_viewports(&text), own);
+        // Straight down, each coordinate said once: a reader may take the
+        // first of two.
+        let (_, record) = text.split_once("\n100\nAcDbViewport\n").unwrap();
+        let record = record.split("\n  0\n").next().unwrap();
+        assert!(record.contains("\n 16\n0.0\n 26\n0.0\n 36\n1.0\n"));
+        let mut codes: Vec<&str> = record.lines().step_by(2).collect();
+        let written = codes.len();
+        codes.sort_unstable();
+        codes.dedup();
+        assert_eq!(codes.len(), written, "a group written twice");
+        let back = cad_dxf::import(text.as_bytes()).unwrap();
+        assert_eq!(back.report.viewports, 0);
+        assert_eq!(back.drawing.len(), drawing.len());
+        assert_eq!(export(&back.drawing), text, "stable on the second pass");
+    }
+}
+
 /// Whether two areas are one, to a rounding of the units they were in.
 fn same_area(a: Aabb, b: Aabb) -> bool {
     a.min().distance_to(b.min()) < 1e-9 && a.max().distance_to(b.max()) < 1e-9

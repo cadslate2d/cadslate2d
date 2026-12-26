@@ -12,7 +12,7 @@
 //! and next, a block's first and last) are made here from the records'
 //! order.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use cad_core::Point2;
@@ -87,6 +87,26 @@ pub struct Names {
     pub ltype_byblock: u64,
     pub ltype_bylayer: u64,
     pub ltype_continuous: u64,
+    /// The viewports on each paper, by its block record, in order: each
+    /// one's handle, and whether it is the paper's own, as the DXF
+    /// reader finds it (`cad_dxf::papers_own_viewports`).
+    pub viewports: HashMap<u64, Vec<(u64, bool)>>,
+}
+
+impl Names {
+    /// The viewports a `LAYOUT` lists from R2004 on, its paper's own first,
+    /// as the reader takes the first to be (#631). None where none on the
+    /// paper is its own: the records may be another program's, and a window
+    /// at the head of the list would be read as the paper's.
+    pub fn listed_viewports(&self, block_record: u64) -> Vec<u64> {
+        let on_paper = self.viewports.get(&block_record);
+        let mut on_paper = on_paper.cloned().unwrap_or_default();
+        on_paper.sort_by_key(|(_, own)| !own);
+        if !on_paper.first().is_some_and(|(_, own)| *own) {
+            return Vec::new();
+        }
+        on_paper.into_iter().map(|(handle, _)| handle).collect()
+    }
 }
 
 /// The attributes an INSERT owns, in order, and the SEQEND: R2000 names
@@ -106,6 +126,8 @@ pub struct Placement {
     pub prev: u64,
     pub next: u64,
     pub owned: Option<Owned>,
+    /// A viewport's header (§20.4.71), in R2000.
+    pub viewport_header: u64,
 }
 
 /// What a block header needs of its definition (§20.4.52): the chain of
@@ -261,8 +283,19 @@ pub fn write_records(records: &[Record], version: Version) -> Result<Vec<u8>, Wr
             objects.push(tables::row(&table.name, &row.groups, handle, names, block)?);
         }
     }
-    if let Some(vx_control) = plan.vx_control {
-        objects.push(tables::viewport_entity_header_control(vx_control));
+    if let Some(control) = plan.vx_control {
+        let headers = &plan.vx_headers;
+        let handles: Vec<u64> = headers.iter().map(|header| header.handle).collect();
+        objects.push(tables::viewport_entity_header_control(control, &handles)?);
+        for header in headers {
+            objects.push(tables::viewport_entity_header(
+                header.handle,
+                control,
+                header.name,
+                header.viewport,
+                header.next,
+            ));
+        }
     }
 
     for (record, place) in &plan.entities {
@@ -312,6 +345,80 @@ struct Table<'a> {
     rows: Vec<&'a Record>,
 }
 
+/// A viewport entity header (§20.4.71): the paper's own viewport by name, a
+/// window by none.
+#[derive(Clone, Copy)]
+struct ViewportHeader {
+    handle: u64,
+    name: &'static str,
+    viewport: u64,
+    next: u64,
+}
+
+/// The headers of the viewports on these papers, from the handle `first` on,
+/// as AutoCAD writes those of the paper last on screen: one of no viewport,
+/// then each paper's in order.
+fn viewport_headers<'a>(
+    papers: impl IntoIterator<Item = &'a Vec<(u64, bool)>>,
+    first: u64,
+) -> Vec<ViewportHeader> {
+    let none = ViewportHeader {
+        handle: first,
+        name: "",
+        viewport: 0,
+        next: 0,
+    };
+    let mut headers = vec![none];
+    for on_paper in papers {
+        for (at, &(viewport, own)) in on_paper.iter().enumerate() {
+            let handle = first + headers.len() as u64;
+            let is_last = at + 1 == on_paper.len();
+            headers.push(ViewportHeader {
+                handle,
+                name: if own { crate::papers::OWN } else { "" },
+                viewport,
+                next: if is_last { 0 } else { handle + 1 },
+            });
+        }
+    }
+    headers
+}
+
+/// The viewports a DWG of these records is read to have for its papers' own,
+/// where it says this of each paper, by its block record: a viewport, and
+/// whether the file names it so ([`cad_dxf::OWN_VIEWPORT`]) or only puts it
+/// first ([`cad_dxf::FIRST_VIEWPORT`]).
+fn read_as_papers_own(
+    records: &[Record],
+    said: impl Fn(u64) -> Option<(i32, u64)>,
+) -> HashSet<u64> {
+    let mut unnumbered: Vec<Record> = records
+        .iter()
+        .filter(|record| record.section != Section::Header)
+        .filter(|record| {
+            let kinds = ["BLOCK_RECORD", "BLOCK", "ENDBLK", "VIEWPORT", "LAYOUT"];
+            kinds.contains(&record.kind.as_str())
+        })
+        .cloned()
+        .collect();
+    for record in &mut unnumbered {
+        let paper = Fields::new(&record.groups).subclass("AcDbLayout");
+        let said = paper.handle(330).and_then(&said);
+        match record.kind.as_str() {
+            "VIEWPORT" => record.groups.retain(|(code, _)| *code != 69),
+            "LAYOUT" => {
+                let codes = [cad_dxf::OWN_VIEWPORT, cad_dxf::FIRST_VIEWPORT];
+                record.groups.retain(|(code, _)| !codes.contains(code));
+                record
+                    .groups
+                    .extend(said.map(|(code, viewport)| (code, format!("{viewport:X}"))));
+            }
+            _ => {}
+        }
+    }
+    cad_dxf::papers_own_viewports(&unnumbered)
+}
+
 /// The records sorted into what the file is made of.
 struct Plan<'a> {
     header: HashMap<String, &'a [(i32, String)]>,
@@ -324,6 +431,8 @@ struct Plan<'a> {
     /// The viewport entity header control, an object only an R2000 DWG
     /// has: it takes the first free handle.
     vx_control: Option<u64>,
+    /// What it lists, of the handles after it.
+    vx_headers: Vec<ViewportHeader>,
     handseed: u64,
     root_dictionary: u64,
     root_entries: HashMap<String, u64>,
@@ -432,6 +541,7 @@ impl<'a> Plan<'a> {
             ltype_byblock: 0,
             ltype_bylayer: 0,
             ltype_continuous: 0,
+            viewports: HashMap::new(),
         };
         for (i, class) in classes.iter().enumerate() {
             names
@@ -485,6 +595,25 @@ impl<'a> Plan<'a> {
         names.ltype_byblock = names.linetypes.get("BYBLOCK").copied().unwrap_or(0);
         names.ltype_bylayer = names.linetypes.get("BYLAYER").copied().unwrap_or(0);
         names.ltype_continuous = names.linetypes.get("CONTINUOUS").copied().unwrap_or(0);
+
+        // A DXF has what is on the paper on screen among the entities, with
+        // the model's: here it goes into its block.
+        let on_screen = |record: &Record| {
+            let owner = Fields::new(&record.groups).handle(330);
+            names.paper_space != 0 && owner == Some(names.paper_space)
+        };
+        if let Some((_, members, _)) = block_defs.iter_mut().find(|(begin, ..)| on_screen(begin)) {
+            let mut is_there = false;
+            let (paper, model) = entity_records.into_iter().partition(|record| {
+                // What an entity owns follows it, and names it as its owner.
+                if !matches!(record.kind.as_str(), "ATTRIB" | "VERTEX" | "SEQEND") {
+                    is_there = on_screen(record);
+                }
+                is_there
+            });
+            members.extend::<Vec<&Record>>(paper);
+            entity_records = model;
+        }
 
         // The entities in each owner's order: the block definitions', then
         // the model's.
@@ -555,7 +684,7 @@ impl<'a> Plan<'a> {
                                     owner: handle,
                                     prev: if n == 0 { 0 } else { handles[n - 1] },
                                     next: handles.get(n + 1).copied().unwrap_or(0),
-                                    owned: None,
+                                    ..Placement::default()
                                 },
                             ));
                         }
@@ -654,11 +783,82 @@ impl<'a> Plan<'a> {
             .and_then(|g| Fields::new(g).handle(5))
             .unwrap_or(0)
             .max(max_handle + 1);
-        let (vx_control, handseed) = if version == Version::R2000 {
-            (Some(seed), seed + 1)
-        } else {
-            (None, seed)
+        let own = cad_dxf::papers_own_viewports(records);
+        for (record, place) in &entities {
+            if record.kind == "VIEWPORT" {
+                let handle = Fields::new(&record.groups).handle(5).unwrap_or(0);
+                let is_own = own.contains(&handle);
+                let paper = names.viewports.entry(place.owner).or_default();
+                paper.push((handle, is_own));
+            }
+        }
+        let own_of = |paper: u64| {
+            let mut on_paper = names.viewports.get(&paper)?.iter();
+            on_paper.find(|(_, own)| *own).map(|(handle, _)| *handle)
         };
+        let named = |paper: u64| own_of(paper).map(|own| (cad_dxf::OWN_VIEWPORT, own));
+        let first = |paper: u64| {
+            let (first, _) = names.viewports.get(&paper)?.first()?;
+            Some((cad_dxf::FIRST_VIEWPORT, *first))
+        };
+        // The papers whose viewports have headers in R2000, the one on screen
+        // before the others.
+        let mut listed: Vec<u64> = Vec::new();
+        if version == Version::R2000 && names.viewports.values().flatten().any(|(_, own)| *own) {
+            let mut papers: Vec<u64> = names.viewports.keys().copied().collect();
+            papers.sort_by_key(|paper| (*paper != names.paper_space, *paper));
+            // AutoCAD's has the one on screen alone, and that one is named
+            // says of the others that their first is their own. So has this,
+            // but for a paper of which that would say what is not so; and all
+            // are there where it would name none.
+            let by_place = read_as_papers_own(records, first);
+            let is_so = |paper: &u64| {
+                let mut on_paper = names.viewports[paper].iter();
+                on_paper.all(|(handle, own)| by_place.contains(handle) == *own)
+            };
+            listed.extend(
+                papers
+                    .iter()
+                    .filter(|p| **p == names.paper_space || !is_so(p)),
+            );
+            if !listed.iter().any(|paper| own_of(*paper).is_some()) {
+                listed = papers;
+            }
+        }
+        // What the reader will make of it is what it made of the records, or
+        // they are not written: a sheet would open with a window it has not,
+        // or without one it has.
+        let read = read_as_papers_own(records, |paper| {
+            if version != Version::R2000 || listed.contains(&paper) {
+                named(paper)
+            } else {
+                first(paper).filter(|_| !listed.is_empty())
+            }
+        });
+        if read != own {
+            return Err(WriteError::new(
+                "VIEWPORT",
+                "a paper's own viewport, on a paper that is no LAYOUT's",
+            ));
+        }
+        let vx_control = (version == Version::R2000).then_some(seed);
+        let vx_headers = if listed.is_empty() {
+            Vec::new()
+        } else {
+            viewport_headers(listed.iter().map(|paper| &names.viewports[paper]), seed + 1)
+        };
+        let header_of: HashMap<u64, u64> = vx_headers
+            .iter()
+            .map(|header| (header.viewport, header.handle))
+            .collect();
+        for (record, place) in &mut entities {
+            if record.kind == "VIEWPORT" {
+                let viewport = Fields::new(&record.groups).handle(5);
+                let header = viewport.and_then(|viewport| header_of.get(&viewport));
+                place.viewport_header = header.copied().unwrap_or(0);
+            }
+        }
+        let handseed = seed + u64::from(vx_control.is_some()) + vx_headers.len() as u64;
         Ok(Self {
             header,
             classes,
@@ -668,6 +868,7 @@ impl<'a> Plan<'a> {
             blocks,
             names,
             vx_control,
+            vx_headers,
             handseed,
             root_dictionary,
             root_entries,
@@ -776,7 +977,17 @@ impl<'a> Plan<'a> {
         }
         if let Some(vx_control) = self.vx_control {
             out.insert("VIEWPORT_ENTITY_HEADER_CONTROL", handle(3, vx_control));
-            out.insert("CURRENT_VIEWPORT_ENTITY_HEADER", handle(5, 0));
+            let on_paper = self.names.viewports.get(&self.names.paper_space);
+            let on_screen = |viewport: u64| {
+                let mut on_paper = on_paper.into_iter().flatten();
+                on_paper.any(|(handle, _)| *handle == viewport)
+            };
+            let own = self
+                .vx_headers
+                .iter()
+                .find(|header| !header.name.is_empty() && on_screen(header.viewport));
+            let own = own.map_or(0, |header| header.handle);
+            out.insert("CURRENT_VIEWPORT_ENTITY_HEADER", handle(5, own));
         }
         out.insert("DICTIONARY_NAMED_OBJECTS", handle(3, self.root_dictionary));
         let entry = |name: &str| self.root_entries.get(name).copied().unwrap_or(0);

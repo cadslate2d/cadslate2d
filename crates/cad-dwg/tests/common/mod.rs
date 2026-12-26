@@ -11,7 +11,9 @@ pub fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// Every valid DWG fixture with the DXF it was written from.
+/// Every valid DWG fixture with the DXF it was written from: not the
+/// crafted ones, nor those an earlier version of ours saved, nor those made
+/// in acadrust, which have none.
 pub fn pairs() -> Vec<(String, Vec<u8>, Vec<u8>)> {
     let dir = root().join("test-data/dwg/valid");
     let mut files: Vec<PathBuf> = fs::read_dir(&dir)
@@ -19,8 +21,12 @@ pub fn pairs() -> Vec<(String, Vec<u8>, Vec<u8>)> {
         .map(|e| e.unwrap().path())
         .filter(|p| p.extension().is_some_and(|e| e == "dwg"))
         .filter(|p| {
-            !p.file_name()
-                .is_some_and(|n| n.to_string_lossy().starts_with("crafted-"))
+            !p.file_name().is_some_and(|n| {
+                let name = n.to_string_lossy();
+                ["crafted-", "cadslate-", "acadrust-"]
+                    .iter()
+                    .any(|prefix| name.starts_with(prefix))
+            })
         })
         .collect();
     files.sort();

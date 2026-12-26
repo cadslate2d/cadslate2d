@@ -608,6 +608,142 @@ fn a_multileader_keeps_its_properties_group_and_space_s_draw_order() {
     }
 }
 
+/// #631: a DWG has no viewport numbers, and a file of ours says all the same
+/// which is the paper's own. The window after it is kept, even one that lies
+/// over the whole sheet and shows the model at itself, as `SHEETLAYOUT` makes
+/// at 1:1.
+#[test]
+fn a_window_that_shows_the_model_at_itself_is_kept_in_every_version() {
+    use cad_core::Point2;
+    use cad_document::{Layout, LineEntity, ViewportEntity};
+    let mut drawing = Drawing::from_entities([Entity::Line(LineEntity::new(
+        Point2::new(0.0, 0.0),
+        Point2::new(100.0, 0.0),
+    ))]);
+    let center = Point2::new(210.0, 148.5);
+    let window = ViewportEntity::new(center, 420.0, 297.0, center, 1.0);
+    let mut tx = drawing.transaction();
+    let sheet = tx.add_layout(Layout::named("Sheet")).unwrap();
+    tx.insert_in(sheet, window).unwrap();
+    tx.commit();
+    for version in VERSIONS {
+        let bytes = cad_dwg::export(&drawing, version).unwrap();
+        let back = cad_dwg::import(&bytes).unwrap().drawing;
+        let (id, _) = back
+            .layouts()
+            .iter()
+            .find(|(_, row)| row.name == "Sheet")
+            .unwrap();
+        let shown: Vec<&Entity> = back.shown_in(id).map(|(_, entity)| entity).collect();
+        assert_eq!(shown, [&Entity::Viewport(window)], "{version:?}");
+    }
+}
+
+/// #631: an R2000 file says which viewport is the paper's own as AutoCAD's
+/// does, in the viewport entity headers of the paper last on screen: one of
+/// no viewport, then the paper's own, named 1, then the windows, named
+/// nothing. A drawing with no layout has a paper's own there too, and another
+/// sheet, whose first viewport is its own and looks it, is not there.
+#[test]
+fn an_r2000_file_names_its_papers_own_viewport() {
+    use cad_core::Point2;
+    use cad_document::{Layout, ViewportEntity};
+    use cad_dwg::objects::types;
+    let headers = |drawing: &Drawing| -> Vec<String> {
+        let bytes = cad_dwg::export(drawing, Version::R2000).unwrap();
+        let file = cad_dwg::File::open(&bytes).unwrap();
+        let mut names = Vec::new();
+        for object in file.objects().map(Result::unwrap) {
+            if object.type_code == types::VIEWPORT_ENTITY_HEADER {
+                let (_, mut streams) = file.open_object(&object).unwrap();
+                file.object_common(&mut streams, &object).unwrap();
+                names.push(streams.text(file.limits()).unwrap());
+            }
+        }
+        names
+    };
+    let mut drawing = Drawing::default();
+    assert_eq!(headers(&drawing), ["", "1"]);
+    let mut tx = drawing.transaction();
+    let sheet = tx.add_layout(Layout::named("Sheet")).unwrap();
+    for x in [100.0, 200.0] {
+        let center = Point2::new(x, 100.0);
+        let window = ViewportEntity::new(center, 80.0, 60.0, Point2::ORIGIN, 1.0);
+        tx.insert_in(sheet, window).unwrap();
+    }
+    tx.commit();
+    assert_eq!(headers(&drawing), ["", "1", "", ""]);
+    let mut tx = drawing.transaction();
+    let other = tx.add_layout(Layout::named("Other")).unwrap();
+    let window = ViewportEntity::new(Point2::ORIGIN, 80.0, 60.0, Point2::ORIGIN, 1.0);
+    tx.insert_in(other, window).unwrap();
+    tx.commit();
+    assert_eq!(headers(&drawing), ["", "1", "", ""]);
+}
+
+/// #631: the table of an R2000 file's viewport headers says how many it lists
+/// in sixteen bits. As many as fit are all there to another reader, which
+/// goes by that table; one more is refused rather than counted wrong.
+#[test]
+fn an_r2000_file_lists_as_many_viewport_headers_as_it_can_count_and_no_more() {
+    use cad_core::Point2;
+    use cad_document::{Layout, ViewportEntity};
+    let mut drawing = Drawing::default();
+    let mut tx = drawing.transaction();
+    let sheet = tx.add_layout(Layout::named("Sheet")).unwrap();
+    let window = ViewportEntity::new(Point2::ORIGIN, 80.0, 60.0, Point2::ORIGIN, 1.0);
+    tx.insert_in(sheet, window).unwrap();
+    tx.commit();
+    let mut records = cad_dxf::export_records(&drawing);
+    let window = records.iter().rposition(|r| r.kind == "VIEWPORT").unwrap();
+    // The table lists a header of no viewport, the paper's own, and this one.
+    let more: Vec<_> = (3..32_767)
+        .map(|n| with_handle(&records[window], 0xF_0000 + n))
+        .collect();
+    records.splice(window..window, more);
+    let bytes = cad_dwg::write_records(&records, Version::R2000).unwrap();
+    let read = acadrust::DwgReader::from_stream(Cursor::new(bytes))
+        .read()
+        .unwrap();
+    let listed = &read.vx_control_entries;
+    assert_eq!(listed.len(), 32_767);
+    let first = listed[0].value();
+    let mut in_order = (first..).zip(listed);
+    assert!(in_order.all(|(at, header)| header.value() == at));
+
+    records.insert(window, with_handle(&records[window], 0xF_FFFF));
+    let error = cad_dwg::write_records(&records, Version::R2000).unwrap_err();
+    assert_eq!(error.kind, "VIEWPORT", "{error}");
+}
+
+/// The same of a table whose rows a file counts in sixteen bits, as it does
+/// its registered applications.
+#[test]
+fn a_table_of_more_rows_than_a_file_can_count_is_refused() {
+    let mut records = cad_dxf::export_records(&Drawing::default());
+    let row = records.iter().position(|r| r.kind == "APPID").unwrap();
+    let more = |rows: i64| (1..rows).map(|n| with_handle(&records[row], 0xF_0000 + n));
+    let [fits, over]: [Vec<_>; 2] = [32_767, 32_768].map(|rows| more(rows).collect());
+    let mut with = |rows: Vec<cad_dxf::Record>| {
+        let count = rows.len();
+        records.splice(row..row, rows);
+        let written = cad_dwg::write_records(&records, Version::R2000);
+        records.drain(row..row + count);
+        written
+    };
+    assert!(with(fits).is_ok());
+    let error = with(over).unwrap_err();
+    assert_eq!(error.kind, "APPID", "{error}");
+}
+
+/// A record like another, under a handle of its own.
+fn with_handle(record: &cad_dxf::Record, handle: i64) -> cad_dxf::Record {
+    let mut record = record.clone();
+    let own = record.groups.iter_mut().find(|(code, _)| *code == 5);
+    own.unwrap().1 = format!("{handle:X}");
+    record
+}
+
 /// ADR-0042 §4: this writer does not carry images yet. A drawing with one
 /// is written without it — the file still opens — and the loss is named
 /// before the export.

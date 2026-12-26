@@ -12,6 +12,7 @@ use crate::bits::Color;
 use crate::entities::{self, Decoded, LinetypeRef};
 use crate::groups::Groups;
 use crate::objects::{RawObject, fixed_type_is_entity, types};
+use crate::papers::{self, Writer};
 use crate::records::{self, ObjectRecord};
 use crate::tables::{self, BlockHeader, Row};
 use crate::{DwgError, File, ImportLimits};
@@ -67,6 +68,9 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
     let mut objects: Vec<ObjectRecord> = Vec::new();
     let mut book_colors: HashMap<u64, Color> = HashMap::new();
     let mut unreadable: Vec<String> = Vec::new();
+    // The viewports with a header in an R2000 file, and whether it names
+    // each its paper's own.
+    let mut with_headers: HashMap<u64, bool> = HashMap::new();
     // The dimensions and dimension styles with extended data, where they lie
     // in the file, and the applications whose data on them is read, by their
     // handles. Whose the data is shows only once every object has been met,
@@ -170,6 +174,16 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
                 &common,
                 handle,
             )),
+            (types::VIEWPORT_ENTITY_HEADER, _) => {
+                papers::viewport_entity_header(file, &mut streams, &common, handle).map(
+                    |(name, viewport)| {
+                        if viewport != 0 {
+                            with_headers.insert(viewport, name == papers::OWN);
+                        }
+                        None
+                    },
+                )
+            }
             (_, Some("DBCOLOR")) => tables::book_color(file, &mut streams).map(|color| {
                 book_colors.insert(handle, color);
                 None
@@ -467,6 +481,7 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
         };
     let model_handle = header.handle("BLOCK_RECORD_MODEL_SPACE").map(|h| h.value);
     let mut model_entities: Vec<u64> = Vec::new();
+    let mut viewports_on: HashMap<u64, Vec<u64>> = HashMap::new();
     for block in &blocks {
         let members = chain(
             block.first.map(|h| h.resolve(block.handle)),
@@ -482,6 +497,11 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
             model_entities = members;
             continue;
         }
+        let viewports = members.iter().copied().filter(|handle| {
+            let entity = entities.get(handle);
+            entity.is_some_and(|entity| entity.kind == "VIEWPORT")
+        });
+        viewports_on.insert(block.handle, viewports.collect());
         let mut groups = Groups::default();
         groups.text(2, &block.name);
         groups.int(
@@ -520,8 +540,36 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
             with_owned(&mut out, Section::Entities, *handle, &mut placed);
         }
     }
-    // The objects, the views among the tables.
-    for object in objects {
+    // The objects, the views among the tables. Each LAYOUT names its paper's
+    // own viewport where the file does: in R2000 by its header, from R2004 on
+    // by the list of a LAYOUT of ours. Else it says which is first, where the
+    // program that wrote the file is one that puts its paper's own there: one
+    // that names any on a paper, or AutoCAD.
+    let named_on_a_paper = viewports_on
+        .values()
+        .flatten()
+        .any(|viewport| with_headers.get(viewport) == Some(&true));
+    let writer = Writer::of(file);
+    for mut object in objects {
+        if object.kind == "LAYOUT" {
+            let groups = &mut object.groups;
+            let listed = groups.take_handle(cad_dxf::FIRST_VIEWPORT);
+            let paper = groups.last_handle(330).unwrap_or(0);
+            let viewports = viewports_on.get(&paper).map_or(&[][..], Vec::as_slice);
+            let named = viewports
+                .iter()
+                .find(|v| with_headers.get(v) == Some(&true));
+            // Headers say all there is to say of the paper they are of.
+            let has_headers = viewports.iter().any(|v| with_headers.contains_key(v));
+            let ours = listed.filter(|_| writer == Writer::Ours);
+            let own_first = (named_on_a_paper && !has_headers) || writer == Writer::AutoCad;
+            let first = listed.or(viewports.first().copied()).filter(|_| own_first);
+            if let Some(own) = named.copied().or(ours) {
+                groups.handle(cad_dxf::OWN_VIEWPORT, own);
+            } else if let Some(first) = first {
+                groups.handle(cad_dxf::FIRST_VIEWPORT, first);
+            }
+        }
         let section = if object.kind == "VIEW" {
             Section::Tables
         } else {

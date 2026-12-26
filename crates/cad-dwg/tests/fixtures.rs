@@ -694,6 +694,7 @@ fn the_matrix_names_only_tests_and_fixtures_that_exist() {
         "src/classes.rs",
         "src/extended.rs",
         "src/header.rs",
+        "src/papers.rs",
         "src/records.rs",
         "src/write/objects.rs",
         "src/write/lz77.rs",

@@ -11,7 +11,7 @@ The writer's output is not a fixture: `crates/cad-dwg/tests/writer.rs` writes ev
 
 ## valid/
 
-Every valid fixture is written by an independent writer, acadrust 0.6.5, from a DXF fixture under [`test-data/dxf/valid/`](../dxf/README.md), in the three versions, by `crates/cad-dwg/examples/fixtures.rs`:
+Every valid fixture but those named below is written by an independent writer, acadrust 0.6.5, from a DXF fixture under [`test-data/dxf/valid/`](../dxf/README.md), in the three versions, by `crates/cad-dwg/examples/fixtures.rs`:
 
 ```bash
 cargo run -p cad-dwg --example fixtures -- minimal-line ezdxf-r2010-mixed-content
@@ -35,7 +35,19 @@ The source goes through this project's own DXF reader and writer first, so that 
 | `ezdxf-r2010-dimension-chains.dxf`, `ezdxf-r2010-ordinate-dimensions.dxf` | `DIMENSION` of every kind: linear, aligned, angular, radius, diameter, ordinate; with text overrides and the blocks they own. |
 | `ezdxf-r2010-leaders.dxf`, `ezdxf-r2010-multileaders.dxf` | `LEADER`s; `MULTILEADER`s with text and with a block, and their `MLEADERSTYLE`s (`AC1018` and `AC1021` hold the styles; `AC1015` predates them, and the writer leaves a style's block scale at 1). |
 | `layouts.dxf` | Two layouts, each with a line on its paper, and a `VIEWPORT` on the first. The writer names both paper blocks `*Paper_Space`; the reader names the second `*Paper_Space0`, as AutoCAD does. |
+| `ezdxf-r2010-layouts.dxf` | Three sheets, each with a viewport of its own, `Bordered` with a window on the model besides, which its `LAYOUT` names as the active viewport: saved while the model was worked on through it (#631, [ADR-0044](../../docs/adr/0044-where-a-layouts-paper-lies.md)). acadrust does not say which are the papers' own, so they are kept as windows. Written with acadrust 0.6.9. |
 | `ezdxf-r2010-named-views.dxf`, `ezdxf-r2010-groups.dxf`, `ezdxf-r2010-layer-states.dxf` | `VIEW` rows; `GROUP`s named and unnamed; `ACAD_LAYERSTATES` `XRECORD`s. |
+
+Six sheets are made in acadrust 0.6.9 and written by it, by the same example, with no DXF source and nothing of this project in between: what another writer says of the viewports it puts on a paper, which is not which of them is the paper's own, so each opens with all of them (#631, [ADR-0044](../../docs/adr/0044-where-a-layouts-paper-lies.md)). Each is in the three versions, with one line in the model:
+
+| File | What it covers |
+| --- | --- |
+| `acadrust-window-unlisted` | The only window on `Layout1`, as `Viewport::new()` makes it — at the origin, showing the model there at 1:1 — put in the layout's block: the `LAYOUT` names no viewport. |
+| `acadrust-window-alone` | The same window put on the layout, whose list it heads and whose active viewport it is. |
+| `acadrust-two-windows` | That one, and a second window after it: neither is the paper's own. |
+| `acadrust-window-over-the-sheet` | The only window on `Layout1`, a sheet of A3 with no margins: its frame the whole sheet, showing at 1:1 the part of the model that lies as the sheet does. Nothing but what the file does not say tells it from a paper's own. |
+| `acadrust-paper-alone` | A sheet of A3 with the viewport `add_layout` gives it, the paper's own, laid over the paper; no window. |
+| `acadrust-paper-and-window` | The same with a window, which is the active one. |
 
 Two sources are written a second time with what AutoCAD writes and acadrust does not of itself, by a name ending in `.autocad` (`fixtures -- ezdxf-r2010-mtext.autocad`), through acadrust 0.6.9, in `AC1018` and `AC1021`, which is where these came in. They make the same drawing as their source, but for what the table says they lose:
 
@@ -51,6 +63,12 @@ Three fixtures are crafted from `ezdxf-r2010-draw-order.AC1015.dwg` by rewriting
 | `crafted-proxy-entity.AC1015.dwg` | The `WIPEOUT` entity's type rewritten to `0x1F2`, a proxy entity: reported by its kind, never guessed at. |
 | `crafted-unknown-class.AC1015.dwg` | The same entity's type rewritten to 999, a class the drawing does not define: reported, never guessed at. |
 | `crafted-mline-entity.AC1015.dwg` | The same entity's type rewritten to `0x2F`, an `MLINE`, a fixed type this crate does not decode: reported as `MLINE` (#314). |
+
+Three were saved by this program's own version 0.4.0 (commit 2122439), which a later one cannot write again; not to be regenerated:
+
+| File | What it covers |
+| --- | --- |
+| `cadslate-0.4.0-window-at-itself.AC1015.dwg`, `….AC1018.dwg`, `….AC1021.dwg` | `ezdxf-r2010-layouts.dxf` opened in that version, every viewport it read erased, and one window drawn on `Bordered` that shows the model at itself, at 1:1. That version wrote no viewport for the paper, so the first on the sheet is a window (#631, [ADR-0044](../../docs/adr/0044-where-a-layouts-paper-lies.md)). |
 
 ## malformed/
 

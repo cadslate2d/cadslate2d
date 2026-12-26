@@ -64,7 +64,7 @@ pub fn control(
     if long_count {
         w.data.bl(listed.len() as i32);
     } else {
-        w.data.bs(listed.len() as i16);
+        w.data.bs(short_count(name, listed.len())?);
     }
     if name == "DIMSTYLE" {
         w.data.rc(0); // no more handles
@@ -87,17 +87,55 @@ pub fn control(
     Ok(w.finish())
 }
 
-/// The viewport entity header control (§20.4.70), empty: R2000 files
-/// carry one.
-pub fn viewport_entity_header_control(handle: u64) -> ObjectBytes {
+/// How many entries a control object lists, where the file has a signed
+/// sixteen bits for it (a BS). One that lists more would say another number,
+/// or none, before all of them.
+fn short_count(kind: &str, count: usize) -> Result<i16, WriteError> {
+    i16::try_from(count)
+        .map_err(|_| WriteError::new(kind, "more than the 32767 this release of a DWG can list"))
+}
+
+/// The viewport entity header control (§20.4.70), which R2000 files carry,
+/// with its headers.
+pub fn viewport_entity_header_control(
+    handle: u64,
+    headers: &[u64],
+) -> Result<ObjectBytes, WriteError> {
+    let count = short_count("VIEWPORT", headers.len())?;
     let mut w = ObjectWriter::new(
         types::VIEWPORT_ENTITY_HEADER_CONTROL,
         handle,
         crate::Version::R2000,
     );
     w.object_common(0);
-    w.data.bs(0);
+    w.data.bs(count);
     w.object_handles(0, 0);
+    for header in headers {
+        w.handles.handle(2, *header);
+    }
+    Ok(w.finish())
+}
+
+/// A viewport entity header (§20.4.71), as AutoCAD writes one: of
+/// `viewport` under `name`, with the header after it.
+pub fn viewport_entity_header(
+    handle: u64,
+    control: u64,
+    name: &str,
+    viewport: u64,
+    next: u64,
+) -> ObjectBytes {
+    let mut w = ObjectWriter::new(types::VIEWPORT_ENTITY_HEADER, handle, crate::Version::R2000);
+    w.object_common(0);
+    w.text(name);
+    w.data.bit(1); // the 64 flag
+    w.data.bs(0); // no xref
+    w.data.bit(0);
+    w.data.bit(1); // on
+    w.object_handles(control, 0);
+    w.handles.handle(5, 0);
+    w.handles.handle(4, viewport);
+    w.handles.handle(5, next);
     w.finish()
 }
 
