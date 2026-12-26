@@ -39,6 +39,8 @@ fn as_autocad(doc: &mut CadDocument) {
     for entity in doc.entities_mut() {
         let common = entity.common_mut();
         if matches!(common.color, Color::Index(_)) {
+            // The entity gets the nearest index and the `DBCOLOR` the colour.
+            common.color = Color::from_rgb(226, 144, 0);
             common.color_name = Some("DIC COLOR GUIDE(R)$DIC 7".to_owned());
         }
         if let EntityType::MText(text) = entity {

@@ -52,6 +52,14 @@ pub fn color_groups(groups: &mut Groups, color: Color, off: bool) {
     }
 }
 
+/// A `DBCOLOR`'s colour, positioned after the object's common data: a CMC,
+/// which has the colour's names too.
+pub fn book_color(file: &File<'_>, streams: &mut Streams<'_>) -> Result<Color, DwgError> {
+    streams
+        .data
+        .cmc(streams.strings.as_mut(), file.version(), file.limits())
+}
+
 /// A row decoded: its DXF kind, its groups, and the handles the record
 /// names, resolved later.
 #[derive(Clone, Debug, PartialEq)]

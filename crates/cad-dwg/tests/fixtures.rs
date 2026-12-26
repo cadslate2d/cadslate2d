@@ -283,6 +283,90 @@ fn a_multiline_texts_background_is_reported() {
     }
 }
 
+/// The colours of a file's entities as the drawing has them, in order.
+fn colours(import: &cad_dwg::Import) -> Vec<cad_document::Color> {
+    let records = import.drawing.records();
+    records.map(|(_, record)| record.properties.color).collect()
+}
+
+/// An entity's colour book colour is in the `DBCOLOR` it names, and that is
+/// the colour it opens with: a true colour as any other is, the nearest index
+/// and reported, so the warning before a save has it too (DESIGN §24.2). The
+/// same line with a colour of the palette loses nothing.
+#[test]
+fn a_colour_book_colour_is_its_own_and_reported() {
+    use cad_document::{Color, nearest_index};
+    for version in ["AC1018", "AC1021"] {
+        let import =
+            |name: &str| cad_dwg::import(&fixture(&format!("{name}.{version}.dwg"))).unwrap();
+        let booked = import("ezdxf-r2010-mixed-content.autocad");
+        let plain = import("ezdxf-r2010-mixed-content");
+        let own = Color::Index(nearest_index([226, 144, 0]));
+        let expected: Vec<Color> = colours(&plain)
+            .into_iter()
+            .map(|c| if c == Color::Index(3) { own } else { c })
+            .collect();
+        assert!(expected.contains(&own), "{version}");
+        assert_eq!(colours(&booked), expected, "{version}");
+        assert_eq!(booked.report.with_dropped_properties, 1, "{version}");
+        assert!(booked.report.has_unsupported_content(), "{version}");
+        let losses = booked.report.losses();
+        assert!(
+            losses
+                .iter()
+                .any(|line| line.contains("dropped from 1 entity")),
+            "{losses:?}"
+        );
+        assert_eq!(plain.report.with_dropped_properties, 0, "{version}");
+        assert!(!plain.report.has_unsupported_content(), "{version}");
+    }
+}
+
+/// Where a `DBCOLOR` has an index the entity has that index, whole. Where
+/// it has no colour, or the reference names another object, the entity keeps
+/// the index beside it, and that this may not be its colour is reported,
+/// once for each.
+#[test]
+fn a_colour_book_colour_the_file_has_not_is_reported() {
+    use acadrust::entities::{EntityType, Line};
+    use acadrust::objects::{BookColor, ObjectType};
+    use acadrust::types::{Color as Theirs, Vector3};
+    use acadrust::{CadDocument, DwgWriter, DxfVersion};
+    use cad_document::Color;
+    const KEY: &str = "(DWG-COLOUR-BOOK-COLOUR)";
+    let line = |index: u8| {
+        let mut line = Line::from_points(Vector3::ZERO, Vector3::new(f64::from(index), 1.0, 0.0));
+        line.common.color = Theirs::Index(index);
+        line
+    };
+    let mut doc = CadDocument::new();
+    let mut named = line(5);
+    named.common.color_name = Some("BOOK$COLOUR".to_owned());
+    doc.add_entity(EntityType::Line(named)).unwrap();
+    let mut empty = BookColor::new();
+    empty.handle = doc.allocate_handle();
+    empty.owner = doc.header.named_objects_dict_handle;
+    let references = [empty.handle, doc.header.named_objects_dict_handle];
+    let empty = ObjectType::BookColor(empty);
+    doc.objects.insert(references[0], empty);
+    for (index, reference) in [6, 7].into_iter().zip(references) {
+        let mut lost = line(index);
+        lost.common.color_book_handle = Some(reference);
+        doc.add_entity(EntityType::Line(lost)).unwrap();
+    }
+    for version in [DxfVersion::AC1018, DxfVersion::AC1021] {
+        let mut doc = doc.clone();
+        doc.version = version;
+        let bytes = DwgWriter::write_to_vec(&doc).unwrap();
+        let import = cad_dwg::import(&bytes).unwrap();
+        assert_eq!(colours(&import), [5, 6, 7].map(Color::Index), "{version:?}");
+        assert_eq!(import.report.with_dropped_properties, 0, "{version:?}");
+        assert_eq!(import.report.unsupported.get(KEY), Some(&2), "{version:?}");
+        let losses = import.report.losses();
+        assert!(losses.iter().any(|line| line.contains(KEY)), "{losses:?}");
+    }
+}
+
 #[test]
 fn the_header_variables_of_every_fixture_name_the_spaces_and_the_current_layer() {
     for (name, bytes) in each("valid") {

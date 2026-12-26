@@ -10,7 +10,7 @@
 
 use cad_core::Point2;
 
-use crate::bits::BitReader;
+use crate::bits::{BitReader, Color};
 use crate::groups::Groups;
 use crate::objects::{EntityCommon, RawObject, Streams, types};
 use crate::tables::{color_groups, lineweight_code};
@@ -42,6 +42,10 @@ pub struct Decoded {
     /// R2000: the next entity of the owner's chain.
     pub next: Option<u64>,
     pub layer: u64,
+    /// A colour book colour's `DBCOLOR`, which has the colour itself:
+    /// `groups` has only the index nearest it, until
+    /// [`Decoded::take_book_color`].
+    pub color_book: Option<u64>,
     pub linetype: LinetypeRef,
     pub text_style: Option<u64>,
     pub block: Option<u64>,
@@ -72,6 +76,7 @@ impl Decoded {
             owner: None,
             next: None,
             layer: 0,
+            color_book: None,
             linetype: LinetypeRef::ByLayer,
             text_style: None,
             block: None,
@@ -83,6 +88,25 @@ impl Decoded {
             has_seqend: false,
             undecoded: false,
         }
+    }
+
+    /// Gives an entity whose colour is a colour book's the colour its
+    /// `DBCOLOR` has, a true colour or an index, as groups like any other
+    /// entity's. False when that object has neither, or is not there: the
+    /// index beside the reference stands, and the colour is lost.
+    pub(crate) fn take_book_color(&mut self, book: Option<Color>) -> bool {
+        let Some(color) = book.filter(|c| c.rgb.is_some() || (1..=255).contains(&c.index)) else {
+            return false;
+        };
+        let mut groups = Groups::default();
+        color_groups(&mut groups, color, false);
+        // In the place of the index, after the handle: the index beside a
+        // true colour is not read.
+        let common = &self.groups.0[..self.common];
+        let old = usize::from(common.get(1).is_some_and(|(code, _)| *code == 62));
+        self.common = self.common - old + groups.0.len();
+        self.groups.0.splice(1..=old, groups.0);
+        true
     }
 }
 
@@ -167,6 +191,7 @@ pub fn decode(
         });
     }
     out.layer = handles.layer.resolve(object.handle);
+    out.color_book = handles.color_book.map(|h| h.resolve(object.handle));
     out.linetype = match common.ltype_flags {
         1 => LinetypeRef::ByBlock,
         2 => LinetypeRef::Continuous,

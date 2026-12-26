@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 use cad_dxf::{Record, Section};
 
+use crate::bits::Color;
 use crate::entities::{self, Decoded, LinetypeRef};
 use crate::groups::Groups;
 use crate::objects::{fixed_type_is_entity, types};
@@ -21,6 +22,9 @@ pub type Import = cad_dxf::Import;
 /// Report keys for what a DWG carries that no record can say.
 const UNREADABLE: &str = "(unreadable-dwg-object)";
 const MISSING: &str = "(dwg-object-missing-from-file)";
+/// An entity whose colour is a colour book's, where the file has not the
+/// colour: it has the index beside the reference, the nearest one.
+const COLOUR_BOOK: &str = "(dwg-colour-book-colour)";
 /// A drawing before R2007 whose strings are in a code page this reader has
 /// no table for, holding characters beyond ASCII: read as Windows-1252,
 /// they may not be the characters written (#399).
@@ -61,6 +65,7 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
     let mut entities: HashMap<u64, Decoded> = HashMap::new();
     let mut order: Vec<u64> = Vec::new();
     let mut objects: Vec<ObjectRecord> = Vec::new();
+    let mut book_colors: HashMap<u64, Color> = HashMap::new();
     let mut unreadable: Vec<String> = Vec::new();
 
     for object in file.objects() {
@@ -156,6 +161,10 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
                 &common,
                 handle,
             )),
+            (_, Some("DBCOLOR")) => tables::book_color(file, &mut streams).map(|color| {
+                book_colors.insert(handle, color);
+                None
+            }),
             (types::VIEW, _) => keep(records::view(file, &mut streams, &common, handle)),
             (types::LAYER, _) => tables::layer(file, &mut streams, &common, handle).map(Some),
             (types::LTYPE, _) => tables::linetype(file, &mut streams, &common, handle).map(Some),
@@ -178,6 +187,21 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
             Ok(Some(row)) => rows.push(row),
             Ok(None) => {}
             Err(_) => unreadable.push(UNREADABLE.to_owned()),
+        }
+    }
+
+    // The colours that are a colour book's, once every object is read. A
+    // vertex and a SEQEND are drawn in their polyline's.
+    for handle in &order {
+        let Some(entity) = entities.get_mut(handle) else {
+            continue;
+        };
+        if let Some(book) = entity.color_book
+            && !entity.take_book_color(book_colors.get(&book).copied())
+            && !entity.undecoded
+            && !matches!(entity.kind.as_str(), "VERTEX" | "SEQEND")
+        {
+            unreadable.push(COLOUR_BOOK.to_owned());
         }
     }
 

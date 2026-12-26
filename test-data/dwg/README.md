@@ -37,12 +37,12 @@ The source goes through this project's own DXF reader and writer first, so that 
 | `layouts.dxf` | Two layouts, each with a line on its paper, and a `VIEWPORT` on the first. The writer names both paper blocks `*Paper_Space`; the reader names the second `*Paper_Space0`, as AutoCAD does. |
 | `ezdxf-r2010-named-views.dxf`, `ezdxf-r2010-groups.dxf`, `ezdxf-r2010-layer-states.dxf` | `VIEW` rows; `GROUP`s named and unnamed; `ACAD_LAYERSTATES` `XRECORD`s. |
 
-Two sources are written a second time with what AutoCAD writes and acadrust does not of itself, by a name ending in `.autocad` (`fixtures -- ezdxf-r2010-mtext.autocad`), through acadrust 0.6.9, in `AC1018` and `AC1021`, which is where these came in. They make the same drawing as their source:
+Two sources are written a second time with what AutoCAD writes and acadrust does not of itself, by a name ending in `.autocad` (`fixtures -- ezdxf-r2010-mtext.autocad`), through acadrust 0.6.9, in `AC1018` and `AC1021`, which is where these came in. They make the same drawing as their source, but for what the table says they lose:
 
 | Files | What they cover |
 | --- | --- |
-| `ezdxf-r2010-mixed-content.autocad.*.dwg` | Classes of maintenance version 329, more than a byte; layers and entities with a colour from a colour book, its names in the layer and its `DBCOLOR` by handle in the entity. |
-| `ezdxf-r2010-mtext.autocad.*.dwg` | The same classes and layers; `MTEXT` with a background, its scale 1.25. |
+| `ezdxf-r2010-mixed-content.autocad.*.dwg` | Classes of maintenance version 329, more than a byte; layers and entities with a colour from a colour book, its names in the layer; in the entity, the line that is green in the source, by the handle of a `DBCOLOR` that has the RGB value (226, 144, 0): it opens in the nearest index, and that is reported. |
+| `ezdxf-r2010-mtext.autocad.*.dwg` | The same classes and layers; `MTEXT` with a background, its scale 1.25, which is reported. |
 
 Three fixtures are crafted from `ezdxf-r2010-draw-order.AC1015.dwg` by rewriting one entity's type and its CRC (the `craft` tool of #313's working notes; the result is checked by the tests, not by hand):
 
