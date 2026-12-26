@@ -26,6 +26,7 @@ mod spline;
 mod text_codes;
 mod wipeout;
 
+pub use dim_fill::{keeps_text_fill, text_fill_groups};
 pub use error::DxfError;
 pub use export::{
     DrawingChanged, Export, code_page, export, export_bytes, export_records, unicode,

@@ -64,8 +64,8 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
     let mut objects: Vec<ObjectRecord> = Vec::new();
     let mut unreadable: Vec<String> = Vec::new();
     // The extended data the reader takes something from — a dimension's and
-    // a dimension style's — by their handles, and the applications' names
-    // by theirs.
+    // a dimension style's — by their handles, as the file's bytes, and the
+    // applications whose data it reads, by theirs.
     let mut extended: HashMap<u64, Vec<(Handle, Vec<u8>)>> = HashMap::new();
     let mut applications: HashMap<u64, String> = HashMap::new();
 
@@ -175,7 +175,9 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
             }
             (types::APPID, _) => {
                 // One with no name to be read says nothing of the drawing.
-                if let Ok(name) = tables::name(file, &mut streams) {
+                if let Ok(name) = tables::name(file, &mut streams)
+                    && cad_dxf::keeps_text_fill(&name)
+                {
                     applications.insert(handle, name);
                 }
                 Ok(None)
@@ -223,14 +225,18 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
         .collect();
     let name_of = |handle: u64| names.get(&handle).copied();
 
-    let extended_groups = |handle: u64| -> Vec<(i32, String)> {
+    // Any application may leave any amount of data on an object: another's
+    // is not read out, and of these only what the fill behind a dimension's
+    // text comes to is the record's.
+    let text_fill = |handle: u64| -> Vec<(i32, String)> {
         let data = extended.get(&handle).into_iter().flatten();
         data.filter_map(|(application, bytes)| {
             let name = applications.get(&application.resolve(handle))?;
-            Some(crate::extended::groups(name, bytes, file.version()).0)
+            let groups = crate::extended::groups(name, bytes, file.version());
+            Some(cad_dxf::text_fill_groups(&groups.0))
         })
-        .flatten()
-        .collect()
+        .find(|groups| !groups.is_empty())
+        .unwrap_or_default()
     };
 
     let mut out: Vec<Record> = Vec::new();
@@ -295,7 +301,7 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
         {
             groups.text(7, name);
         }
-        groups.0.extend(extended_groups(row.handle));
+        groups.0.extend(text_fill(row.handle));
         out.push(Record {
             section: Section::Tables,
             kind: row.kind.to_owned(),
@@ -370,7 +376,7 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
                 &decoded.groups.0[..]
             };
             groups.0.extend(own.iter().cloned());
-            groups.0.extend(extended_groups(decoded.handle));
+            groups.0.extend(text_fill(decoded.handle));
             out.push(Record {
                 section,
                 kind: decoded.kind.clone(),

@@ -17,6 +17,8 @@ pub(crate) const DIMENSION: &str = "(DIMENSION text background)";
 /// for the style, not for each dimension drawn by it.
 pub(crate) const STYLE: &str = "(DIMSTYLE text background)";
 
+/// The application whose extended data holds a dimension's overrides.
+const OVERRIDES: &str = "ACAD";
 /// The application whose extended data holds it before release 2007.
 const BEFORE_2007: &str = "ACAD_DSTYLE_DIMTEXT_FILL";
 
@@ -31,7 +33,7 @@ pub(crate) fn in_extended_data(data: &[(i32, String)]) -> Option<i64> {
     data.chunk_by(|_, next| next.0 != 1001)
         .find_map(|application| {
             let ((_, name), values) = application.split_first()?;
-            if name.eq_ignore_ascii_case("ACAD") {
+            if name.eq_ignore_ascii_case(OVERRIDES) {
                 let named = |(code, value): &(i32, String)| *code == 1000 && value == "DSTYLE";
                 let list = values.get(values.iter().position(named)? + 1..)?;
                 let list = list.strip_prefix(&[(1002, "{".to_owned())])?;
@@ -43,6 +45,28 @@ pub(crate) fn in_extended_data(data: &[(i32, String)]) -> Option<i64> {
                 None
             }
         })
+}
+
+/// Whether an application's extended data is where a fill behind a
+/// dimension's text may be: a reader of another format need take no other's.
+pub fn keeps_text_fill(application: &str) -> bool {
+    [OVERRIDES, BEFORE_2007]
+        .iter()
+        .any(|name| application.eq_ignore_ascii_case(name))
+}
+
+/// What one application's extended data says of the fill behind a
+/// dimension's text, as the fewest groups that say it: none where it fills
+/// nothing. The rest of the data is none of a record's.
+pub fn text_fill_groups(data: &[(i32, String)]) -> Vec<(i32, String)> {
+    let Some(value) = in_extended_data(data).filter(|&value| fills(value)) else {
+        return Vec::new();
+    };
+    vec![
+        (1001, BEFORE_2007.to_owned()),
+        (1070, "376".to_owned()),
+        (1070, value.to_string()),
+    ]
 }
 
 /// The value of the variable `code` names, in pairs of the two: a value
@@ -142,8 +166,22 @@ mod tests {
             (&[(1001, "ACAD_DSTYLE_DIMTEXT_FILL"), (1070, "376")], None),
         ];
         for (groups, expected) in cases {
-            assert_eq!(in_extended_data(&data(groups)), *expected, "{groups:?}");
+            let groups = data(groups);
+            assert_eq!(in_extended_data(&groups), *expected, "{groups:?}");
+            // Said again in the fewest groups, it is the same.
+            let fewest = text_fill_groups(&groups);
+            assert_eq!(in_extended_data(&fewest), *expected, "{groups:?}");
+            assert!(fewest.len() <= 3);
         }
+        let none = data(&[
+            (1001, "ACAD_DSTYLE_DIMTEXT_FILL"),
+            (1070, "376"),
+            (1070, "0"),
+        ]);
+        assert_eq!(in_extended_data(&none), Some(0));
+        assert!(text_fill_groups(&none).is_empty());
+        assert!(keeps_text_fill("acad") && keeps_text_fill("ACAD_DSTYLE_DIMTEXT_FILL"));
+        assert!(!keeps_text_fill("ACAD_DSTYLE_DIMJAG"));
         assert!(!fills(0) && fills(1) && fills(2) && !fills(-1));
     }
 }
