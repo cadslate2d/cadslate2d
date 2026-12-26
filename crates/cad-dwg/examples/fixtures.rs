@@ -10,11 +10,46 @@
 //! ```text
 //! cargo run -p cad-dwg --example fixtures -- minimal-line ezdxf-r2010-mixed-content
 //! ```
+//!
+//! A name ending in `.autocad` — `ezdxf-r2010-mtext.autocad` — is the same
+//! drawing with the values AutoCAD writes and acadrust does not of itself
+//! ([`as_autocad`]), from R2004, which is when they came.
 
 use std::io::Cursor;
 use std::path::Path;
 
-use acadrust::{DwgWriter, DxfReader, DxfVersion};
+use acadrust::{CadDocument, Color, DwgWriter, DxfReader, DxfVersion, EntityType};
+
+/// What drawings AutoCAD saved hold that made this crate misread them,
+/// none of it anything the drawing shows: class versions above a byte, an
+/// entity's and a layer's colour out of a colour book, and a multiline
+/// text's background.
+fn as_autocad(doc: &mut CadDocument) {
+    // A class already there is only counted again, so all are put in anew.
+    let classes = std::mem::take(&mut doc.classes);
+    for mut class in classes.iter().cloned() {
+        class.dwg_version = 33;
+        class.maintenance_version = 329;
+        doc.classes.add_or_update(class);
+    }
+    for layer in doc.layers.iter_mut() {
+        layer.color_name = Some("DIC 7".to_owned());
+        layer.book_name = Some("DIC COLOR GUIDE(R)".to_owned());
+    }
+    for entity in doc.entities_mut() {
+        let common = entity.common_mut();
+        if matches!(common.color, Color::Index(_)) {
+            // The entity gets the nearest index and the `DBCOLOR` the colour.
+            common.color = Color::from_rgb(226, 144, 0);
+            common.color_name = Some("DIC COLOR GUIDE(R)$DIC 7".to_owned());
+        }
+        if let EntityType::MText(text) = entity {
+            text.background_fill_flags = 1;
+            text.background_scale = 1.25;
+            text.background_color = Color::Index(2);
+        }
+    }
+}
 
 fn main() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -24,7 +59,10 @@ fn main() {
         std::process::exit(2);
     }
     for name in names {
-        let source = root.join("test-data/dxf/valid").join(format!("{name}.dxf"));
+        let plain = name.strip_suffix(".autocad");
+        let source = root
+            .join("test-data/dxf/valid")
+            .join(format!("{}.dxf", plain.unwrap_or(&name)));
         let bytes = std::fs::read(&source).unwrap_or_else(|e| panic!("{}: {e}", source.display()));
         let imported = cad_dxf::import(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
         let normalised = cad_dxf::export(&imported.drawing);
@@ -34,6 +72,12 @@ fn main() {
         for version in [DxfVersion::AC1015, DxfVersion::AC1018, DxfVersion::AC1021] {
             let mut doc = doc.clone();
             doc.version = version;
+            if plain.is_some() {
+                if version == DxfVersion::AC1015 {
+                    continue;
+                }
+                as_autocad(&mut doc);
+            }
             let bytes = DwgWriter::write_to_vec(&doc)
                 .unwrap_or_else(|e| panic!("{name} as {version:?}: {e}"));
             let target = root

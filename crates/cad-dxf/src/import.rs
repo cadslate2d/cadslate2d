@@ -122,6 +122,12 @@ const INSERT_ARRAY: &str = "(INSERT array)";
 /// Report key for an MTEXT set in more columns than one, which release
 /// 2018 says in its embedded object (#625): its words are kept, in one.
 const MTEXT_COLUMNS: &str = "(MTEXT in columns)";
+/// Report key for an MTEXT with a background (90, bits 1 and 2): its words
+/// are kept, and what the background hid behind them shows.
+const MTEXT_BACKGROUND: &str = "(MTEXT background)";
+/// Report key for an MTEXT with a frame drawn round it (90, bit 16), which
+/// release 2018 has.
+const MTEXT_FRAME: &str = "(MTEXT frame)";
 /// Report key for an attribute, or its definition, whose words are a
 /// paragraph in its embedded object (#625): the ones of its own, a line at
 /// most, are kept.
@@ -1256,6 +1262,8 @@ impl<'a> Reader<'a> {
                         _ => group.value,
                     };
                     body.embedded.push((group.code, value.to_owned()));
+                } else if record.value == "MTEXT" && group.code == 90 {
+                    body.background = group.value.parse().unwrap_or(0);
                 } else if !own && !of_the_attribute {
                     body.absorb(group)?;
                 }
@@ -1441,6 +1449,12 @@ impl<'a> Reader<'a> {
                 }
                 if body.embedded_columns() {
                     self.report.count_unsupported(MTEXT_COLUMNS);
+                }
+                if body.background & 3 != 0 {
+                    self.report.count_unsupported(MTEXT_BACKGROUND);
+                }
+                if body.background & 16 != 0 {
+                    self.report.count_unsupported(MTEXT_FRAME);
                 }
                 self.push(Entity::MText(text), body.pending())?;
             }
@@ -3317,6 +3331,9 @@ struct RecordBody {
     embedded: Vec<(i32, String)>,
     /// A DIMENSION's or a DIMSTYLE's extended data (1000 and up), in order.
     extended: Vec<(i32, String)>,
+    /// Group 90 of an MTEXT: what is drawn behind it and round it, bit by
+    /// bit.
+    background: i64,
     /// Every group in order, kept only for a record whose groups mean
     /// different things where they stand: a HATCH (`crate::hatch`).
     raw: Option<Vec<(i32, String)>>,

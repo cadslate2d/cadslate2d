@@ -94,7 +94,8 @@ fn every_valid_fixture_opens_with_its_sections_and_an_increasing_object_map() {
             );
         }
         for section in file.sections() {
-            if section.name != SectionName::Objects {
+            // AutoCAD, and acadrust from 0.6.9, write R2004's empty section.
+            if !matches!(section.name, SectionName::Objects | SectionName::Empty) {
                 assert!(
                     !section.data.is_empty(),
                     "{name}: {:?} is empty",
@@ -208,6 +209,208 @@ fn the_classes_of_every_fixture_name_their_dxf_kinds() {
                 );
             }
         }
+    }
+}
+
+/// What AutoCAD writes and the other fixtures do not hold (the `.autocad`
+/// ones, `examples/fixtures.rs`): class versions above a byte, colour book
+/// colours of layers and entities, a multiline text's background. Each is
+/// there, and every object is read: one misread shifts what follows it, and
+/// a class misread refused the whole drawing.
+#[test]
+fn drawings_with_what_autocad_writes_are_read_whole() {
+    for version in ["AC1018", "AC1021"] {
+        for source in ["ezdxf-r2010-mixed-content", "ezdxf-r2010-mtext"] {
+            let name = format!("{source}.autocad.{version}.dwg");
+            let bytes = fixture(&name);
+            let file = File::open(&bytes).unwrap();
+            let classes = file.classes().unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(
+                classes.len() > 1 && classes.iter().all(|c| c.maintenance_version == 329),
+                "{name}: {classes:?}"
+            );
+            let (mut book_colours, mut layers, mut texts) = (0, 0, 0);
+            for object in file.objects() {
+                let object = object.unwrap();
+                let (_, mut streams) = file.open_object(&object).unwrap();
+                if object.type_code == types::LAYER {
+                    let common = file.object_common(&mut streams, &object).unwrap();
+                    cad_dwg::tables::layer(&file, &mut streams, &common, object.handle)
+                        .unwrap_or_else(|e| panic!("{name}: a layer: {e}"));
+                    layers += 1;
+                } else if fixed_type_is_entity(object.type_code) == Some(true) {
+                    let common = file.entity_common(&mut streams, &object).unwrap();
+                    book_colours += usize::from(common.color.has_book_handle);
+                    assert!(
+                        !common.color.has_book_handle || common.color.rgb.is_none(),
+                        "{name}: {common:?}"
+                    );
+                    let (_, mut streams) = file.open_object(&object).unwrap();
+                    cad_dwg::entities::decode(&file, &object, &mut streams, None)
+                        .unwrap_or_else(|e| panic!("{name}: {:#x}: {e}", object.type_code));
+                    texts += usize::from(object.type_code == types::MTEXT);
+                }
+            }
+            assert!(layers > 0, "{name}: no layer");
+            if source.ends_with("mtext") {
+                assert!(texts > 0, "{name}: no multiline text");
+            } else {
+                assert!(book_colours > 0, "{name}: no colour book colour");
+            }
+        }
+    }
+}
+
+/// The drawing holds no background behind a multiline text: each one lost is
+/// in the report, and so in the warning before a save (DESIGN §24.2). The
+/// same texts without one lose nothing by it.
+#[test]
+fn a_multiline_texts_background_is_reported() {
+    const KEY: &str = "(MTEXT background)";
+    for version in ["AC1018", "AC1021"] {
+        let import =
+            |name: &str| cad_dwg::import(&fixture(&format!("{name}.{version}.dwg"))).unwrap();
+        let masked = import("ezdxf-r2010-mtext.autocad");
+        let plain = import("ezdxf-r2010-mtext");
+        assert_eq!(masked.report.texts, plain.report.texts, "{version}");
+        assert!(masked.report.texts > 0, "{version}");
+        let reported = &masked.report.unsupported;
+        assert_eq!(reported.get(KEY), Some(&masked.report.texts), "{version}");
+        assert!(masked.report.has_unsupported_content());
+        let losses = masked.report.losses();
+        assert!(losses.iter().any(|line| line.contains(KEY)), "{losses:?}");
+        assert!(!plain.report.unsupported.contains_key(KEY), "{version}");
+    }
+}
+
+/// The colours of a file's entities as the drawing has them, in order.
+fn colours(import: &cad_dwg::Import) -> Vec<cad_document::Color> {
+    let records = import.drawing.records();
+    records.map(|(_, record)| record.properties.color).collect()
+}
+
+/// An entity's colour book colour is in the `DBCOLOR` it names, and that is
+/// the colour it opens with: a true colour as any other is, the nearest index
+/// and reported, so the warning before a save has it too (DESIGN §24.2). The
+/// same line with a colour of the palette loses nothing.
+#[test]
+fn a_colour_book_colour_is_its_own_and_reported() {
+    use cad_document::{Color, nearest_index};
+    for version in ["AC1018", "AC1021"] {
+        let import =
+            |name: &str| cad_dwg::import(&fixture(&format!("{name}.{version}.dwg"))).unwrap();
+        let booked = import("ezdxf-r2010-mixed-content.autocad");
+        let plain = import("ezdxf-r2010-mixed-content");
+        let own = Color::Index(nearest_index([226, 144, 0]));
+        let expected: Vec<Color> = colours(&plain)
+            .into_iter()
+            .map(|c| if c == Color::Index(3) { own } else { c })
+            .collect();
+        assert!(expected.contains(&own), "{version}");
+        assert_eq!(colours(&booked), expected, "{version}");
+        assert_eq!(booked.report.with_dropped_properties, 1, "{version}");
+        assert!(booked.report.has_unsupported_content(), "{version}");
+        let losses = booked.report.losses();
+        assert!(
+            losses
+                .iter()
+                .any(|line| line.contains("dropped from 1 entity")),
+            "{losses:?}"
+        );
+        assert_eq!(plain.report.with_dropped_properties, 0, "{version}");
+        assert!(!plain.report.has_unsupported_content(), "{version}");
+    }
+}
+
+/// Where a `DBCOLOR` has an index the entity has that index, whole. Where
+/// it has no colour, or the reference names another object, the entity keeps
+/// the index beside it, and that this may not be its colour is reported,
+/// once for each.
+#[test]
+fn a_colour_book_colour_the_file_has_not_is_reported() {
+    use acadrust::entities::{EntityType, Line};
+    use acadrust::objects::{BookColor, ObjectType};
+    use acadrust::types::{Color as Theirs, Vector3};
+    use acadrust::{CadDocument, DwgWriter, DxfVersion};
+    use cad_document::Color;
+    const KEY: &str = "(DWG-COLOUR-BOOK-COLOUR)";
+    let line = |index: u8| {
+        let mut line = Line::from_points(Vector3::ZERO, Vector3::new(f64::from(index), 1.0, 0.0));
+        line.common.color = Theirs::Index(index);
+        line
+    };
+    let mut doc = CadDocument::new();
+    let mut named = line(5);
+    named.common.color_name = Some("BOOK$COLOUR".to_owned());
+    doc.add_entity(EntityType::Line(named)).unwrap();
+    let mut empty = BookColor::new();
+    empty.handle = doc.allocate_handle();
+    empty.owner = doc.header.named_objects_dict_handle;
+    let references = [empty.handle, doc.header.named_objects_dict_handle];
+    let empty = ObjectType::BookColor(empty);
+    doc.objects.insert(references[0], empty);
+    for (index, reference) in [6, 7].into_iter().zip(references) {
+        let mut lost = line(index);
+        lost.common.color_book_handle = Some(reference);
+        doc.add_entity(EntityType::Line(lost)).unwrap();
+    }
+    for version in [DxfVersion::AC1018, DxfVersion::AC1021] {
+        let mut doc = doc.clone();
+        doc.version = version;
+        let bytes = DwgWriter::write_to_vec(&doc).unwrap();
+        let import = cad_dwg::import(&bytes).unwrap();
+        assert_eq!(colours(&import), [5, 6, 7].map(Color::Index), "{version:?}");
+        assert_eq!(import.report.with_dropped_properties, 0, "{version:?}");
+        assert_eq!(import.report.unsupported.get(KEY), Some(&2), "{version:?}");
+        let losses = import.report.losses();
+        assert!(losses.iter().any(|line| line.contains(KEY)), "{losses:?}");
+    }
+}
+
+/// A kind this crate does not decode, a TOLERANCE, is counted by its kind
+/// whatever its colour: one from a colour book, whose `DBCOLOR` the file has
+/// or has not, says nothing more of it, and the rest of the drawing opens. So
+/// is a 3DFACE, which is decoded and not drawn.
+#[test]
+fn an_entity_not_decoded_is_reported_whatever_its_colour() {
+    use acadrust::entities::{EntityType, Face3D, Line, Tolerance};
+    use acadrust::types::{Color as Theirs, Vector3};
+    use acadrust::{CadDocument, DwgWriter, DxfVersion};
+    use cad_document::{Color, nearest_index};
+    let mut doc = CadDocument::new();
+    let [a, b, c] = [(0.0, 0.0), (10.0, 0.0), (0.0, 10.0)].map(|(x, y)| Vector3::new(x, y, 0.0));
+    let mut lost = Tolerance::with_text(a, "0.1");
+    lost.common.color_book_handle = Some(doc.header.named_objects_dict_handle);
+    let booked = [
+        EntityType::Tolerance(Tolerance::with_text(a, "0.1")),
+        EntityType::Face3D(Face3D::new(a, b, c, c)),
+        EntityType::Line(Line::from_points(a, b)),
+    ];
+    for mut entity in booked {
+        let common = entity.common_mut();
+        common.color = Theirs::from_rgb(226, 144, 0);
+        common.color_name = Some("BOOK$COLOUR".to_owned());
+        doc.add_entity(entity).unwrap();
+    }
+    doc.add_entity(EntityType::Tolerance(lost)).unwrap();
+    for version in [DxfVersion::AC1018, DxfVersion::AC1021] {
+        let mut doc = doc.clone();
+        doc.version = version;
+        let bytes = DwgWriter::write_to_vec(&doc).unwrap();
+        let file = File::open(&bytes).unwrap();
+        let of_a_book = file.objects().filter(|object| {
+            let object = object.as_ref().unwrap();
+            let (_, mut streams) = file.open_object(object).unwrap();
+            let common = |streams| file.entity_common(streams, object).unwrap();
+            object.type_code == types::TOLERANCE && common(&mut streams).color.has_book_handle
+        });
+        assert_eq!(of_a_book.count(), 2, "{version:?}");
+        let import = cad_dwg::import(&bytes).unwrap();
+        let own = Color::Index(nearest_index([226, 144, 0]));
+        assert_eq!(colours(&import), [own], "{version:?}");
+        let reported = import.report.unsupported.iter();
+        let reported: Vec<(&str, usize)> = reported.map(|(kind, n)| (kind.as_str(), *n)).collect();
+        assert_eq!(reported, [("3DFACE", 1), ("TOLERANCE", 2)], "{version:?}");
     }
 }
 
