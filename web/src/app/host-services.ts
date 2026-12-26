@@ -2,9 +2,10 @@
 // and the autosave slot. Behind an interface so the app logic can be tested
 // without a browser (dependency inversion).
 
-import { DOCUMENT_FORMATS, type DocumentFormat } from "../cad/engine";
+import { type DocumentFormat } from "../cad/engine";
 import { browserPdfReader } from "../renderer/pdf-reader";
 import { browserPictureDecoder } from "../renderer/picture-decoder";
+import { SlotAutosave, webLockClaims, type SlotStorage } from "./autosave";
 import { countEvent, type Count } from "./counts";
 import type { PdfReader, PictureDecoder } from "./pictures";
 
@@ -32,6 +33,9 @@ export interface PickedFile {
 export type FileContent = string | Uint8Array<ArrayBuffer>;
 
 export interface FileAccess {
+  // What is written to one file is written in the order it was asked for,
+  // so the newest is what the file holds (#574).
+
   /** Whether a saved file can be written again without asking where. */
   readonly writesBack: boolean;
   /** Lets the user choose a file. Resolves to `undefined` if they cancel. */
@@ -39,8 +43,8 @@ export interface FileAccess {
   /**
    * Saves `content` to a file the user chooses — a dialog, or a download
    * where there is none — and says where it went; `undefined` if they
-   * cancelled. A drawing names its `format` (#319): the dialog offers the
-   * drawing formats with that one first.
+   * cancelled. A drawing names its `format` (#319), and is never written to
+   * a file named as another's (#576): it rejects.
    */
   saveAs(
     suggestedName: string,
@@ -48,8 +52,13 @@ export interface FileAccess {
     mimeType: string,
     format?: DocumentFormat,
   ): Promise<FileTarget | undefined>;
-  /** Writes `content` back to `target`. `false` when the browser would not, so the caller asks where instead. */
-  write(target: FileTarget, content: FileContent): Promise<boolean>;
+  /**
+   * Writes `content`, a drawing in `format`, back to `target`. `false` when
+   * the browser would not, or the file is named as another format's — one
+   * opened may be, for OPEN reads the format from the bytes (#576) — so the
+   * caller asks where instead.
+   */
+  write(target: FileTarget, content: FileContent, format: DocumentFormat): Promise<boolean>;
 }
 
 /** The drawing as last kept in the browser (DESIGN §25; ADR-0019). */
@@ -58,6 +67,13 @@ export interface AutosaveRecord {
   readonly name: string | undefined;
   /** Its handle, where the browser gave one, so a recovered drawing knows its file. */
   readonly handle?: FileSystemFileHandle;
+  /**
+   * The format of the drawing's own file, which what is kept, always DXF,
+   * does not say (#575). None in a record kept before it was written.
+   */
+  readonly format?: DocumentFormat;
+  /** What the drawing's file held that the drawing does not: a save warns of it. */
+  readonly losses?: readonly string[];
   /** The drawing as DXF, in UTF-8 bytes: what the engine writes in slices (ADR-0024) and reads back. */
   readonly bytes: Uint8Array;
   /** When it was kept, in milliseconds since the epoch. */
@@ -66,11 +82,21 @@ export interface AutosaveRecord {
   readonly exported: boolean;
 }
 
-/** One slot of browser storage for the autosave. */
+/**
+ * Browser storage for the autosave: a slot for this tab's drawing, and those
+ * that tabs no longer open left behind (#577, #579).
+ */
 export interface AutosaveStore {
+  /** The newest drawing left behind that no file holds; it is this tab's to adopt or discard. */
   load(): Promise<AutosaveRecord | undefined>;
+  /** Keeps this tab's drawing, in place of what it kept before. */
   save(record: AutosaveRecord): Promise<void>;
+  /** Forgets this tab's drawing. */
   clear(): Promise<void>;
+  /** Makes what `load` gave this tab's drawing, in place of what it kept before. */
+  adopt(): Promise<void>;
+  /** Forgets what `load` gave; where it may be another open tab's, only stops offering it here. */
+  discard(): Promise<void>;
 }
 
 /** The look of the shell and the drawing area (DESIGN §7.1: theme is UI state). */
@@ -201,13 +227,23 @@ function openTypesFor(accept: string): FilePickerAcceptType[] {
 
 /**
  * What the save picker offers for a file of this type (#187: plots are
- * PDFs): for a drawing, every format, the one asked for first (#319).
+ * PDFs): for a drawing, the format it is written in and no other (#576).
+ * SAVEAS has asked which, and the picker would not say what was chosen.
  */
 export function saveTypesFor(mimeType: string, format?: DocumentFormat): FilePickerAcceptType[] {
   if (mimeType === "application/pdf") return PDF_TYPES;
   if (format === undefined) return DXF_TYPES;
-  const others = DOCUMENT_FORMATS.filter((other) => other !== format);
-  return [format, ...others].map((each) => DRAWING_FORMAT_TYPES[each]);
+  return [DRAWING_FORMAT_TYPES[format]];
+}
+
+/** Whether a file of this name is one of `format`, by its extension. */
+export function isNamedAs(name: string, format: DocumentFormat): boolean {
+  return name.toLowerCase().endsWith(format === "dxf" ? ".dxf" : ".dwg");
+}
+
+/** Whether a file of this name is one of the other kind than `format`: no drawing is written to it (#576). */
+function isNamedAsAnother(name: string, format: DocumentFormat): boolean {
+  return isNamedAs(name, format === "dxf" ? "dwg2000" : "dxf");
 }
 
 /** A cancelled picker rejects with an AbortError: that is an answer, not a failure. */
@@ -215,11 +251,41 @@ function cancelled(error: unknown): boolean {
   return error instanceof DOMException && error.name === "AbortError";
 }
 
+/**
+ * Whether the browser refused to show a picker, or its question about a file,
+ * because no key press or click of the user's was recent enough.
+ */
+export function lacksClick(error: unknown): boolean {
+  return error instanceof DOMException && error.name === "SecurityError";
+}
+
 /** Whether the handle may be written, asking the user if the browser wants that. */
 async function mayWrite(handle: FileSystemFileHandle): Promise<boolean> {
   const options = { mode: "readwrite" } as const;
   if ((await handle.queryPermission?.(options)) === "granted") return true;
   return (await handle.requestPermission?.(options)) === "granted";
+}
+
+/** The writes under way, each with its file, in the order they were asked for. */
+const writes = new Set<{ handle: FileSystemFileHandle; done: Promise<unknown> }>();
+
+/** Runs `work`, which writes to `handle`'s file, once every write to that file asked for before is done. */
+async function inTurn<T>(handle: FileSystemFileHandle, work: () => Promise<T>): Promise<T> {
+  const before = [...writes];
+  const run = async () => {
+    for (const write of before) {
+      if (await write.handle.isSameEntry(handle)) await write.done;
+    }
+    return work();
+  };
+  const done = run();
+  const write = { handle, done: done.catch(() => undefined) };
+  writes.add(write);
+  try {
+    return await done;
+  } finally {
+    writes.delete(write);
+  }
 }
 
 async function writeThrough(handle: FileSystemFileHandle, content: FileContent): Promise<void> {
@@ -261,7 +327,13 @@ export const fileSystemAccessFiles: FileAccess = {
         suggestedName,
         types: saveTypesFor(mimeType, format),
       });
-      await writeThrough(handle, content);
+      // The name can still be typed as the other kind's.
+      if (format !== undefined && isNamedAsAnother(handle.name, format)) {
+        throw new Error(
+          `${handle.name} is not a name for a ${format === "dxf" ? "DXF" : "DWG"}: SAVEAS writes another format`,
+        );
+      }
+      await inTurn(handle, () => writeThrough(handle, content));
       return { name: handle.name, handle };
     } catch (error) {
       if (cancelled(error)) return undefined;
@@ -269,10 +341,19 @@ export const fileSystemAccessFiles: FileAccess = {
     }
   },
 
-  async write(target, content) {
-    if (!target.handle || !(await mayWrite(target.handle))) return false;
-    await writeThrough(target.handle, content);
-    return true;
+  async write(target, content, format) {
+    const { handle } = target;
+    if (!handle || isNamedAsAnother(handle.name, format)) return false;
+    // Asked before its turn comes: a question is shown only while the key
+    // press that led to it is recent, and the write before may be slow.
+    const allowed = mayWrite(handle);
+    const written = inTurn(handle, async () => {
+      if (!(await allowed)) return false;
+      await writeThrough(handle, content);
+      return true;
+    });
+    written.catch(() => undefined);
+    return (await allowed) && written;
   },
 };
 
@@ -285,11 +366,10 @@ export function fileAccessForThisBrowser(): FileAccess {
     : downloadFiles;
 }
 
-// ── the autosave slot ──
+// ── the autosave's slots ──
 
 const DB_NAME = "cadslate2d";
 const AUTOSAVE_STORE = "autosave";
-const AUTOSAVE_KEY = "current";
 
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -320,16 +400,20 @@ async function autosaveTransaction<T>(
 }
 
 /**
- * The autosave in IndexedDB (ADR-0019): one record under one key, written
- * whole. Available on every browser's main thread, which the OPFS writable
- * stream is not; a 16 MB drawing is written in well under a frame's worth of
+ * The autosave in IndexedDB (ADR-0019): one record per slot, written whole.
+ * Available on every browser's main thread, which the OPFS writable stream
+ * is not; a 16 MB drawing is written in well under a frame's worth of
  * main-thread time. A file handle in the record survives the reload with it.
  */
-export const indexedDbAutosave: AutosaveStore = {
-  async load() {
+const indexedDbSlots: SlotStorage = {
+  async keys() {
+    const keys = await autosaveTransaction("readonly", (store) => store.getAllKeys());
+    return keys.filter((key) => typeof key === "string");
+  },
+  async get(key) {
     const stored = await autosaveTransaction<
       (AutosaveRecord & { readonly text?: string }) | undefined
-    >("readonly", (store) => store.get(AUTOSAVE_KEY));
+    >("readonly", (store) => store.get(key));
     if (!stored) return undefined;
     // A record kept before the snapshot was bytes holds the DXF as text.
     if (stored.bytes === undefined && typeof stored.text === "string") {
@@ -337,13 +421,20 @@ export const indexedDbAutosave: AutosaveStore = {
     }
     return stored;
   },
-  async save(record) {
-    await autosaveTransaction("readwrite", (store) => store.put(record, AUTOSAVE_KEY));
+  async put(key, record) {
+    await autosaveTransaction("readwrite", (store) => store.put(record, key));
   },
-  async clear() {
-    await autosaveTransaction("readwrite", (store) => store.delete(AUTOSAVE_KEY));
+  async delete(key) {
+    await autosaveTransaction("readwrite", (store) => store.delete(key));
   },
 };
+
+let autosave: AutosaveStore | undefined;
+/** This tab's autosave, made on first use, when there is a tab. */
+export function indexedDbAutosave(): AutosaveStore {
+  autosave ??= new SlotAutosave(indexedDbSlots, webLockClaims);
+  return autosave;
+}
 
 let chosenFiles: FileAccess | undefined;
 
@@ -402,7 +493,9 @@ export const browserHost: HostServices = {
     return window.confirm(message);
   },
 
-  autosave: indexedDbAutosave,
+  get autosave() {
+    return indexedDbAutosave();
+  },
   settings: localStorageSettings,
   pictures: browserPictureDecoder,
   pdf: browserPdfReader,

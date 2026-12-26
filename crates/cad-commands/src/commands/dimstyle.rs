@@ -230,8 +230,10 @@ impl DimStyleCommand {
         let mut transaction = ctx.transaction();
         match changes(&mut transaction) {
             Ok(done) => {
-                transaction.commit();
-                ctx.message(done);
+                // Why it was refused, the session says.
+                if transaction.commit().refused.is_none() {
+                    ctx.message(done);
+                }
             }
             Err(error) => {
                 drop(transaction);

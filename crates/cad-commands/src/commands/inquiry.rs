@@ -16,17 +16,17 @@ use super::modify::{NOTHING_SELECTED, SELECT_OBJECTS, selection_expected};
 use crate::summary::{direction, geometry_of, kind_index, kind_names, number};
 use crate::{Command, CommandContext, CommandInput, OverlayItem, Prompt, Step};
 
-/// A length with the drawing's unit after it, when it has one.
+/// A length with the current space's unit after it, when it has one.
 fn length(ctx: &CommandContext<'_>, value: f64) -> String {
-    match ctx.drawing.unit() {
+    match ctx.unit() {
         Some(unit) => format!("{} {}", number(value), unit.suffix()),
         None => number(value),
     }
 }
 
-/// An area in the drawing's unit squared, when it has one.
+/// An area in the current space's unit squared, when it has one.
 fn area(ctx: &CommandContext<'_>, value: f64) -> String {
-    match ctx.drawing.unit() {
+    match ctx.unit() {
         Some(unit) => format!("{} {}²", number(value), unit.suffix()),
         None => number(value),
     }

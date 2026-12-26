@@ -1,5 +1,6 @@
 //! The drawing: the authoritative CAD state.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 mod merge;
@@ -173,7 +174,8 @@ pub struct ApplyReport {
     /// Whether a row of any table changed: a layer made, renamed, removed.
     pub tables_changed: bool,
     /// Why the transaction was not applied: it could not be settled with
-    /// the drawing's constraints (ADR-0038). Nothing changed.
+    /// the drawing's constraints (ADR-0038), or would have made geometry
+    /// that is not finite (#563). Nothing changed.
     pub refused: Option<String>,
 }
 
@@ -1142,8 +1144,17 @@ impl Drawing {
     /// change to what such entities are drawn by — a table row, a setting
     /// (#389) — changes the geometry of.
     fn dependents_where(&self, holds: impl Fn(&Entity) -> bool) -> Vec<EntityId> {
-        let holding: Vec<BlockId> = self
-            .blocks
+        self.dependents_through(&self.blocks, holds)
+    }
+
+    /// The same with these definitions in place of the drawing's: those a
+    /// transaction leaves.
+    fn dependents_through(
+        &self,
+        blocks: &BlockTable,
+        holds: impl Fn(&Entity) -> bool,
+    ) -> Vec<EntityId> {
+        let holding: Vec<BlockId> = blocks
             .iter()
             .filter(|(_, block)| block.entities.iter().any(|record| holds(&record.entity)))
             .map(|(id, _)| id)
@@ -1154,7 +1165,7 @@ impl Drawing {
                 let nested = entity.placed_block().is_some_and(|placed| {
                     holding
                         .iter()
-                        .any(|held| *held == placed || self.blocks.reaches(placed, *held))
+                        .any(|held| *held == placed || blocks.reaches(placed, *held))
                 });
                 (holds(entity) || nested).then_some(entity_id)
             })
@@ -1620,6 +1631,15 @@ impl Drawing {
     /// The drawing's unit, or `None` if it is unitless.
     pub fn unit(&self) -> Option<LengthUnit> {
         self.settings.unit
+    }
+
+    /// The unit of the coordinates in `space`: a layout's paper has its own
+    /// (ADR-0044), whatever the model is in.
+    pub fn unit_in(&self, space: LayoutId) -> Option<LengthUnit> {
+        match self.layouts.get(space) {
+            Some(layout) if space != LayoutId::MODEL => Some(layout.unit()),
+            _ => self.unit(),
+        }
     }
 
     /// The same drawing with its unit set, and still no history: for a
@@ -4047,14 +4067,24 @@ impl TransactionBuilder<'_> {
         if self.changes.is_empty() {
             return ApplyReport::default();
         }
-        if let Err(why) = self.settle() {
+        // Checked before settling, which computes with it, and after, which
+        // moved more.
+        let constrained = !self.drawing.constraints.is_empty()
+            || (self.others()).any(|change| matches!(change, Change::Constraint(_)));
+        let mut settled = self.check_writable().map_err(str::to_owned);
+        if settled.is_ok() && constrained {
+            settled = self.settle().and_then(|()| {
+                self.follow_dimensions();
+                self.check_writable().map_err(str::to_owned)
+            });
+        }
+        if let Err(why) = settled {
             self.drawing.refusals.push(why.clone());
             return ApplyReport {
                 refused: Some(why),
                 ..ApplyReport::default()
             };
         }
-        self.follow_dimensions();
         self.drawing.commits += 1;
         // A change whose after is its before changes nothing — a setting
         // set to what it is, a layer switched off that is off — and a
@@ -4070,6 +4100,72 @@ impl TransactionBuilder<'_> {
         let report = self.drawing.apply(&transaction);
         self.drawing.history.record(transaction);
         report
+    }
+
+    /// Refuses what would leave an entity in the drawing that a file cannot
+    /// hold ([`Entity::check_writable`], #563), as one with a number that is
+    /// not finite: the last line, whatever command made it. Every entity this
+    /// transaction makes, in the drawing or in a definition, is read through
+    /// the tables as it leaves them; and so is every one it does not touch
+    /// that is laid out by a row it changes, for a style may put a dimension
+    /// drawn long ago out of range.
+    fn check_writable(&self) -> Result<(), &'static str> {
+        let mut blocks = Cow::Borrowed(&self.drawing.blocks);
+        let mut dim_styles = Cow::Borrowed(&self.drawing.dim_styles);
+        let mut mleader_styles = Cow::Borrowed(&self.drawing.mleader_styles);
+        let mut rows: Vec<TableRow> = Vec::new();
+        for change in self.others() {
+            match change {
+                Change::Block(change) => {
+                    blocks.to_mut().apply(change);
+                    rows.push(TableRow::Block(change.id()));
+                }
+                Change::DimStyle(change) => {
+                    dim_styles.to_mut().apply(change);
+                    rows.push(TableRow::DimStyle(change.id()));
+                }
+                Change::MLeaderStyle(change) => {
+                    mleader_styles.to_mut().apply(change);
+                    rows.push(TableRow::MLeaderStyle(change.id()));
+                }
+                _ => {}
+            }
+        }
+        let tables = Tables {
+            blocks: &blocks,
+            dim_styles: &dim_styles,
+            mleader_styles: &mleader_styles,
+            ..self.drawing.tables()
+        };
+        let changed = |entity: &Entity| rows.iter().any(|row| entity.refers_to(*row));
+        let made = self.changes.iter().filter_map(|change| match change {
+            Change::Entity(
+                EntityChange::Insert { record, .. } | EntityChange::Replace { after: record, .. },
+            ) => Some(&*record.entity),
+            _ => None,
+        });
+        for entity in made {
+            entity.check_writable(tables)?;
+        }
+        if rows.is_empty() {
+            return Ok(());
+        }
+        for (id, block) in blocks.iter() {
+            let redefined = rows.contains(&TableRow::Block(id));
+            for record in block.entities.iter() {
+                if redefined || changed(&record.entity) {
+                    record.entity.check_writable(tables)?;
+                }
+            }
+        }
+        for id in self.drawing.dependents_through(&blocks, changed) {
+            if !self.touched.contains(&id)
+                && let Some(entity) = self.drawing.entity(id)
+            {
+                entity.check_writable(tables)?;
+            }
+        }
+        Ok(())
     }
 
     fn insert_record(&mut self, record: EntityRecord) -> EntityId {

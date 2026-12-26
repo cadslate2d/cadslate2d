@@ -87,9 +87,9 @@ fn mview_fit_fills_the_printable_area_and_a_flat_window_is_refused() {
     let (mut h, sheet) = on_a_layout();
     h.enter_all(&["MVIEW", "F"]);
     let viewport = viewports(&h, sheet)[0];
-    // A layout made here: an A3 landscape sheet with the writer's margins.
+    // A layout made here: an A3 landscape sheet, which has no margins.
     assert_eq!(viewport.center, p(210.0, 148.5));
-    assert_eq!((viewport.width, viewport.height), (405.0, 257.0));
+    assert_eq!((viewport.width, viewport.height), (420.0, 297.0));
     assert_eq!(h.prompt(), "Command:");
     h.enter_all(&["MVIEW", "0,0", "0,50"]);
     assert_eq!(last(&h), "The viewport has no area.");

@@ -51,36 +51,15 @@ impl WipeoutEntity {
     /// the one before it is dropped, as is a last corner that closes the
     /// ring onto the first.
     pub fn new(vertices: Vec<Point2>) -> Result<Self, WipeoutError> {
-        if vertices
-            .iter()
-            .any(|point| !point.x.is_finite() || !point.y.is_finite())
-        {
-            return Err(WipeoutError::Position);
-        }
-        let tolerance = LinearTolerance::DEFAULT.around(&vertices);
-        let mut ring: Vec<Point2> = Vec::with_capacity(vertices.len());
-        for point in vertices {
-            if ring
-                .last()
-                .is_none_or(|last| !tolerance.coincident(*last, point))
-            {
-                ring.push(point);
-            }
-        }
-        while ring.len() > 1
-            && tolerance.coincident(ring[0], *ring.last().expect("more than one corner"))
-        {
-            ring.pop();
-        }
-        if ring.len() < 3 {
-            return Err(WipeoutError::TooFewVertices);
-        }
-        let size = extent_of(&ring).max() - extent_of(&ring).min();
-        // Collinear corners enclose no more than rounding does.
-        if signed_area(&ring).abs() <= tolerance.value() * size.x.max(size.y) {
-            return Err(WipeoutError::NoArea);
-        }
-        Ok(Self { vertices: ring })
+        ring_of(vertices).map(|vertices| Self { vertices })
+    }
+
+    /// Whether its corners are still a wipeout's, as a transformation left
+    /// them: apart, and around an area. A file holds each as a fraction of
+    /// the wipeout's size, which a size of nothing has not (#563), and a
+    /// reader takes back only what [`Self::new`] takes.
+    pub fn check(&self) -> Result<(), WipeoutError> {
+        ring_of(self.vertices.clone()).map(|_| ())
     }
 
     /// The boundary's edges, the closing one last.
@@ -129,6 +108,47 @@ impl WipeoutEntity {
     }
 }
 
+/// The corners as a wipeout holds them, or why they are none's.
+fn ring_of(vertices: Vec<Point2>) -> Result<Vec<Point2>, WipeoutError> {
+    if vertices
+        .iter()
+        .any(|point| !point.x.is_finite() || !point.y.is_finite())
+    {
+        return Err(WipeoutError::Position);
+    }
+    let tolerance = LinearTolerance::DEFAULT.around(&vertices);
+    let mut ring: Vec<Point2> = Vec::with_capacity(vertices.len());
+    for point in vertices {
+        if ring
+            .last()
+            .is_none_or(|last| !tolerance.coincident(*last, point))
+        {
+            ring.push(point);
+        }
+    }
+    while ring.len() > 1
+        && tolerance.coincident(ring[0], *ring.last().expect("more than one corner"))
+    {
+        ring.pop();
+    }
+    if ring.len() < 3 {
+        return Err(WipeoutError::TooFewVertices);
+    }
+    let size = extent_of(&ring).max() - extent_of(&ring).min();
+    // Collinear corners enclose no more than rounding does — as measured
+    // from one of them: from the origin, products of coordinates far out
+    // round by more than a small area.
+    let first = ring[0];
+    let near: Vec<Point2> = ring
+        .iter()
+        .map(|corner| Point2::ORIGIN + (*corner - first))
+        .collect();
+    if signed_area(&near).abs() <= tolerance.value() * size.x.max(size.y) {
+        return Err(WipeoutError::NoArea);
+    }
+    Ok(ring)
+}
+
 /// The box around some corners.
 fn extent_of(points: &[Point2]) -> Aabb {
     points
@@ -140,6 +160,8 @@ fn extent_of(points: &[Point2]) -> Aabb {
 
 #[cfg(test)]
 mod tests {
+    use cad_core::Vec2;
+
     use super::*;
 
     fn square() -> WipeoutEntity {
@@ -183,6 +205,33 @@ mod tests {
             ]),
             Err(WipeoutError::Position)
         );
+    }
+
+    /// #563: a transformation moves corners and checks nothing.
+    #[test]
+    fn a_wipeout_shrunk_to_nothing_is_one_no_more() {
+        let shrunk = |factor| {
+            square().transformed(&Transform::scaling(Point2::new(1.0, 1.0), factor).unwrap())
+        };
+        assert_eq!(shrunk(1e-6).check(), Ok(()));
+        assert_eq!(shrunk(1e-11).check(), Err(WipeoutError::TooFewVertices));
+        assert_eq!(shrunk(1e-20).check(), Err(WipeoutError::TooFewVertices));
+        // Far out, one a unit across still has its area.
+        for offset in [1e7, 1e9, 1e10] {
+            let far = square().transformed(&Transform::translation(Vec2::new(offset, -offset)));
+            assert_eq!(far.check(), Ok(()), "{offset}");
+            let small = far.transformed(&Transform::scaling(far.vertices[0], 0.1).unwrap());
+            assert_eq!(small.check(), Ok(()), "{offset}");
+        }
+        // Flat in one direction alone.
+        let flat = WipeoutEntity {
+            vertices: vec![
+                Point2::new(1.0, 1.0),
+                Point2::new(5.0, 1.0),
+                Point2::new(9.0, 1.0),
+            ],
+        };
+        assert_eq!(flat.check(), Err(WipeoutError::NoArea));
     }
 
     #[test]

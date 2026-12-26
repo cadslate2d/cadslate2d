@@ -564,6 +564,37 @@ impl CadSession {
         self.report(dirty)
     }
 
+    /// Replaces the drawing with one the browser kept (ADR-0019): its DXF,
+    /// the name and `format` of the drawing's own file (#575) — none given,
+    /// a DXF's — and what an import had left out of it, as `ui_state` gave
+    /// both when it was kept. No file holds it: it is unsaved.
+    pub fn recover_drawing(
+        &mut self,
+        bytes: &[u8],
+        name: &str,
+        format: Option<String>,
+        losses: Vec<String>,
+    ) -> u32 {
+        let dirty = match open_drawing_file(bytes) {
+            Ok((import, read)) => {
+                let format = format.and_then(|id| FileFormat::from_id(&id));
+                let mut losses = losses;
+                losses.extend(import.report.losses());
+                self.session.recover_drawing(
+                    import.drawing,
+                    name,
+                    format.unwrap_or(read),
+                    import.report.summary(),
+                    losses,
+                )
+            }
+            Err(error) => self
+                .session
+                .notify(format!("Cannot recover {name}: {error}.")),
+        };
+        self.report(dirty)
+    }
+
     /// The file `INSERT ~` asked for (#222), read and handed to the
     /// command as a drawing; what the file held that the drawing cannot
     /// goes to the log. A file that is not a drawing is said so.
@@ -772,10 +803,13 @@ impl CadSession {
 
     /// Records that the host has saved the drawing (the bytes of
     /// `snapshot_file`) as `format` — to `name`, when it has a file now
-    /// (#159, #319).
-    pub fn mark_exported(&mut self, name: Option<String>, format: &str) -> u32 {
+    /// (#159, #319) — as it was at `revision`, the UI state's when the bytes
+    /// were taken: writing them takes a while, and the user may draw (#574).
+    pub fn mark_exported(&mut self, name: Option<String>, format: &str, revision: f64) -> u32 {
         let format = FileFormat::from_id(format).unwrap_or_default();
-        let dirty = self.session.mark_exported(name.as_deref(), format);
+        let dirty = self
+            .session
+            .mark_exported(name.as_deref(), format, revision as u64);
         self.report(dirty)
     }
 
@@ -1243,12 +1277,43 @@ SE",
             let format = cad.session.document_format();
             assert_eq!(format.id(), id);
             assert_eq!(signature(&cad.snapshot_file(format.id())), version);
-            cad.mark_exported(Some("my plan.dwg".into()), id);
+            let revision = cad.session.ui_state().revision as f64;
+            cad.mark_exported(Some("my plan.dwg".into()), id, revision);
             let state = cad.session.ui_state();
             assert_eq!(state.document_name.as_deref(), Some("my plan.dwg"));
             assert!(!state.unsaved_changes);
         }
         assert!(cad.snapshot_file("gif").is_empty());
+    }
+
+    /// #575: what the browser keeps is DXF, whatever the drawing's file is.
+    #[test]
+    fn a_recovered_drawing_is_of_its_files_format_and_unsaved() {
+        let mut cad = CadSession::new();
+        cad.load_drawing(
+            &fixture("dwg/valid/crafted-mline-entity.AC1015.dwg"),
+            "house.dwg",
+        );
+        let was = cad.session.ui_state();
+        let kept = cad.snapshot_file("dxf");
+
+        let mut cad = CadSession::new();
+        cad.recover_drawing(
+            &kept,
+            "house.dwg",
+            Some(was.document_format.id().to_owned()),
+            was.export_losses.clone(),
+        );
+        let state = cad.session.ui_state();
+        assert_eq!(state.document_format, FileFormat::Dwg2000);
+        assert_eq!(state.document_name.as_deref(), Some("house.dwg"));
+        assert!(!was.export_losses.is_empty());
+        assert_eq!(state.export_losses, was.export_losses);
+        assert!(state.unsaved_changes);
+
+        // Kept before the format was: a DXF, as its bytes are.
+        cad.recover_drawing(&kept, "house.dwg", None, Vec::new());
+        assert_eq!(cad.session.document_format(), FileFormat::Dxf);
     }
 
     /// A DWG with content the drawing cannot hold reports it like a DXF

@@ -138,19 +138,21 @@ test("PLOT on a layout plots its sheet, its viewport clipped at its scale, and i
   const file = await downloadFrom(page, () => enter(page, "", "", "", "", "", ""));
   expect(file.name).toBe("layouts-Layout1.pdf");
   expect(file.text).toContain("/MediaBox [0 0 1190.551 841.89]");
-  // The title line from (10, 10) to (287, 10), in points.
-  expect(file.text).toContain("\n28.346 28.346 m\n813.543 28.346 l\n");
+  // The title line from (10, 10) to (287, 10), in points: the paper's origin
+  // is 7.5 mm and 20 mm in from the sheet's corner, at its margins (#630).
+  expect(file.text).toContain("\n49.606 85.039 m\n834.803 85.039 l\n");
   // The viewport's frame as a clip, and the model's line through it.
-  expect(file.text).toContain("\nq\n28.346 28.346 785.197 538.583 re W n\n");
-  expect(file.text).toContain("\n286.299 230.315 m\n555.591 230.315 l\n");
+  expect(file.text).toContain("\nq\n49.606 85.039 785.197 538.583 re W n\n");
+  expect(file.text).toContain("\n307.559 287.008 m\n576.85 287.008 l\n");
   await expect(logLines(page).last()).toHaveText(
     'Plotting the sheet of layout "Layout1" on A3, at 1:1.',
   );
 });
 
-// #208: the same sheet plotted turned a quarter turn: the page held the
-// other way, the title line running up it; the choice kept on the layout.
-test("PLOT turns a layout's sheet a quarter turn when asked, and keeps the setting", async ({
+// #208, #628: the same sheet with its paper held the other way: an upright
+// page, its margins gone round, the title line still level; the choice kept
+// on the layout.
+test("PLOT holds a layout's paper the other way when asked, and keeps the setting", async ({
   page,
 }) => {
   await openApp(page);
@@ -165,7 +167,7 @@ test("PLOT turns a layout's sheet a quarter turn when asked, and keeps the setti
   await expect(prompt(page)).toHaveText("Plot rotation in degrees <0>:");
   const file = await downloadFrom(page, () => enter(page, "90", "", ""));
   expect(file.text).toContain("/MediaBox [0 0 841.89 1190.551]");
-  expect(file.text).toContain("\n813.543 28.346 m\n813.543 813.543 l\n");
+  expect(file.text).toContain("\n85.039 49.606 m\n870.236 49.606 l\n");
   await expect(logLines(page).last()).toHaveText(
     'Plotting the sheet of layout "Layout1" on A3, at 1:1, turned 90°.',
   );

@@ -674,6 +674,20 @@ export class CadEngine {
     return this.#session.load_drawing(bytes, name);
   }
 
+  /**
+   * Replaces the drawing with one the browser kept (ADR-0019), which no file
+   * holds: unsaved from the start. `format` and `losses` are what the UI
+   * state said of it when it was kept (#575); without a format, a DXF's.
+   */
+  recoverDrawing(
+    bytes: Uint8Array,
+    name: string,
+    format: DocumentFormat | undefined,
+    losses: readonly string[],
+  ): number {
+    return this.#session.recover_drawing(bytes, name, format, [...losses]);
+  }
+
   /** A line for the command log from the host (#410): what the browser refused. */
   notify(message: string): number {
     return this.#session.notify(message);
@@ -742,9 +756,12 @@ export class CadEngine {
     return this.#session.snapshot_bytes();
   }
 
-  /** Records that the drawing was saved as `format` — to `name`, when it has a file now. */
-  markExported(name: string | undefined, format: DocumentFormat): number {
-    return this.#session.mark_exported(name, format);
+  /**
+   * Records that the drawing, as it was at `revision`, was saved as `format`
+   * — to `name`, when it has a file now. What was drawn since is unsaved (#574).
+   */
+  markExported(name: string | undefined, format: DocumentFormat, revision: number): number {
+    return this.#session.mark_exported(name, format, revision);
   }
 
   /**

@@ -130,7 +130,7 @@ impl StairCommand {
 
 impl Command for StairCommand {
     fn start(&mut self, ctx: &mut CommandContext<'_>) -> Step {
-        self.scale = ctx.drawing.unit().map_or(1.0, |unit| 1.0 / unit.metres());
+        self.scale = ctx.unit().map_or(1.0, |unit| 1.0 / unit.metres());
         Step::Continue
     }
 

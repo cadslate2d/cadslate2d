@@ -786,10 +786,10 @@ fn a_layouts_paper_is_painted_over_its_viewports() {
 
 /// #194, #208: the page is the sheet the layout's row says — set here,
 /// or A3 landscape for one made here — whatever paper the settings name;
-/// a layout made here plots its whole sheet at one to one, printed within
-/// its margins.
+/// a layout made here plots its whole sheet at one to one, to its edges
+/// (ADR-0044).
 #[test]
-fn a_layouts_page_is_its_sheet_at_its_own_scale_within_its_margins() {
+fn a_layouts_page_is_its_sheet_at_its_own_scale() {
     let (drawing, sheet) = layout_drawing(Some(Vec2::new(210.0, 297.0)), &[]);
     let plot = PlotSettings {
         paper: Paper::A0,
@@ -804,15 +804,11 @@ fn a_layouts_page_is_its_sheet_at_its_own_scale_within_its_margins() {
         close(page.to_page(Point2::ORIGIN), Point2::ORIGIN),
         "where it lies"
     );
-    // Printed within the margins a layout made here has: 7.5, 20, 7.5, 20.
     let clip = page.clip();
-    assert!(close(
-        clip.min(),
-        p(7.5 * POINTS_PER_MM, 20.0 * POINTS_PER_MM)
-    ));
+    assert!(close(clip.min(), Point2::ORIGIN));
     assert!(close(
         clip.max(),
-        p(202.5 * POINTS_PER_MM, 277.0 * POINTS_PER_MM)
+        p(210.0 * POINTS_PER_MM, 297.0 * POINTS_PER_MM)
     ));
     let pdf = plot_pdf_in(&drawing, sheet, &plot);
     assert!(pdf.contains(&format!(
@@ -849,7 +845,7 @@ fn a_layouts_plot_settings_shape_the_page() {
         ..LayoutPlot::default()
     });
     assert!((page.scale - POINTS_PER_MM / 2.0).abs() < 1e-9);
-    // A window, fitted into the printable area: 282 × 170 mm of room.
+    // A window, fitted into the printable area: the whole sheet.
     let window = Aabb::from_points(p(100.0, 100.0), p(140.0, 120.0));
     let (_, _, page) = set(LayoutPlot {
         area: LayoutArea::Window(window),
@@ -857,7 +853,7 @@ fn a_layouts_plot_settings_shape_the_page() {
         turns: 0,
     });
     assert_eq!(page.area, window);
-    let fit = (282.0 / 40.0_f64).min(170.0 / 20.0) * POINTS_PER_MM;
+    let fit = (297.0 / 40.0_f64).min(210.0 / 20.0) * POINTS_PER_MM;
     assert!((page.scale - fit).abs() < 1e-9, "{} {fit}", page.scale);
     let printable = page.printable.unwrap();
     assert!(
@@ -871,37 +867,34 @@ fn a_layouts_plot_settings_shape_the_page() {
         turns: 0,
     });
     assert_eq!(page.area, window, "the line is all there is");
-    // A quarter turn: the page is held the other way, and the sheet's
-    // corners go round counter-clockwise.
+    // A quarter turn holds the paper the other way: the sheet as it is
+    // seen is upright, and so is the page. Nothing on it is turned (#628).
     let (drawing, sheet, page) = set(LayoutPlot {
         turns: 1,
         ..LayoutPlot::default()
     });
     assert!((page.width - 210.0 * POINTS_PER_MM).abs() < 1e-9);
     assert!((page.height - 297.0 * POINTS_PER_MM).abs() < 1e-9);
+    assert!(close(page.to_page(Point2::ORIGIN), Point2::ORIGIN));
     assert!(close(
-        page.to_page(Point2::ORIGIN),
-        p(210.0 * POINTS_PER_MM, 0.0)
-    ));
-    assert!(close(
-        page.to_page(p(297.0, 210.0)),
-        p(0.0, 297.0 * POINTS_PER_MM)
+        page.to_page(p(210.0, 297.0)),
+        p(210.0 * POINTS_PER_MM, 297.0 * POINTS_PER_MM)
     ));
     let pdf = plot_pdf_in(&drawing, sheet, &settings());
     assert!(pdf.contains("/MediaBox [0 0 595.276 841.89]"));
     let ops = parse(&pull_apart(content_of(&pdf)).paper);
-    // The line from (100, 100) to (140, 120) turned: x = 210 − y, y = x.
+    // The line from (100, 100) to (140, 120), where it lies.
     assert!(
         close(
             ops.points[0],
-            p(110.0 * POINTS_PER_MM, 100.0 * POINTS_PER_MM)
+            p(100.0 * POINTS_PER_MM, 100.0 * POINTS_PER_MM)
         ),
         "{:?}",
         ops.points
     );
     assert!(close(
         ops.points[1],
-        p(90.0 * POINTS_PER_MM, 140.0 * POINTS_PER_MM)
+        p(140.0 * POINTS_PER_MM, 120.0 * POINTS_PER_MM)
     ));
 }
 
@@ -944,10 +937,12 @@ fn a_layouts_kept_plot_settings_are_read_from_its_groups() {
     let page = Page::of_layout(&fixture, None);
     assert!((page.width - 420.0 * POINTS_PER_MM).abs() < 1e-9);
     assert!((page.scale - POINTS_PER_MM).abs() < 1e-9);
+    // The paper's origin is the corner of what is printed (#630).
     assert!(close(
         page.clip().min(),
         p(7.5 * POINTS_PER_MM, 20.0 * POINTS_PER_MM)
     ));
+    assert!(close(page.to_page(Point2::ORIGIN), page.clip().min()));
     let turned_window = Layout {
         kept: groups(&[
             (44, "420.0"),

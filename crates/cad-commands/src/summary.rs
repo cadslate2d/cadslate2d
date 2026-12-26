@@ -717,7 +717,7 @@ pub const AI_CONTEXT_VERTICES: usize = 64;
 /// What a request to the AI may carry with the user's consent (ADR-0037,
 /// #260): the selected objects as the Properties panel describes them,
 /// with the IDs an intent refers to them by, the layers by name, and the
-/// unit. Shown to the user before it is sent; never kept by the service.
+/// unit of the space they are in. Shown to the user before it is sent; never kept by the service.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AiContext {
     pub unit: Option<&'static str>,
@@ -754,7 +754,11 @@ pub struct AiObject {
 
 impl AiContext {
     /// The context of `selection` in `drawing`.
-    pub fn of(drawing: &Drawing, selection: &crate::Selection) -> Self {
+    pub fn of(
+        drawing: &Drawing,
+        selection: &crate::Selection,
+        space: cad_document::LayoutId,
+    ) -> Self {
         let mut ids: Vec<cad_core::EntityId> = selection.iter().collect();
         ids.sort_unstable();
         let left_out = ids.len().saturating_sub(AI_CONTEXT_LIMIT);
@@ -831,7 +835,7 @@ impl AiContext {
         Self {
             groups,
             parameters: parameters.into_iter().map(|(_, text)| text).collect(),
-            unit: drawing.unit().map(cad_core::LengthUnit::suffix),
+            unit: drawing.unit_in(space).map(cad_core::LengthUnit::suffix),
             layers: drawing
                 .layers()
                 .iter()

@@ -48,7 +48,7 @@ pub(crate) fn parse_number(span: Span<'_>) -> Result<f64, Diagnostic> {
     }
     match span.text.parse::<f64>() {
         Ok(value) if value.is_finite() => Ok(value),
-        _ => Err(Diagnostic::new(
+        _ => Err(Diagnostic::specific(
             format!("\"{}\" is out of range.", span.text),
             span.offset,
         )),
@@ -95,7 +95,13 @@ pub(crate) fn parse_length(
     };
     let value = parse_number(number)?;
     match drawing_unit {
-        Some(target) => Ok(unit.convert(value, target)),
+        // Finite as typed is not finite in another unit: `1e306m` in
+        // millimetres (#563).
+        Some(target) => Some(unit.convert(value, target))
+            .filter(|length| length.is_finite())
+            .ok_or_else(|| {
+                Diagnostic::specific(format!("\"{}\" is out of range.", span.text), span.offset)
+            }),
         None => Err(Diagnostic::specific(
             format!(
                 "This drawing has no unit, so \"{}\" cannot be converted. Set one with UNITS.",
