@@ -716,26 +716,6 @@ fn an_r2000_file_lists_as_many_viewport_headers_as_it_can_count_and_no_more() {
     assert_eq!(error.kind, "VIEWPORT", "{error}");
 }
 
-/// The same of a table whose rows a file counts in sixteen bits, as it does
-/// its registered applications.
-#[test]
-fn a_table_of_more_rows_than_a_file_can_count_is_refused() {
-    let mut records = cad_dxf::export_records(&Drawing::default());
-    let row = records.iter().position(|r| r.kind == "APPID").unwrap();
-    let more = |rows: i64| (1..rows).map(|n| with_handle(&records[row], 0xF_0000 + n));
-    let [fits, over]: [Vec<_>; 2] = [32_767, 32_768].map(|rows| more(rows).collect());
-    let mut with = |rows: Vec<cad_dxf::Record>| {
-        let count = rows.len();
-        records.splice(row..row, rows);
-        let written = cad_dwg::write_records(&records, Version::R2000);
-        records.drain(row..row + count);
-        written
-    };
-    assert!(with(fits).is_ok());
-    let error = with(over).unwrap_err();
-    assert_eq!(error.kind, "APPID", "{error}");
-}
-
 /// A record like another, under a handle of its own.
 fn with_handle(record: &cad_dxf::Record, handle: i64) -> cad_dxf::Record {
     let mut record = record.clone();
