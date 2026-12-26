@@ -26,7 +26,10 @@ pub fn lineweight_code(index: u8) -> i64 {
 /// and the xref flags, read after the object's common data. In R2007 the
 /// two flag bits around the xref index are not stored (ADR-0036 errata):
 /// the index alone says whether the row came from an xref.
-fn row_head(streams: &mut Streams<'_>, file: &File<'_>) -> Result<(String, bool), DwgError> {
+pub(crate) fn row_head(
+    streams: &mut Streams<'_>,
+    file: &File<'_>,
+) -> Result<(String, bool), DwgError> {
     let name = streams.text(file.limits())?;
     if file.version() >= Version::R2007 {
         let resolved = streams.data.bs()?;

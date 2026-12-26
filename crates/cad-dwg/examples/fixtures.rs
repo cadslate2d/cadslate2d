@@ -89,6 +89,22 @@ fn made_in_acadrust(name: &str) -> CadDocument {
             doc.add_entity_to_layout(second_window(), "Layout1")
                 .unwrap();
         }
+        // The only window on a sheet of A3 with no margins, over all of it
+        // and showing at 1:1 the part of the model that is as the sheet is.
+        "acadrust-window-over-the-sheet" => {
+            let mut window = Viewport::new();
+            window.center = Vector3::new(210.0, 148.5, 0.0);
+            window.view_center = window.center;
+            (window.width, window.height) = (420.0, 297.0);
+            window.view_height = 297.0;
+            let window = EntityType::Viewport(Box::new(window));
+            doc.add_entity_to_layout(window, "Layout1").unwrap();
+            let layout = sheet(&mut doc, "Layout1");
+            (layout.paper_width, layout.paper_height) = (420.0, 297.0);
+            layout.plot_paper_units = 1;
+            layout.min_limits = (0.0, 0.0);
+            layout.max_limits = (420.0, 297.0);
+        }
         // A sheet with the viewport `add_layout` gives it, its paper's own,
         // over the paper as a plotting program leaves it; and nothing else.
         "acadrust-paper-alone" => {
@@ -100,7 +116,7 @@ fn made_in_acadrust(name: &str) -> CadDocument {
             doc.add_layout("Sheet").unwrap();
             lay_the_paper_out(&mut doc);
             let window = doc.add_entity_to_layout(second_window(), "Sheet").unwrap();
-            sheet(&mut doc).viewport = window;
+            sheet(&mut doc, "Sheet").viewport = window;
         }
         _ => panic!("no document {name} is made here"),
     }
@@ -115,12 +131,12 @@ fn second_window() -> EntityType {
     EntityType::Viewport(Box::new(window))
 }
 
-/// The layout named `Sheet`.
-fn sheet(doc: &mut CadDocument) -> &mut Layout {
+/// The layout of a name.
+fn sheet<'a>(doc: &'a mut CadDocument, name: &str) -> &'a mut Layout {
     let mut objects = doc.objects.values_mut();
     objects
         .find_map(|object| match object {
-            ObjectType::Layout(layout) if layout.name == "Sheet" => Some(layout),
+            ObjectType::Layout(layout) if layout.name == name => Some(layout),
             _ => None,
         })
         .expect("the layout")
@@ -129,7 +145,7 @@ fn sheet(doc: &mut CadDocument) -> &mut Layout {
 /// `Sheet` on A3 with margins of 10, in millimetres, its first viewport over
 /// all of it.
 fn lay_the_paper_out(doc: &mut CadDocument) {
-    let layout = sheet(doc);
+    let layout = sheet(doc, "Sheet");
     (layout.paper_width, layout.paper_height) = (420.0, 297.0);
     layout.plot_paper_units = 1;
     layout.plot_margin_left = 10.0;

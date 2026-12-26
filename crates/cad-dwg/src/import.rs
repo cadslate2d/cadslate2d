@@ -11,6 +11,7 @@ use cad_dxf::{Record, Section};
 use crate::entities::{self, Decoded, LinetypeRef};
 use crate::groups::Groups;
 use crate::objects::{fixed_type_is_entity, types};
+use crate::papers;
 use crate::records::{self, ObjectRecord};
 use crate::tables::{self, BlockHeader, Row};
 use crate::{DwgError, File, ImportLimits};
@@ -62,6 +63,8 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
     let mut order: Vec<u64> = Vec::new();
     let mut objects: Vec<ObjectRecord> = Vec::new();
     let mut unreadable: Vec<String> = Vec::new();
+    // The viewports an R2000 file names its papers' own.
+    let mut own_viewports: Vec<u64> = Vec::new();
 
     for object in file.objects() {
         let object = match object {
@@ -156,6 +159,16 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
                 &common,
                 handle,
             )),
+            (types::VIEWPORT_ENTITY_HEADER, _) => {
+                papers::viewport_entity_header(file, &mut streams, &common, handle).map(
+                    |(name, viewport)| {
+                        if name == papers::OWN && viewport != 0 {
+                            own_viewports.push(viewport);
+                        }
+                        None
+                    },
+                )
+            }
             (types::VIEW, _) => keep(records::view(file, &mut streams, &common, handle)),
             (types::LAYER, _) => tables::layer(file, &mut streams, &common, handle).map(Some),
             (types::LTYPE, _) => tables::linetype(file, &mut streams, &common, handle).map(Some),
@@ -401,6 +414,7 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
         };
     let model_handle = header.handle("BLOCK_RECORD_MODEL_SPACE").map(|h| h.value);
     let mut model_entities: Vec<u64> = Vec::new();
+    let mut viewports_on: HashMap<u64, Vec<u64>> = HashMap::new();
     for block in &blocks {
         let members = chain(
             block.first.map(|h| h.resolve(block.handle)),
@@ -416,6 +430,11 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
             model_entities = members;
             continue;
         }
+        let viewports = members.iter().copied().filter(|handle| {
+            let entity = entities.get(handle);
+            entity.is_some_and(|entity| entity.kind == "VIEWPORT")
+        });
+        viewports_on.insert(block.handle, viewports.collect());
         let mut groups = Groups::default();
         groups.text(2, &block.name);
         groups.int(
@@ -454,8 +473,27 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
             with_owned(&mut out, Section::Entities, *handle, &mut placed);
         }
     }
-    // The objects, the views among the tables.
-    for object in objects {
+    // The objects, the views among the tables. Each LAYOUT names its paper's
+    // own viewport where the file says which it is: by its name, in R2000, or
+    // by its place, the program that wrote it being one that puts it first —
+    // as one that names any on a paper does.
+    let named_on_a_paper = viewports_on
+        .values()
+        .flatten()
+        .any(|viewport| own_viewports.contains(viewport));
+    let own_first = named_on_a_paper || papers::writer_puts_its_own_first(file);
+    for mut object in objects {
+        if object.kind == "LAYOUT" {
+            let groups = &mut object.groups;
+            let listed = groups.take_handle(cad_dxf::OWN_VIEWPORT);
+            let paper = groups.last_handle(330).unwrap_or(0);
+            let viewports = viewports_on.get(&paper).map_or(&[][..], Vec::as_slice);
+            let named = viewports.iter().find(|v| own_viewports.contains(v));
+            let first = listed.or(viewports.first().copied()).filter(|_| own_first);
+            if let Some(own) = named.copied().or(first) {
+                groups.handle(cad_dxf::OWN_VIEWPORT, own);
+            }
+        }
         let section = if object.kind == "VIEW" {
             Section::Tables
         } else {

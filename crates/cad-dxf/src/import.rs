@@ -609,11 +609,11 @@ struct BlockBuilder {
 /// A layout's entities as read, before their names are resolved.
 type PaperEntities = Vec<(Entity, Pending)>;
 
-/// The code under which a LAYOUT record of another reader's gives the first
-/// of the viewports the layout lists, by its handle: a DWG has that list
-/// from R2004 on, a DXF has no code for it (#631). No file has a negative
-/// code, and this one never reaches a drawing.
-pub const LISTED_VIEWPORT: i32 = -331;
+/// The code under which a LAYOUT record of another reader's gives the
+/// viewport the file says is the paper's own, by its handle: a DWG has its
+/// own ways to say it, a DXF the number 1 (69), and no code here (#631). No
+/// file has a negative code, and this one never reaches a drawing.
+pub const OWN_VIEWPORT: i32 = -331;
 
 /// A paper-space block (#191): the entities of a layout, read like the
 /// drawing's own, and the records the drawing has no entity for, kept as
@@ -2540,6 +2540,13 @@ impl<'a> Reader<'a> {
     fn layouts(&mut self) -> Vec<(Layout, PaperEntities)> {
         let mut kept: Vec<(i64, Layout, PaperEntities)> = Vec::new();
         let mut paper_blocks = std::mem::take(&mut self.paper_blocks);
+        // Whether the file numbers the viewport of a paper itself 1, as
+        // another program does the one on screen.
+        let numbers_them = self.header.of_another_program
+            && paper_blocks
+                .iter()
+                .flat_map(|block| &block.entities)
+                .any(|(_, pending)| pending.viewport_number == Some(1));
         for mut groups in std::mem::take(&mut self.layouts) {
             // The AcDbLayout subclass holds the name (1), the tab order
             // (71), and the block record (330); the plot settings before
@@ -2591,9 +2598,9 @@ impl<'a> Reader<'a> {
                 .position(|block| block.name.eq_ignore_ascii_case(&block_name));
             let mut block = at.map(|at| paper_blocks.remove(at)).unwrap_or_default();
             let order = after(71).and_then(|v| v.parse().ok()).unwrap_or(0);
-            let listed = after(LISTED_VIEWPORT).map(|handle| handle.to_uppercase());
+            let own = after(OWN_VIEWPORT).map(|handle| handle.to_uppercase());
             let active = after(331).map(|handle| handle.to_uppercase());
-            groups.retain(|(code, _)| *code != LISTED_VIEWPORT);
+            groups.retain(|(code, _)| *code != OWN_VIEWPORT);
             let layout = Layout {
                 name,
                 paper_size: None,
@@ -2604,8 +2611,8 @@ impl<'a> Reader<'a> {
                 kept_entities: block.kept,
             };
             let paper = PaperView {
-                listed,
-                active,
+                own,
+                active: active.filter(|_| numbers_them),
                 sheet: layout.sheet(),
                 printed: layout.printable_area(),
             };
@@ -3310,11 +3317,10 @@ impl<'a> Reader<'a> {
 /// What a LAYOUT says of the viewports on its paper, where none has a
 /// number to say it (#631).
 struct PaperView {
-    /// The first of the viewports it lists ([`LISTED_VIEWPORT`]), which is
-    /// the paper's own.
-    listed: Option<String>,
-    /// The active one (331): the last worked in, a window as likely as the
-    /// paper's own.
+    /// The one the file says is the paper's own ([`OWN_VIEWPORT`]).
+    own: Option<String>,
+    /// The active one (331), in a DXF that numbers another sheet's own 1:
+    /// the last worked in, a window as likely as the paper's own.
     active: Option<String>,
     /// The whole sheet, and its printable area.
     sheet: Aabb,
@@ -3322,14 +3328,15 @@ struct PaperView {
 }
 
 impl PaperView {
-    /// Which of the viewports on the paper the LAYOUT says is the paper's
-    /// own: the head of its list or, in a file that has none, the first,
-    /// where the layout names one of them as active — a writer that says
-    /// neither has not said that the paper has one.
+    /// Which of the viewports on the paper is said to be the paper's own: the
+    /// one the file says is or, in a DXF that numbers one 1 on another sheet,
+    /// the first where they are numbered 0, as on a sheet not on screen, and
+    /// the layout names one of them as active. Where the file says neither,
+    /// none is: a window may be the first on its sheet, and lie and look
+    /// exactly as the paper's own does.
     ///
-    /// A library may write a window in that very place, with nothing else to
-    /// tell it by, whatever else is on the sheet. So it is the paper's only
-    /// when it lies over all of the paper, as the paper's own does.
+    /// It is so only when it lies over all of the paper, as the paper's own
+    /// does.
     fn says_is_its_own<'a>(
         &self,
         viewports: &'a [(usize, ViewportEntity, &'a Pending)],
@@ -3339,12 +3346,13 @@ impl PaperView {
                 .iter()
                 .find(|(.., pending)| pending.handle.as_deref() == Some(handle))
         };
-        let own = match (&self.listed, &self.active) {
-            (Some(listed), _) => named(listed),
-            (None, Some(active)) => named(active).and(viewports.first()),
+        let own = match (&self.own, &self.active) {
+            (Some(own), _) => named(own),
+            (None, Some(active)) => named(active)
+                .and(viewports.first())
+                .filter(|(.., pending)| pending.viewport_number == Some(0)),
             (None, None) => None,
-        }
-        .filter(|(.., pending)| matches!(pending.viewport_number, None | Some(0)))?;
+        }?;
         self.covers_the_sheet(&own.1).then_some(own)
     }
 

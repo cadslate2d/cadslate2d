@@ -917,27 +917,34 @@ fn the_papers_own_viewport_is_no_window_and_is_written_before_them() {
     assert_eq!(windows(&zoomed, "Bordered"), window);
 }
 
-/// #631: a sheet that was not on screen when it was saved may have its
-/// viewports numbered 0. The first is still the paper's own, unless it
-/// does not show the paper at itself or has not the status all have, or
-/// nothing says it is: its LAYOUT names no viewport of the sheet, or it does
-/// not lie over the whole of the paper, whatever else is on it.
+/// #631: in a file that numbers the paper on screen's own 1, a sheet that
+/// was not on screen may have its viewports numbered 0, as AutoCAD writes
+/// them. The first there is still the paper's own, unless it does not show
+/// the paper at itself or has not the status all have, or its LAYOUT names no
+/// viewport of the sheet, or it does not lie over the whole of the paper,
+/// whatever else is on it. In a file that numbers none 1, nothing says that
+/// any is, and all are kept.
 #[test]
-fn the_papers_own_viewport_is_the_first_where_none_is_numbered_1() {
+fn the_papers_own_viewport_is_the_first_where_a_sheet_off_screen_numbers_them_0() {
     let source = fs::read_to_string(fixtures("valid").join("ezdxf-r2010-layouts.dxf")).unwrap();
     let windows_of = |text: &str| {
         let drawing = cad_dxf::import(text.as_bytes()).unwrap().drawing;
         ["Landscape", "Letter", "Bordered"].map(|sheet| windows(&drawing, sheet).len())
     };
-    let unnumbered = source
+    // `Landscape` was on screen.
+    let (others, on_screen) = source.rsplit_once("\n 69\n1\n").unwrap();
+    let others = others
         .replace("\n 69\n1\n", "\n 69\n0\n")
         .replace("\n 69\n3\n", "\n 69\n0\n");
-    assert_eq!(viewport_numbers(&unnumbered), ["0", "0", "0", "0"]);
+    let unnumbered = format!("{others}\n 69\n1\n{on_screen}");
+    assert_eq!(viewport_numbers(&unnumbered), ["0", "0", "0", "1"]);
     assert_eq!(windows_of(&unnumbered), [0, 0, 1]);
+    let none_numbered = unnumbered.replace("\n 69\n1\n", "\n 69\n0\n");
+    assert_eq!(windows_of(&none_numbered), [1, 1, 2]);
     let elsewhere = unnumbered.replace("\n 12\n200.0\n", "\n 12\n150.0\n");
     assert_eq!(windows_of(&elsewhere), [0, 0, 2]);
     let without_status = unnumbered.replace("\n 90\n557088\n", "\n 90\n0\n");
-    assert_eq!(windows_of(&without_status), [1, 1, 2]);
+    assert_eq!(windows_of(&without_status), [0, 1, 2]);
 
     let actives = active_viewports(&source);
     assert_eq!(actives.len(), 3);
@@ -946,7 +953,7 @@ fn the_papers_own_viewport_is_the_first_where_none_is_numbered_1() {
         unnamed = unnamed.replace(&format!("\n331\n{active}\n"), "\n331\n0\n");
     }
     assert_ne!(unnamed, unnumbered);
-    assert_eq!(windows_of(&unnamed), [1, 1, 2]);
+    assert_eq!(windows_of(&unnamed), [0, 1, 2]);
     // `Letter`'s, moved whole to the corner of its paper.
     let at_the_corner = unnumbered
         .replace("\n 10\n5.0\n 20\n4.0\n", "\n 10\n0.0\n 20\n0.0\n")

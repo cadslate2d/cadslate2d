@@ -21,6 +21,11 @@ const WRITER_LOSSES: &[(&str, &str)] = &[
     (".AC1015", "multileader style"),
     ("ezdxf-r2010-multileaders.AC1015", "MLeader("),
     ("ezdxf-r2010-multileaders.AC1015", "With 2 layers,"),
+    // The writer does not say which viewport is a paper's own (#631), so
+    // each paper keeps it:
+    // `a_sheet_saved_with_a_window_active_opens_with_its_windows_alone`.
+    ("ezdxf-r2010-layouts", "entity Viewport("),
+    ("ezdxf-r2010-layouts", " viewport"),
     // The writer leaves a style's block scale at 1 (LibreDWG reads the
     // same), so the Balloon style's 1.5 is the DXF's alone.
     ("ezdxf-r2010-multileaders", "name: \"Balloon\""),
@@ -119,13 +124,49 @@ fn a_window_an_earlier_version_wrote_at_itself_is_still_a_window() {
 }
 
 /// #631: the viewport a LAYOUT names (331) is the last one worked in, not
-/// the paper's own. Another program's file saved with a model window active
-/// opens with that window, and with nothing over the sheet.
+/// the paper's own. A file saved with a model window active, by a program
+/// that says which viewport is the paper's — in R2000 by its name in the
+/// viewport table, later by being one that puts it first, as AutoCAD does
+/// and we do — opens with that window, and with nothing over the sheet. The
+/// same sheets from acadrust, which says neither, keep every viewport.
 #[test]
 fn a_sheet_saved_with_a_window_active_opens_with_its_windows_alone() {
-    for version in ["AC1015", "AC1018", "AC1021"] {
-        let name = format!("ezdxf-r2010-layouts.{version}.dwg");
-        let bytes = fs::read(root().join("test-data/dwg/valid").join(&name)).unwrap();
+    use cad_dwg::Version;
+    let source = fs::read(root().join("test-data/dxf/valid/ezdxf-r2010-layouts.dxf")).unwrap();
+    let mut worked_in = cad_dxf::export_records(&cad_dxf::import(&source).unwrap().drawing);
+    let handles: Vec<(bool, String)> = worked_in
+        .iter()
+        .filter(|record| record.kind == "VIEWPORT")
+        .map(|record| {
+            let group = |code| &record.groups.iter().find(|(c, _)| *c == code).unwrap().1;
+            (group(69).trim() == "1", group(5).clone())
+        })
+        .collect();
+    // The window comes after its paper's own, which its LAYOUT names.
+    let window = handles.iter().position(|(own, _)| !own).unwrap();
+    let [(_, own), (_, window)] = &handles[window - 1..=window] else {
+        unreachable!()
+    };
+    let mut layouts = worked_in
+        .iter_mut()
+        .filter(|record| record.kind == "LAYOUT");
+    let active = layouts
+        .find_map(|record| {
+            record
+                .groups
+                .iter_mut()
+                .find(|(c, v)| *c == 331 && v == own)
+        })
+        .unwrap();
+    active.1.clone_from(window);
+
+    let versions = [
+        ("AC1015", Version::R2000),
+        ("AC1018", Version::R2004),
+        ("AC1021", Version::R2007),
+    ];
+    for (name, version) in versions {
+        let bytes = cad_dwg::write_records(&worked_in, version).unwrap();
         // As it was saved: two viewports, and the second active.
         let records = cad_dwg::records(&cad_dwg::File::open(&bytes).unwrap()).unwrap();
         let all = |record: &cad_dxf::Record, code: i32| -> Vec<String> {
@@ -165,6 +206,12 @@ fn a_sheet_saved_with_a_window_active_opens_with_its_windows_alone() {
         let [window] = windows("Bordered")[..] else {
             panic!("{name}: one window");
         };
+        // The same sheets from a writer that says nothing.
+        let theirs = format!("ezdxf-r2010-layouts.{name}.dwg");
+        let theirs = fs::read(root().join("test-data/dwg/valid").join(theirs)).unwrap();
+        let theirs = cad_dwg::import(&theirs).unwrap().drawing;
+        assert_eq!(all_windows(&theirs).len(), 4, "{name}");
+        assert!(all_windows(&theirs).contains(&window), "{name}");
         assert_eq!((window.width, window.height), (300.0, 200.0), "{name}");
         assert_eq!(
             window.view_center,
@@ -187,13 +234,15 @@ fn all_windows(drawing: &Drawing) -> Vec<cad_document::ViewportEntity> {
 }
 
 /// #631: sheets made in acadrust and written by it, nothing of ours in
-/// between. A window that library puts on a paper as it makes one — at the
-/// origin, showing the model there at 1:1 — is a window, whether or not its
-/// `LAYOUT` lists it, and whether it is the only one or the first of two; a
-/// paper's own viewport is none, alone on its sheet or with a window that
-/// was active. So it stays, saved by us and opened again.
+/// between. Its files do not say which viewport is a paper's own, so every
+/// one is kept: a window as that library makes one — at the origin, showing
+/// the model there at 1:1 — whether or not its `LAYOUT` lists it, and whether
+/// it is the only one or the first of two; one over the whole of its sheet,
+/// where it looks in all things as a paper's own does; and a paper's own,
+/// which nothing tells from that one. What is kept stays, saved by us and
+/// opened again.
 #[test]
-fn an_independent_writers_windows_are_kept_and_its_papers_own_is_not() {
+fn every_viewport_of_a_writer_that_does_not_say_which_is_the_papers_is_kept() {
     use cad_core::Point2;
     use cad_document::ViewportEntity;
     use cad_dwg::Version;
@@ -201,12 +250,18 @@ fn an_independent_writers_windows_are_kept_and_its_papers_own_is_not() {
         |x, y, seen: Point2| ViewportEntity::new(Point2::new(x, y), 297.0, 210.0, seen, 1.0);
     let default = window(0.0, 0.0, Point2::ORIGIN);
     let second = window(200.0, 150.0, Point2::new(50.0, 25.0));
+    let itself = |x, y, width, height| {
+        ViewportEntity::new(Point2::new(x, y), width, height, Point2::new(x, y), 1.0)
+    };
+    let over_the_sheet = itself(210.0, 148.5, 420.0, 297.0);
+    let papers_own = itself(200.0, 138.5, 480.0, 320.0);
     let sheets = [
         ("acadrust-window-unlisted", vec![default]),
         ("acadrust-window-alone", vec![default]),
         ("acadrust-two-windows", vec![default, second]),
-        ("acadrust-paper-alone", vec![]),
-        ("acadrust-paper-and-window", vec![second]),
+        ("acadrust-window-over-the-sheet", vec![over_the_sheet]),
+        ("acadrust-paper-alone", vec![papers_own]),
+        ("acadrust-paper-and-window", vec![papers_own, second]),
     ];
     for (name, windows) in sheets {
         for version in ["AC1015", "AC1018", "AC1021"] {
@@ -257,7 +312,7 @@ fn a_viewport_nothing_tells_from_a_window_is_kept() {
                 // Whether the sheet is the one last on screen, too (67).
                 groups.retain(|(code, _)| *code != 67);
                 for (code, value) in &mut groups {
-                    if matches!(*code, 1 | 5 | 71 | 330 | 331 | cad_dxf::LISTED_VIEWPORT) {
+                    if matches!(*code, 1 | 5 | 71 | 330 | 331 | cad_dxf::OWN_VIEWPORT) {
                         value.clear();
                     }
                 }

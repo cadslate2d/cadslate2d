@@ -608,9 +608,10 @@ fn a_multileader_keeps_its_properties_group_and_space_s_draw_order() {
     }
 }
 
-/// #631: a DWG has no viewport numbers. The first on a layout is the
-/// paper's own, and the window after it is kept, even one that shows the
-/// model at itself, as `SHEETLAYOUT` makes at 1:1.
+/// #631: a DWG has no viewport numbers, and a file of ours says all the same
+/// which is the paper's own. The window after it is kept, even one that lies
+/// over the whole sheet and shows the model at itself, as `SHEETLAYOUT` makes
+/// at 1:1.
 #[test]
 fn a_window_that_shows_the_model_at_itself_is_kept_in_every_version() {
     use cad_core::Point2;
@@ -636,6 +637,41 @@ fn a_window_that_shows_the_model_at_itself_is_kept_in_every_version() {
         let shown: Vec<&Entity> = back.shown_in(id).map(|(_, entity)| entity).collect();
         assert_eq!(shown, [&Entity::Viewport(window)], "{version:?}");
     }
+}
+
+/// #631: an R2000 file says which viewport is the paper's own as AutoCAD's
+/// does, in the viewport entity headers of the paper last on screen: one of
+/// no viewport, then the paper's own, named 1, then the windows, named
+/// nothing. A drawing with no layout has a paper's own there too.
+#[test]
+fn an_r2000_file_names_its_papers_own_viewport() {
+    use cad_core::Point2;
+    use cad_document::{Layout, ViewportEntity};
+    use cad_dwg::objects::types;
+    let headers = |drawing: &Drawing| -> Vec<String> {
+        let bytes = cad_dwg::export(drawing, Version::R2000).unwrap();
+        let file = cad_dwg::File::open(&bytes).unwrap();
+        let mut names = Vec::new();
+        for object in file.objects().map(Result::unwrap) {
+            if object.type_code == types::VIEWPORT_ENTITY_HEADER {
+                let (_, mut streams) = file.open_object(&object).unwrap();
+                file.object_common(&mut streams, &object).unwrap();
+                names.push(streams.text(file.limits()).unwrap());
+            }
+        }
+        names
+    };
+    let mut drawing = Drawing::default();
+    assert_eq!(headers(&drawing), ["", "1"]);
+    let mut tx = drawing.transaction();
+    let sheet = tx.add_layout(Layout::named("Sheet")).unwrap();
+    for x in [100.0, 200.0] {
+        let center = Point2::new(x, 100.0);
+        let window = ViewportEntity::new(center, 80.0, 60.0, Point2::ORIGIN, 1.0);
+        tx.insert_in(sheet, window).unwrap();
+    }
+    tx.commit();
+    assert_eq!(headers(&drawing), ["", "1", "", ""]);
 }
 
 /// ADR-0042 §4: this writer does not carry images yet. A drawing with one

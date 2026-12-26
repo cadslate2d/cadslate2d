@@ -163,7 +163,7 @@ pub fn entity(
         "WIPEOUT" => wipeout(&mut w, &f),
         "DIMENSION" => dimension(&mut w, &f, type_code, names)?,
         "LEADER" => leader(&mut w, &f, names),
-        "VIEWPORT" => viewport(&mut w, &f),
+        "VIEWPORT" => viewport(&mut w, &f, place.viewport_header),
         "MULTILEADER" => mleader(&mut w, &f, names)?,
         other => {
             return Err(WriteError::new(
@@ -924,7 +924,7 @@ fn leader(w: &mut ObjectWriter, f: &Fields<'_>, names: &Names) {
 }
 
 /// A VIEWPORT entity (§20.4.38) of R2000.
-fn viewport(w: &mut ObjectWriter, f: &Fields<'_>) {
+fn viewport(w: &mut ObjectWriter, f: &Fields<'_>, header: u64) {
     let d = &mut w.data;
     d.bd3(f.point(10).unwrap_or(Point2::ORIGIN), f.z(10));
     d.bd(f.real(40).unwrap_or(1.0));
@@ -981,7 +981,7 @@ fn viewport(w: &mut ObjectWriter, f: &Fields<'_>) {
     let h = &mut w.handles;
     h.handle(5, 0); // the clip boundary
     if !r2004 {
-        h.handle(5, 0); // the viewport entity header
+        h.handle(5, header); // the viewport entity header
     }
     h.handle(5, 0); // the named UCS
     h.handle(5, 0); // the base UCS

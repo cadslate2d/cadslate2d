@@ -185,7 +185,8 @@ pub fn layout(
     let active_viewport = h.handle()?.resolve(handle);
     h.handle()?; // the base UCS
     h.handle()?; // the named UCS
-    // The viewports on its paper, the paper's own first (#631).
+    // The viewports on its paper: the first is the paper's own where its
+    // writer puts that first (`crate::papers`, #631).
     let mut listed = None;
     for _ in 0..viewports {
         let viewport = h.handle()?.resolve(handle);
@@ -210,7 +211,7 @@ pub fn layout(
         groups.handle(331, active_viewport);
     }
     if let Some(first) = listed.filter(|first| *first != 0) {
-        groups.handle(cad_dxf::LISTED_VIEWPORT, first);
+        groups.handle(cad_dxf::OWN_VIEWPORT, first);
     }
     Ok(ObjectRecord {
         kind: "LAYOUT",
