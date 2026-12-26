@@ -84,17 +84,49 @@ pub fn control(
     Ok(w.finish())
 }
 
-/// The viewport entity header control (§20.4.70), empty: R2000 files
-/// carry one.
-pub fn viewport_entity_header_control(handle: u64) -> ObjectBytes {
+/// The viewport entity header control (§20.4.70), which R2000 files carry,
+/// with its headers. It counts them in a signed sixteen bits (a BS): one that
+/// listed more would say another number, or none, before all of them.
+pub fn viewport_entity_header_control(
+    handle: u64,
+    headers: &[u64],
+) -> Result<ObjectBytes, WriteError> {
+    let count = i16::try_from(headers.len())
+        .map_err(|_| WriteError::new("VIEWPORT", "more than the 32767 an R2000 file can list"))?;
     let mut w = ObjectWriter::new(
         types::VIEWPORT_ENTITY_HEADER_CONTROL,
         handle,
         crate::Version::R2000,
     );
     w.object_common(0);
-    w.data.bs(0);
+    w.data.bs(count);
     w.object_handles(0, 0);
+    for header in headers {
+        w.handles.handle(2, *header);
+    }
+    Ok(w.finish())
+}
+
+/// A viewport entity header (§20.4.71), as AutoCAD writes one: of
+/// `viewport` under `name`, with the header after it.
+pub fn viewport_entity_header(
+    handle: u64,
+    control: u64,
+    name: &str,
+    viewport: u64,
+    next: u64,
+) -> ObjectBytes {
+    let mut w = ObjectWriter::new(types::VIEWPORT_ENTITY_HEADER, handle, crate::Version::R2000);
+    w.object_common(0);
+    w.text(name);
+    w.data.bit(1); // the 64 flag
+    w.data.bs(0); // no xref
+    w.data.bit(0);
+    w.data.bit(1); // on
+    w.object_handles(control, 0);
+    w.handles.handle(5, 0);
+    w.handles.handle(4, viewport);
+    w.handles.handle(5, next);
     w.finish()
 }
 
@@ -633,6 +665,7 @@ mod tests {
                 ltype_byblock: 0x23,
                 ltype_bylayer: 0x24,
                 ltype_continuous: 0,
+                viewports: HashMap::new(),
             };
             for table in [
                 "BLOCK_RECORD",

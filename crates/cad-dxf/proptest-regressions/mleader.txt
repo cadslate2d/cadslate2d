@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc d83b4bfa626873cb858aa2b61086096fd88696f5fd279ab66f125780f4ad4040 # shrinks to leaders = [[Point2 { x: 0.0, y: 0.0 }]], landing = Point2 { x: 0.0, y: 0.0 }, words = None, block_scale = None, arrow = 0.1, gap = 0.0, dogleg = 0.0, height = 0.1, own_style = false, default_block = false

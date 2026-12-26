@@ -32,6 +32,19 @@ impl Groups {
         self.0.push((code, format!("{handle:X}")));
     }
 
+    /// The last handle under `code`.
+    pub fn last_handle(&self, code: i32) -> Option<u64> {
+        let (_, value) = self.0.iter().rfind(|(c, _)| *c == code)?;
+        u64::from_str_radix(value, 16).ok()
+    }
+
+    /// The last handle under `code`, no longer among the groups.
+    pub fn take_handle(&mut self, code: i32) -> Option<u64> {
+        let handle = self.last_handle(code);
+        self.0.retain(|(c, _)| *c != code);
+        handle
+    }
+
     /// A point under `x` and `x + 10`.
     pub fn point(&mut self, x: i32, point: Point2) {
         self.real(x, point.x);

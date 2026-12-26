@@ -60,7 +60,8 @@ test("drafting on a layout leaves the model as it was, and the tabs go between t
   const file = await downloadFrom(page, () => enter(page, "DXFOUT"));
   expect(entities(file.text, "LINE")).toHaveLength(2);
   expect(entities(file.text, "LINE", "BLOCKS")).toHaveLength(1);
-  expect(entities(file.text, "VIEWPORT", "BLOCKS")).toHaveLength(1);
+  // Before the viewport, the paper's own (#631).
+  expect(entities(file.text, "VIEWPORT", "BLOCKS")).toHaveLength(2);
 });
 
 test("a layout with two viewports at different scales is drawn, the model through each", async ({
