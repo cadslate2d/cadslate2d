@@ -742,9 +742,12 @@ export class CadEngine {
     return this.#session.snapshot_bytes();
   }
 
-  /** Records that the drawing was saved as `format` — to `name`, when it has a file now. */
-  markExported(name: string | undefined, format: DocumentFormat): number {
-    return this.#session.mark_exported(name, format);
+  /**
+   * Records that the drawing, as it was at `revision`, was saved as `format`
+   * — to `name`, when it has a file now. What was drawn since is unsaved (#574).
+   */
+  markExported(name: string | undefined, format: DocumentFormat, revision: number): number {
+    return this.#session.mark_exported(name, format, revision);
   }
 
   /**

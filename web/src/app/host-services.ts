@@ -32,6 +32,9 @@ export interface PickedFile {
 export type FileContent = string | Uint8Array<ArrayBuffer>;
 
 export interface FileAccess {
+  // What is written to one file is written in the order it was asked for,
+  // so the newest is what the file holds (#574).
+
   /** Whether a saved file can be written again without asking where. */
   readonly writesBack: boolean;
   /** Lets the user choose a file. Resolves to `undefined` if they cancel. */
@@ -215,11 +218,41 @@ function cancelled(error: unknown): boolean {
   return error instanceof DOMException && error.name === "AbortError";
 }
 
+/**
+ * Whether the browser refused to show a picker, or its question about a file,
+ * because no key press or click of the user's was recent enough.
+ */
+export function lacksClick(error: unknown): boolean {
+  return error instanceof DOMException && error.name === "SecurityError";
+}
+
 /** Whether the handle may be written, asking the user if the browser wants that. */
 async function mayWrite(handle: FileSystemFileHandle): Promise<boolean> {
   const options = { mode: "readwrite" } as const;
   if ((await handle.queryPermission?.(options)) === "granted") return true;
   return (await handle.requestPermission?.(options)) === "granted";
+}
+
+/** The writes under way, each with its file, in the order they were asked for. */
+const writes = new Set<{ handle: FileSystemFileHandle; done: Promise<unknown> }>();
+
+/** Runs `work`, which writes to `handle`'s file, once every write to that file asked for before is done. */
+async function inTurn<T>(handle: FileSystemFileHandle, work: () => Promise<T>): Promise<T> {
+  const before = [...writes];
+  const run = async () => {
+    for (const write of before) {
+      if (await write.handle.isSameEntry(handle)) await write.done;
+    }
+    return work();
+  };
+  const done = run();
+  const write = { handle, done: done.catch(() => undefined) };
+  writes.add(write);
+  try {
+    return await done;
+  } finally {
+    writes.delete(write);
+  }
 }
 
 async function writeThrough(handle: FileSystemFileHandle, content: FileContent): Promise<void> {
@@ -261,7 +294,7 @@ export const fileSystemAccessFiles: FileAccess = {
         suggestedName,
         types: saveTypesFor(mimeType, format),
       });
-      await writeThrough(handle, content);
+      await inTurn(handle, () => writeThrough(handle, content));
       return { name: handle.name, handle };
     } catch (error) {
       if (cancelled(error)) return undefined;
@@ -270,9 +303,18 @@ export const fileSystemAccessFiles: FileAccess = {
   },
 
   async write(target, content) {
-    if (!target.handle || !(await mayWrite(target.handle))) return false;
-    await writeThrough(target.handle, content);
-    return true;
+    const { handle } = target;
+    if (!handle) return false;
+    // Asked before its turn comes: a question is shown only while the key
+    // press that led to it is recent, and the write before may be slow.
+    const allowed = mayWrite(handle);
+    const written = inTurn(handle, async () => {
+      if (!(await allowed)) return false;
+      await writeThrough(handle, content);
+      return true;
+    });
+    written.catch(() => undefined);
+    return (await allowed) && written;
   },
 };
 

@@ -62,6 +62,35 @@ test.describe("file handles", () => {
     await expect(page.getByTestId("document")).toHaveText("drawing.dwg");
   });
 
+  // Chromium shows a picker only right after a key press or a click (#574).
+  test("a save the browser wants a click for is offered as one", async ({ page, browserName }) => {
+    test.skip(browserName !== "chromium", "the File System Access API is Chromium's");
+    await openApp(page, { fileSystemAccess: "fake" });
+    await page.evaluate(() => {
+      const scope = window as unknown as { showSaveFilePicker: (options?: object) => unknown };
+      const picker = scope.showSaveFilePicker;
+      let refusals = 2;
+      scope.showSaveFilePicker = (options) =>
+        refusals-- > 0
+          ? Promise.reject(new DOMException("Must be handling a user gesture.", "SecurityError"))
+          : picker(options);
+    });
+    const question = page.getByTestId("save-again");
+    await enter(page, "L", "0,0", "100,50", "");
+    await page.keyboard.press("Control+s");
+    await expect(question).toContainText("The drawing is not saved yet.");
+    await page.keyboard.press("Escape");
+    await expect(question).toHaveCount(0);
+    await expect(page.getByTestId("document")).toHaveText("Untitled •");
+
+    await page.keyboard.press("Control+s");
+    await question.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(question).toHaveCount(0);
+    await expect(page.getByTestId("document")).toHaveText("drawing.dxf");
+    const store = await fakeFiles(page);
+    expect(lines(store.files["drawing.dxf"] ?? "")).toEqual([[0, 0, 100, 50]]);
+  });
+
   // A real handle rides in the autosave record (it survives the structured
   // clone); the faked ones here are plain objects and cannot, so this checks
   // the name, and that the drawing comes back under it.

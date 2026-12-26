@@ -362,7 +362,7 @@ fn mspace_then_pspace_with_no_change_commits_nothing() {
     let before = viewport(&h, sheet);
     let revision = h.session.drawing().revision();
     // Saved: MSPACE and back must not make it unsaved.
-    h.session.mark_exported(None, crate::FileFormat::Dxf);
+    h.mark_exported(None, crate::FileFormat::Dxf);
     assert!(!h.session.ui_state().unsaved_changes);
     let log_length = h.log().len();
     h.enter("MSPACE");
