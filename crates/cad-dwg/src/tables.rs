@@ -38,6 +38,12 @@ fn row_head(streams: &mut Streams<'_>, file: &File<'_>) -> Result<(String, bool)
     Ok((name, flag64 || xdep))
 }
 
+/// The name of a row nothing else is taken from: an application's (APPID,
+/// §20.4.66), by which extended data is known.
+pub fn name(file: &File<'_>, streams: &mut Streams<'_>) -> Result<String, DwgError> {
+    row_head(streams, file).map(|(name, _)| name)
+}
+
 /// The colour groups of a row or an entity: 62 for the index, 420 for a
 /// true colour.
 pub fn color_groups(groups: &mut Groups, color: Color, off: bool) {

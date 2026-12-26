@@ -314,3 +314,115 @@ fn strings_are_read_in_the_drawing_s_code_page() {
         );
     }
 }
+
+/// A drawing with fills behind its dimensions' and multileaders' text, read
+/// by the independent writer from a fixture of ezdxf's and written by it as
+/// a DWG of `version`. It goes past this project's DXF writer, which has no
+/// fill to write.
+fn with_text_fills(source: &str, version: acadrust::DxfVersion) -> Vec<u8> {
+    let path = root().join("test-data/dxf/valid").join(source);
+    let mut document =
+        acadrust::DxfReader::from_reader(std::io::Cursor::new(fs::read(path).unwrap()))
+            .and_then(|reader| reader.read())
+            .unwrap();
+    document.version = version;
+    acadrust::DwgWriter::write_to_vec(&document).unwrap()
+}
+
+/// A fill behind a dimension's or a multileader's text is reported from a
+/// DWG as from a DXF (§24.2): the style's DIMTFILL, which R2007 has, a
+/// dimension's own override, in its extended data, and the note's flag.
+#[test]
+fn a_fill_behind_a_dimensions_or_a_multileaders_text_is_reported() {
+    use acadrust::DxfVersion::{AC1015, AC1018, AC1021};
+    for version in [AC1015, AC1018, AC1021] {
+        let bytes = with_text_fills("ezdxf-r2010-text-fills.dxf", version);
+        let report = cad_dwg::import(&bytes).unwrap().report;
+        assert_eq!((report.dimensions, report.mleaders), (4, 3), "{version:?}");
+        // The writer gives a style's fill to R2007 alone.
+        let styles = (version == AC1021).then_some(2);
+        for (key, count) in [
+            ("(DIMENSION text background)", Some(1)),
+            ("(DIMSTYLE text background)", styles),
+            ("(MULTILEADER text background)", Some(2)),
+        ] {
+            let reported = report.unsupported.get(key).copied();
+            assert_eq!(reported, count, "{version:?}: {key}");
+            let named = report.losses().iter().any(|line| line.contains(key));
+            assert_eq!(named, count.is_some(), "{version:?}: {key}");
+        }
+    }
+}
+
+/// Any application may leave any amount of extended data on a dimension.
+/// What the reader has no use for is no part of its record, so a budget of
+/// groups that admits the dimension without it admits it with it, and the
+/// fill among it is still found.
+#[test]
+fn extended_data_of_no_use_here_costs_a_dimension_nothing() {
+    use acadrust::xdata::{ExtendedDataRecord, XDataValue};
+    use acadrust::{DxfVersion, EntityType};
+    let path = root().join("test-data/dxf/valid/ezdxf-r2010-text-fills.dxf");
+    let plain = acadrust::DxfReader::from_reader(std::io::Cursor::new(fs::read(path).unwrap()))
+        .and_then(|reader| reader.read())
+        .unwrap();
+    for version in [DxfVersion::AC1015, DxfVersion::AC1021] {
+        let mut plain = plain.clone();
+        plain.version = version;
+        plain
+            .app_ids
+            .add(acadrust::tables::AppId::new("SOMEONE_ELSE"))
+            .unwrap();
+        let mut laden = plain.clone();
+        let mut dimensions = 0;
+        for entity in laden.entities_mut() {
+            if let EntityType::Dimension(dimension) = entity {
+                dimensions += 1;
+                let data = &mut dimension.base_mut().common.extended_data;
+                for name in ["SOMEONE_ELSE", "ACAD_DSTYLE_DIMTEXT_FILL"] {
+                    let mut record = ExtendedDataRecord::new(name);
+                    for n in 0..5000 {
+                        record.add_value(XDataValue::Integer16(n));
+                    }
+                    data.add_record(record);
+                }
+            }
+        }
+        assert_eq!(dimensions, 4);
+        let plain = acadrust::DwgWriter::write_to_vec(&plain).unwrap();
+        let laden = acadrust::DwgWriter::write_to_vec(&laden).unwrap();
+        let read = |bytes: &[u8], max_record_groups| {
+            cad_dwg::import_with_limits(
+                bytes,
+                &cad_dwg::ImportLimits::default(),
+                &cad_dxf::ImportLimits {
+                    max_record_groups,
+                    ..cad_dxf::ImportLimits::default()
+                },
+            )
+        };
+        // The tightest budget the drawing opens under without the data.
+        let budget = (1..1000)
+            .find(|&groups| read(&plain, groups).is_ok())
+            .expect("a budget that admits it");
+        let report = read(&laden, budget).unwrap().report;
+        assert_eq!(report.dimensions, 4, "{version:?}");
+        let fills = report.unsupported.get("(DIMENSION text background)");
+        assert_eq!(fills, Some(&1), "{version:?}");
+    }
+}
+
+/// Before R2007 a DWG has no field for DIMTFILL: AutoCAD keeps it as
+/// extended data of the style and of the dimension.
+#[test]
+fn a_fill_kept_as_extended_data_is_reported() {
+    use acadrust::DxfVersion::{AC1015, AC1018};
+    for version in [AC1015, AC1018] {
+        let bytes = with_text_fills("ezdxf-r2000-text-fills.dxf", version);
+        let report = cad_dwg::import(&bytes).unwrap().report;
+        assert_eq!(report.dimensions, 3, "{version:?}");
+        for key in ["(DIMENSION text background)", "(DIMSTYLE text background)"] {
+            assert_eq!(report.unsupported.get(key), Some(&1), "{version:?}: {key}");
+        }
+    }
+}

@@ -11,7 +11,7 @@ use cad_dxf::{Record, Section};
 use crate::bits::Color;
 use crate::entities::{self, Decoded, LinetypeRef};
 use crate::groups::Groups;
-use crate::objects::{fixed_type_is_entity, types};
+use crate::objects::{RawObject, fixed_type_is_entity, types};
 use crate::records::{self, ObjectRecord};
 use crate::tables::{self, BlockHeader, Row};
 use crate::{DwgError, File, ImportLimits};
@@ -67,6 +67,12 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
     let mut objects: Vec<ObjectRecord> = Vec::new();
     let mut book_colors: HashMap<u64, Color> = HashMap::new();
     let mut unreadable: Vec<String> = Vec::new();
+    // The dimensions and dimension styles with extended data, where they lie
+    // in the file, and the applications whose data on them is read, by their
+    // handles. Whose the data is shows only once every object has been met,
+    // so none is kept until then.
+    let mut extended: HashMap<u64, RawObject<'_>> = HashMap::new();
+    let mut applications: HashMap<u64, String> = HashMap::new();
 
     for object in file.objects() {
         let object = match object {
@@ -85,7 +91,7 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
         }
         let is_entity = fixed_type_is_entity(object.type_code)
             .unwrap_or_else(|| class.is_some_and(|c| c.is_entity()));
-        let Ok((_, mut streams)) = file.open_object(&object) else {
+        let Ok((header, mut streams)) = file.open_object(&object) else {
             unreadable.push(UNREADABLE.to_owned());
             continue;
         };
@@ -97,6 +103,9 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
                 class.map(|c| c.dxf_name.as_str()),
             ) {
                 Ok(decoded) => {
+                    if decoded.kind == "DIMENSION" && !header.eed.is_empty() {
+                        extended.insert(object.handle, object);
+                    }
                     order.push(decoded.handle);
                     entities.insert(decoded.handle, decoded);
                 }
@@ -170,7 +179,19 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
             (types::LTYPE, _) => tables::linetype(file, &mut streams, &common, handle).map(Some),
             (types::STYLE, _) => tables::text_style(file, &mut streams, &common, handle).map(Some),
             (types::DIMSTYLE, _) => {
+                if !header.eed.is_empty() {
+                    extended.insert(handle, object);
+                }
                 tables::dim_style(file, &mut streams, &common, handle).map(Some)
+            }
+            (types::APPID, _) => {
+                // One with no name to be read says nothing of the drawing.
+                if let Ok(name) = tables::name(file, &mut streams)
+                    && cad_dxf::keeps_text_fill(&name)
+                {
+                    applications.insert(handle, name);
+                }
+                Ok(None)
             }
             (types::BLOCK_HEADER, _) => {
                 match tables::block_header(file, &mut streams, &common, handle) {
@@ -230,6 +251,24 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
         .chain(blocks.iter().map(|b| (b.handle, b.name.as_str())))
         .collect();
     let name_of = |handle: u64| names.get(&handle).copied();
+
+    // Any application may leave any amount of data on an object: another's
+    // is not read out, and of these only what the fill behind a dimension's
+    // text comes to is the record's.
+    let text_fill = |handle: u64| -> Vec<(i32, String)> {
+        let opened = extended
+            .get(&handle)
+            .filter(|_| !applications.is_empty())
+            .and_then(|object| file.open_object(object).ok());
+        let data = opened.into_iter().flat_map(|(header, _)| header.eed);
+        data.filter_map(|(application, bytes)| {
+            let name = applications.get(&application.resolve(handle))?;
+            let groups = crate::extended::groups(name, &bytes, file.version());
+            Some(cad_dxf::text_fill_groups(&groups.0))
+        })
+        .find(|groups| !groups.is_empty())
+        .unwrap_or_default()
+    };
 
     let mut out: Vec<Record> = Vec::new();
 
@@ -293,6 +332,7 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
         {
             groups.text(7, name);
         }
+        groups.0.extend(text_fill(row.handle));
         out.push(Record {
             section: Section::Tables,
             kind: row.kind.to_owned(),
@@ -367,6 +407,7 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
                 &decoded.groups.0[..]
             };
             groups.0.extend(own.iter().cloned());
+            groups.0.extend(text_fill(decoded.handle));
             out.push(Record {
                 section,
                 kind: decoded.kind.clone(),

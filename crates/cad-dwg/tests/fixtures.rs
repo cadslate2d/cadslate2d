@@ -692,6 +692,7 @@ fn the_matrix_names_only_tests_and_fixtures_that_exist() {
         "src/sections.rs",
         "src/objects.rs",
         "src/classes.rs",
+        "src/extended.rs",
         "src/header.rs",
         "src/records.rs",
         "src/write/objects.rs",
@@ -702,6 +703,7 @@ fn the_matrix_names_only_tests_and_fixtures_that_exist() {
         "src/write/crc64.rs",
         "tests/fixtures.rs",
         "tests/drawing.rs",
+        "tests/memory.rs",
         "tests/writer.rs",
     ]
     .iter()

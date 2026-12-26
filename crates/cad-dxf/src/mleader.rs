@@ -4,6 +4,8 @@
 //! CONTEXT_DATA{` and `301 }`. Inside it come:
 //! - the content: an MTEXT's words (`290` 1, then `304`), or a block
 //!   (`296` 1, then its record's handle, `341`, and its scale, `16`);
+//!   an MTEXT has a fill behind it when `292` is 1, whatever `291` — the
+//!   canvas's colour rather than its own (`91`) — says;
 //! - then each leader root, between `302 LEADER{` and `303 }`: the last
 //!   leader point (`10`, `20`) — our landing — the dogleg's direction and
 //!   length, and its leader lines, each between `304 LEADER_LINE{` and
@@ -26,6 +28,8 @@ pub(crate) const SECOND_ROOT: &str = "(MULTILEADER with two roots)";
 pub(crate) const UNDEFINED_BLOCK: &str = "(MULTILEADER of an undefined block)";
 /// Spline leaders, read straight through their points.
 pub(crate) const SPLINE_LEADER: &str = "(MULTILEADER spline leader)";
+/// A fill behind the note's words: they are kept, and what it hid shows.
+pub(crate) const BACKGROUND: &str = "(MULTILEADER text background)";
 
 /// What a MULTILEADER record holds that the drawing keeps.
 pub(crate) struct Read {
@@ -48,6 +52,7 @@ pub(crate) fn read(raw: &[(i32, String)]) -> Option<Read> {
     let mut landing: Option<Point2> = None;
     let mut text: Option<String> = None;
     let mut has_text = false;
+    let mut has_fill = false;
     let mut has_block = false;
     let mut block: Option<String> = None;
     let mut block_scale: Option<f64> = None;
@@ -96,6 +101,7 @@ pub(crate) fn read(raw: &[(i32, String)]) -> Option<Read> {
             (304, _) if context && !root && has_text && text.is_none() => {
                 text = Some(plain_mtext(value).0);
             }
+            (292, flag) if context && !root => has_fill = flag == "1",
             (296, "1") if context && !root => has_block = true,
             (341, handle) if context && !root && has_block && block.is_none() => {
                 block = Some(handle.to_uppercase());
@@ -124,6 +130,9 @@ pub(crate) fn read(raw: &[(i32, String)]) -> Option<Read> {
         },
         _ => MLeaderContent::None,
     };
+    if has_fill && matches!(content, MLeaderContent::Text(_)) {
+        dropped.push(BACKGROUND);
+    }
     let mleader = MLeaderEntity {
         leaders,
         landing,
