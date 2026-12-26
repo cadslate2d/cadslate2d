@@ -286,7 +286,7 @@ pub fn write_records(records: &[Record], version: Version) -> Result<Vec<u8>, Wr
     if let Some(control) = plan.vx_control {
         let headers = &plan.vx_headers;
         let handles: Vec<u64> = headers.iter().map(|header| header.handle).collect();
-        objects.push(tables::viewport_entity_header_control(control, &handles));
+        objects.push(tables::viewport_entity_header_control(control, &handles)?);
         for header in headers {
             objects.push(tables::viewport_entity_header(
                 header.handle,
@@ -847,13 +847,15 @@ impl<'a> Plan<'a> {
         } else {
             viewport_headers(listed.iter().map(|paper| &names.viewports[paper]), seed + 1)
         };
-        for header in vx_headers.iter().filter(|header| header.viewport != 0) {
-            let viewport = Some(header.viewport);
-            let of_it = |(record, _): &&mut (&Record, Placement)| {
-                Fields::new(&record.groups).handle(5) == viewport
-            };
-            if let Some((_, place)) = entities.iter_mut().find(of_it) {
-                place.viewport_header = header.handle;
+        let header_of: HashMap<u64, u64> = vx_headers
+            .iter()
+            .map(|header| (header.viewport, header.handle))
+            .collect();
+        for (record, place) in &mut entities {
+            if record.kind == "VIEWPORT" {
+                let viewport = Fields::new(&record.groups).handle(5);
+                let header = viewport.and_then(|viewport| header_of.get(&viewport));
+                place.viewport_header = header.copied().unwrap_or(0);
             }
         }
         let handseed = seed + u64::from(vx_control.is_some()) + vx_headers.len() as u64;
