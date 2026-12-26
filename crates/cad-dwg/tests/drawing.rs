@@ -188,10 +188,10 @@ fn all_windows(drawing: &Drawing) -> Vec<cad_document::ViewportEntity> {
 
 /// #631: sheets made in acadrust and written by it, nothing of ours in
 /// between. A window that library puts on a paper as it makes one — at the
-/// origin, showing the model there at 1:1, the only one — is a window,
-/// whether or not its `LAYOUT` lists it; a paper's own viewport is none,
-/// alone on its sheet or with a window that was active. So it stays, saved
-/// by us and opened again.
+/// origin, showing the model there at 1:1 — is a window, whether or not its
+/// `LAYOUT` lists it, and whether it is the only one or the first of two; a
+/// paper's own viewport is none, alone on its sheet or with a window that
+/// was active. So it stays, saved by us and opened again.
 #[test]
 fn an_independent_writers_windows_are_kept_and_its_papers_own_is_not() {
     use cad_core::Point2;
@@ -200,14 +200,13 @@ fn an_independent_writers_windows_are_kept_and_its_papers_own_is_not() {
     let window =
         |x, y, seen: Point2| ViewportEntity::new(Point2::new(x, y), 297.0, 210.0, seen, 1.0);
     let default = window(0.0, 0.0, Point2::ORIGIN);
+    let second = window(200.0, 150.0, Point2::new(50.0, 25.0));
     let sheets = [
         ("acadrust-window-unlisted", vec![default]),
         ("acadrust-window-alone", vec![default]),
+        ("acadrust-two-windows", vec![default, second]),
         ("acadrust-paper-alone", vec![]),
-        (
-            "acadrust-paper-and-window",
-            vec![window(200.0, 150.0, Point2::new(50.0, 25.0))],
-        ),
+        ("acadrust-paper-and-window", vec![second]),
     ];
     for (name, windows) in sheets {
         for version in ["AC1015", "AC1018", "AC1021"] {

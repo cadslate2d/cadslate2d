@@ -2606,7 +2606,8 @@ impl<'a> Reader<'a> {
             let paper = PaperView {
                 listed,
                 active,
-                area: layout.printable_area(),
+                sheet: layout.sheet(),
+                printed: layout.printable_area(),
             };
             self.leave_out_the_papers_own_viewport(&mut block.entities, Some(&paper));
             kept.push((order, layout, block.entities));
@@ -3315,8 +3316,9 @@ struct PaperView {
     /// The active one (331): the last worked in, a window as likely as the
     /// paper's own.
     active: Option<String>,
-    /// Its printable area.
-    area: Aabb,
+    /// The whole sheet, and its printable area.
+    sheet: Aabb,
+    printed: Aabb,
 }
 
 impl PaperView {
@@ -3325,9 +3327,9 @@ impl PaperView {
     /// where the layout names one of them as active — a writer that says
     /// neither has not said that the paper has one.
     ///
-    /// A library may write the only window on a paper in that very place,
-    /// with nothing else to tell it by. So one alone on its paper is the
-    /// paper's only when it lies over the paper, as the paper's own does.
+    /// A library may write a window in that very place, with nothing else to
+    /// tell it by, whatever else is on the sheet. So it is the paper's only
+    /// when it lies over all of the paper, as the paper's own does.
     fn says_is_its_own<'a>(
         &self,
         viewports: &'a [(usize, ViewportEntity, &'a Pending)],
@@ -3343,25 +3345,26 @@ impl PaperView {
             (None, None) => None,
         }
         .filter(|(.., pending)| matches!(pending.viewport_number, None | Some(0)))?;
-        (viewports.len() > 1 || self.lies_under(&own.1)).then_some(own)
+        self.covers_the_sheet(&own.1).then_some(own)
     }
 
-    /// Whether a viewport lies over the paper: its centre on it and its
-    /// frame around it. Some writers lay their paper's own as the plotter
-    /// holds the paper, not as the sheet is seen.
-    fn lies_under(&self, viewport: &ViewportEntity) -> bool {
-        let slack = LinearTolerance::DEFAULT
-            .around(&self.area.corners())
-            .value();
-        let (low, centre, high) = (self.area.min(), viewport.center, self.area.max());
-        let turned = low + Vec2::new(high.y - low.y, high.x - low.x);
+    /// Whether a viewport covers the sheet: its centre where the paper is
+    /// printed on, and its frame around the whole sheet, margins and all.
+    /// Some writers lay their paper's own as the plotter holds the paper,
+    /// not as the sheet is seen.
+    fn covers_the_sheet(&self, viewport: &ViewportEntity) -> bool {
+        let (sheet, printed) = (self.sheet, self.printed);
+        let slack = LinearTolerance::DEFAULT.around(&sheet.corners()).value();
+        let (low, centre, high) = (printed.min(), viewport.center, printed.max());
         let within = |low: f64, at: f64, high: f64| low + slack < at && at < high - slack;
         let centred = within(low.x, centre.x, high.x) && within(low.y, centre.y, high.y);
+        let size = sheet.max() - sheet.min();
+        let turned = sheet.min() + Vec2::new(size.y, size.x);
         let frame = viewport.frame().expanded(slack);
         centred
-            && [high, turned]
+            && [sheet.max(), turned]
                 .iter()
-                .any(|corner| frame.contains(&Aabb::from_points(low, *corner)))
+                .any(|corner| frame.contains(&Aabb::from_points(sheet.min(), *corner)))
     }
 }
 

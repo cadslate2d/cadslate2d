@@ -83,6 +83,12 @@ fn made_in_acadrust(name: &str) -> CadDocument {
         "acadrust-window-alone" => {
             doc.add_entity_to_layout(window(), "Layout1").unwrap();
         }
+        // That one, and a second window after it.
+        "acadrust-two-windows" => {
+            doc.add_entity_to_layout(window(), "Layout1").unwrap();
+            doc.add_entity_to_layout(second_window(), "Layout1")
+                .unwrap();
+        }
         // A sheet with the viewport `add_layout` gives it, its paper's own,
         // over the paper as a plotting program leaves it; and nothing else.
         "acadrust-paper-alone" => {
@@ -93,16 +99,20 @@ fn made_in_acadrust(name: &str) -> CadDocument {
         "acadrust-paper-and-window" => {
             doc.add_layout("Sheet").unwrap();
             lay_the_paper_out(&mut doc);
-            let mut window = Viewport::new();
-            window.center = Vector3::new(200.0, 150.0, 0.0);
-            window.view_center = Vector3::new(50.0, 25.0, 0.0);
-            let window = EntityType::Viewport(Box::new(window));
-            let window = doc.add_entity_to_layout(window, "Sheet").unwrap();
+            let window = doc.add_entity_to_layout(second_window(), "Sheet").unwrap();
             sheet(&mut doc).viewport = window;
         }
         _ => panic!("no document {name} is made here"),
     }
     doc
+}
+
+/// A window beside the first on its sheet, showing another part of the model.
+fn second_window() -> EntityType {
+    let mut window = Viewport::new();
+    window.center = Vector3::new(200.0, 150.0, 0.0);
+    window.view_center = Vector3::new(50.0, 25.0, 0.0);
+    EntityType::Viewport(Box::new(window))
 }
 
 /// The layout named `Sheet`.

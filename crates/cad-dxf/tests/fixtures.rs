@@ -920,8 +920,8 @@ fn the_papers_own_viewport_is_no_window_and_is_written_before_them() {
 /// #631: a sheet that was not on screen when it was saved may have its
 /// viewports numbered 0. The first is still the paper's own, unless it
 /// does not show the paper at itself or has not the status all have, or
-/// nothing says it is: its LAYOUT names no viewport of the sheet, or it is
-/// alone there and does not lie over the paper.
+/// nothing says it is: its LAYOUT names no viewport of the sheet, or it does
+/// not lie over the whole of the paper, whatever else is on it.
 #[test]
 fn the_papers_own_viewport_is_the_first_where_none_is_numbered_1() {
     let source = fs::read_to_string(fixtures("valid").join("ezdxf-r2010-layouts.dxf")).unwrap();
@@ -953,6 +953,19 @@ fn the_papers_own_viewport_is_the_first_where_none_is_numbered_1() {
         .replace("\n 12\n5.0\n 22\n4.0\n", "\n 12\n0.0\n 22\n0.0\n");
     assert_ne!(at_the_corner, unnumbered);
     assert_eq!(windows_of(&at_the_corner), [0, 1, 1]);
+    // `Bordered`'s, over what is printed of its paper and no more, as a
+    // window fitted to it is. There is another on that sheet.
+    let (before, own) = unnumbered
+        .split_once("\n 40\n462.00000000000006\n")
+        .unwrap();
+    // Its frame's height, and its view's.
+    let own = own.replacen("\n326.70000000000005\n", "\n277.0\n", 2);
+    let fitted = format!(
+        "{before}\n 40\n400.0\n 41\n{}",
+        own.trim_start_matches(" 41\n")
+    );
+    assert_ne!(fitted, unnumbered);
+    assert_eq!(windows_of(&fitted), [0, 0, 2]);
 }
 
 /// #631: an earlier version numbered its windows from 1. They are windows
