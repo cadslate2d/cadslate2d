@@ -724,6 +724,41 @@ fn with_handle(record: &cad_dxf::Record, handle: i64) -> cad_dxf::Record {
     record
 }
 
+/// A page of objects that repeats, far back, more than nine bytes of itself
+/// is decompressed by acadrust to the bytes this crate's reader makes of it:
+/// 299 linetypes more than a new drawing has fill pages with such runs. An
+/// R2004 match is coded otherwise than §4.7 says, and a reader and a writer
+/// that share a mistake agree with each other.
+#[test]
+fn acadrust_decompresses_a_large_r2004_objects_section_to_the_same_bytes() {
+    let mut records = cad_dxf::export_records(&Drawing::default());
+    let last = records.iter().rposition(|r| r.kind == "LTYPE").unwrap();
+    let more: Vec<_> = (0..299)
+        .map(|n| {
+            let mut row = with_handle(&records[last], 0xF_0000 + n);
+            let name = row.groups.iter_mut().find(|(code, _)| *code == 2);
+            name.unwrap().1 = format!("ROW{n}");
+            row
+        })
+        .collect();
+    records.splice(last + 1..last + 1, more);
+    let bytes = cad_dwg::write_records(&records, Version::R2004).unwrap();
+
+    let file = cad_dwg::File::open(&bytes).unwrap();
+    let ours = file.object_bytes();
+    assert!(ours.len() > 0x7400, "more than a page of objects");
+    assert!(file.objects().all(|object| object.unwrap().crc_matches));
+
+    let mut reader = acadrust::DwgReader::from_stream(Cursor::new(&bytes));
+    let info = reader.read_file_header().unwrap();
+    let theirs = reader
+        .get_section_buffer("AcDb:AcDbObjects", &info)
+        .unwrap();
+    let differs = ours.iter().zip(&theirs).position(|(a, b)| a != b);
+    assert_eq!(differs, None, "the first byte read differently");
+    assert!(theirs.len() >= ours.len());
+}
+
 /// ADR-0042 §4: this writer does not carry images yet. A drawing with one
 /// is written without it — the file still opens — and the loss is named
 /// before the export.
