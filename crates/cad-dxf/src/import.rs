@@ -12,7 +12,7 @@
 //! as names, and the names are resolved — rows made for the undefined
 //! ones, and reported — once the whole file has been read.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use cad_core::tolerance::{LinearTolerance, ParametricTolerance};
 use cad_core::{Aabb, EntityId, LengthUnit, Point2, Vec2};
@@ -228,55 +228,39 @@ pub fn import_records(
     limits: &ImportLimits,
 ) -> Result<Import, DxfError> {
     let mut reader = Reader::new(Groups::new("", limits.max_value_bytes), limits);
-    for mut record in records {
-        // A value carries what a file does: an escape for each character
-        // its code page lacks — a DWG before R2007 writes them, as AutoCAD
-        // does — read as the character, as the file's text is (#428).
-        for (_, value) in &mut record.groups {
-            if let std::borrow::Cow::Owned(decoded) = unescaped(value, read_as_character) {
-                *value = decoded;
-            }
-        }
-        match record.section {
-            Section::Header => {
-                for (code, value) in &record.groups {
-                    reader.header_variable(
-                        &record.kind,
-                        Group {
-                            code: *code,
-                            value: trimmed(value),
-                            raw: value,
-                            line: 0,
-                        },
-                    );
-                }
-            }
-            // A class definition says nothing a drawing holds.
-            Section::Classes => {}
-            section => {
-                let context = match section {
-                    Section::Tables => RecordContext::Tables,
-                    Section::Blocks => RecordContext::Blocks,
-                    Section::Entities => RecordContext::Entities,
-                    _ => RecordContext::Objects,
-                };
-                let kind = Group {
-                    code: 0,
-                    value: &record.kind,
-                    raw: &record.kind,
-                    line: 0,
-                };
-                let mut groups = record.groups.iter().map(|(code, value)| Group {
-                    code: *code,
-                    value: trimmed(value),
-                    raw: value,
-                    line: 0,
-                });
-                reader.take_record(context, kind, || Ok(groups.next()))?;
-            }
-        }
+    for record in records {
+        reader.hand_over(record)?;
     }
     reader.finish()
+}
+
+/// The viewports among `records` that are their papers' own and no windows,
+/// by handle: those this reader leaves out of the drawing it makes of them,
+/// found by reading the sheets and no more. A writer of another format, which
+/// has to say in that format's way which they are, asks here rather than by a
+/// rule of its own: the number 1 is not enough to say it, nor is another
+/// number to deny it (#631).
+///
+/// A record that cannot be read says nothing.
+pub fn papers_own_viewports(records: &[Record]) -> HashSet<u64> {
+    let limits = ImportLimits::default();
+    let mut reader = Reader::new(Groups::new("", limits.max_value_bytes), &limits);
+    let of_a_sheet = |record: &&Record| match record.section {
+        Section::Header => record.kind == ANOTHER_PROGRAMS,
+        Section::Classes => false,
+        Section::Tables => record.kind == "BLOCK_RECORD",
+        Section::Blocks => matches!(record.kind.as_str(), "BLOCK" | "VIEWPORT" | "ENDBLK"),
+        Section::Entities => record.kind == "VIEWPORT",
+        Section::Objects => record.kind == "LAYOUT",
+    };
+    for record in records.iter().filter(of_a_sheet) {
+        let _ = reader.hand_over(record.clone());
+    }
+    reader.layouts();
+    let handles = reader.papers_own.iter();
+    handles
+        .filter_map(|handle| u64::from_str_radix(handle, 16).ok())
+        .collect()
 }
 
 /// Imports an ASCII DXF file into a fresh drawing with an empty history.
@@ -866,6 +850,8 @@ struct Reader<'a> {
     /// `*Paper_Space` also takes what the ENTITIES section flags as paper
     /// (67), as R12 and some writers put the active layout there.
     paper_blocks: Vec<PaperBlock>,
+    /// The handles of the viewports left out as their papers' own.
+    papers_own: Vec<String>,
     /// LAYOUT objects as the file held them.
     layouts: Vec<Vec<RawGroup>>,
     /// Block record handles to their names, to pair a layout with its block.
@@ -1034,6 +1020,7 @@ impl<'a> Reader<'a> {
             open_block: None,
             total: 0,
             paper_blocks: Vec::new(),
+            papers_own: Vec::new(),
             layouts: Vec::new(),
             block_record_names: HashMap::new(),
             group_records: Vec::new(),
@@ -2744,7 +2731,8 @@ impl<'a> Reader<'a> {
                 .filter(looks_it)
         });
         if let Some(at) = own.map(|(at, ..)| *at) {
-            entities.remove(at);
+            let (_, pending) = entities.remove(at);
+            self.papers_own.extend(pending.handle);
             self.report.viewports -= 1;
         }
     }
@@ -3112,6 +3100,57 @@ impl<'a> Reader<'a> {
         drawing.import_orders(orders);
     }
 
+    /// Takes a record of another front end's.
+    fn hand_over(&mut self, mut record: Record) -> Result<(), DxfError> {
+        // A value carries what a file does: an escape for each character
+        // its code page lacks — a DWG before R2007 writes them, as AutoCAD
+        // does — read as the character, as the file's text is (#428).
+        for (_, value) in &mut record.groups {
+            if let std::borrow::Cow::Owned(decoded) = unescaped(value, read_as_character) {
+                *value = decoded;
+            }
+        }
+        match record.section {
+            Section::Header => {
+                for (code, value) in &record.groups {
+                    self.header_variable(
+                        &record.kind,
+                        Group {
+                            code: *code,
+                            value: trimmed(value),
+                            raw: value,
+                            line: 0,
+                        },
+                    );
+                }
+            }
+            // A class definition says nothing a drawing holds.
+            Section::Classes => {}
+            section => {
+                let context = match section {
+                    Section::Tables => RecordContext::Tables,
+                    Section::Blocks => RecordContext::Blocks,
+                    Section::Entities => RecordContext::Entities,
+                    _ => RecordContext::Objects,
+                };
+                let kind = Group {
+                    code: 0,
+                    value: &record.kind,
+                    raw: &record.kind,
+                    line: 0,
+                };
+                let mut groups = record.groups.iter().map(|(code, value)| Group {
+                    code: *code,
+                    value: trimmed(value),
+                    raw: value,
+                    line: 0,
+                });
+                self.take_record(context, kind, || Ok(groups.next()))?;
+            }
+        }
+        Ok(())
+    }
+
     fn finish(mut self) -> Result<Import, DxfError> {
         // The multileader styles first: the multileaders name them.
         let mleader_styles = self.mleader_styles()?;
@@ -3431,47 +3470,6 @@ impl PaperView {
 /// itself, and has the status bit ours of windows alone have not.
 fn looks_its_own(viewport: &ViewportEntity, status: Option<i64>) -> bool {
     shows_the_paper_at_itself(viewport) && status.is_some_and(|flags| flags & VIEWPORT_ENABLED != 0)
-}
-
-/// Whether each `VIEWPORT` of `records` is its paper's own by its number
-/// (69), by its handle: the rule the reader goes by, for a writer of another
-/// format, which has to say it in that format's way (#631).
-///
-/// The number 1 alone does not say it. Records signed by another program
-/// (`$ACADMAINTVER`) number a paper's own so, whatever it shows; ours do not
-/// say which version made them, and one to 0.4.0 numbered windows from 1, so
-/// there it must look it too.
-pub fn numbered_its_papers_own(records: &[Record]) -> HashMap<u64, bool> {
-    let of_another_program = records
-        .iter()
-        .any(|record| record.section == Section::Header && record.kind == ANOTHER_PROGRAMS);
-    let is_own = |record: &Record| {
-        let mut body = RecordBody::default();
-        for (code, value) in &record.groups {
-            let group = Group {
-                code: *code,
-                value: value.trim(),
-                raw: value,
-                line: 0,
-            };
-            // One with a value that is no number has none, and is refused
-            // where it is read.
-            let _ = body.absorb(group);
-        }
-        body.viewport_number == Some(1)
-            && (of_another_program
-                || matches!(body.viewport(0), Ok(Some(viewport))
-                    if looks_its_own(&viewport, body.viewport_flags)))
-    };
-    records
-        .iter()
-        .filter(|record| record.kind == "VIEWPORT")
-        .filter_map(|record| {
-            let (_, handle) = record.groups.iter().find(|(code, _)| *code == 5)?;
-            let handle = u64::from_str_radix(handle.trim(), 16).ok()?;
-            Some((handle, is_own(record)))
-        })
-        .collect()
 }
 
 /// Whether a viewport shows the paper it is on where it is: the point at

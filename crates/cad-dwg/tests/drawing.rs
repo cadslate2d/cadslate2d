@@ -208,6 +208,76 @@ fn a_window_an_earlier_version_numbered_1_is_a_window_in_a_dwg_of_its_records() 
     }
 }
 
+/// #631: the records of a file of another program, which numbers the paper on
+/// screen's own 1 and the viewports of the other sheets 0. A DWG of them opens
+/// with the windows the DXF opens with, sheet by sheet: which of those is its
+/// paper's own is found by how it lies, or is not to be found, and the DWG,
+/// which has no numbers, says it all the same.
+#[test]
+fn a_dwg_of_another_programs_records_opens_with_the_windows_its_dxf_does() {
+    use cad_dwg::Version;
+    let source = root().join("test-data/dxf/valid/ezdxf-r2010-layouts.dxf");
+    let source = fs::read_to_string(source).unwrap();
+    // `Landscape` was on screen.
+    let (others, on_screen) = source.rsplit_once("\n 69\n1\n").unwrap();
+    let others = others
+        .replace("\n 69\n1\n", "\n 69\n0\n")
+        .replace("\n 69\n3\n", "\n 69\n0\n");
+    let unnumbered = format!("{others}\n 69\n1\n{on_screen}");
+    let changed = |from: &str, to: &str| {
+        let changed = unnumbered.replace(from, to);
+        assert_ne!(changed, unnumbered);
+        changed
+    };
+    let windows_of = |drawing: &Drawing| {
+        ["Landscape", "Letter", "Bordered"].map(|sheet| {
+            let mut layouts = drawing.layouts().iter();
+            let (id, _) = layouts.find(|(_, layout)| layout.name == sheet).unwrap();
+            let on_it = drawing.entities_in(id);
+            on_it
+                .filter_map(|(_, entity)| match entity {
+                    Entity::Viewport(window) => Some(*window),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    for (name, text, counts) in [
+        ("numbered", source.clone(), [0, 0, 1]),
+        ("unnumbered", unnumbered.clone(), [0, 0, 1]),
+        (
+            "none numbered",
+            changed("\n 69\n1\n", "\n 69\n0\n"),
+            [1, 1, 2],
+        ),
+        // `Bordered`'s own shows another part of the model.
+        (
+            "elsewhere",
+            changed("\n 12\n200.0\n", "\n 12\n150.0\n"),
+            [0, 0, 2],
+        ),
+        (
+            "without status",
+            changed("\n 90\n557088\n", "\n 90\n0\n"),
+            [0, 1, 2],
+        ),
+    ] {
+        let expected = windows_of(&cad_dxf::import(text.as_bytes()).unwrap().drawing);
+        assert_eq!(expected.each_ref().map(Vec::len), counts, "{name}");
+        // But the objects the writer has no form for, which no sheet needs.
+        let mut records = records_of(&text);
+        records.retain(|record| {
+            let unwritten = ["MATERIAL", "MLINESTYLE", "DICTIONARYVAR"];
+            !unwritten.contains(&record.kind.as_str())
+        });
+        for version in [Version::R2000, Version::R2004, Version::R2007] {
+            let bytes = cad_dwg::write_records(&records, version).unwrap();
+            let dwg = cad_dwg::import(&bytes).unwrap().drawing;
+            assert_eq!(windows_of(&dwg), expected, "{name}, {version:?}");
+        }
+    }
+}
+
 /// #631: the viewport a LAYOUT names (331) is the last one worked in, not
 /// the paper's own. A file saved with a model window active, by a program
 /// that says which viewport is the paper's — in R2000 by its name in the
@@ -385,7 +455,7 @@ fn a_paper_zoomed_in_on_is_no_window_where_the_file_names_its_own_viewport() {
 /// name of the writer, ours, says nothing of — whichever sheet it is on, and
 /// whatever the other sheets have. So is one that comes before its paper's
 /// own, and one numbered 1 without the status of a paper's own, as ours to
-/// 0.4.0 numbered windows.
+/// 0.4.0 numbered windows; and one with that status and another number.
 #[test]
 fn a_window_on_a_sheet_written_without_its_own_viewport_is_kept() {
     use cad_core::Point2;
@@ -432,15 +502,18 @@ fn a_window_on_a_sheet_written_without_its_own_viewport_is_kept() {
     for version in [Version::R2000, Version::R2004, Version::R2007] {
         assert_eq!(read(&source, version), [[window]; 2], "{version:?}");
         let without = [&[0][..], &[1], &[0, 1]];
-        let numbers = ["2", "1"];
-        for (without, number) in without.iter().flat_map(|w| numbers.map(|n| (*w, n))) {
+        let numbers = [("2", "0"), ("1", "0"), ("2", "32768")];
+        let cases = without.iter().flat_map(|w| numbers.map(|n| (*w, n)));
+        for (without, (number, status)) in cases {
             let mut records = source.clone();
             for &sheet in without.iter().rev() {
                 let own = records.remove(papers_own[sheet]);
                 let left = &mut records[papers_own[sheet]];
                 assert!(left.kind == "VIEWPORT" && has(left, 69, "2") && has(left, 90, "0"));
-                let numbered = left.groups.iter_mut().find(|(c, _)| *c == 69).unwrap();
-                numbered.1 = number.to_owned();
+                for (code, value) in [(69, number), (90, status)] {
+                    let group = left.groups.iter_mut().find(|(c, _)| *c == code);
+                    group.unwrap().1 = value.to_owned();
+                }
                 let left = value(left, 5);
                 let own = value(&own, 5);
                 let layout = records
@@ -456,11 +529,14 @@ fn a_window_on_a_sheet_written_without_its_own_viewport_is_kept() {
             }
             let sheets = read(&records, version);
             for (at, sheet) in sheets.iter().enumerate() {
-                let context = format!("{version:?}, {number}, without {without:?}, sheet {at}");
+                let context =
+                    format!("{version:?}, {number}, {status}, without {without:?}, sheet {at}");
                 assert!(sheet.contains(&window), "{context}");
-                // From R2004 on each sheet says for itself; an R2000 file
-                // says it of all of them or of none.
-                let kept = if without.contains(&at) || version != Version::R2000 {
+                // From R2004 on each sheet says for itself. An R2000 file
+                // says it of the first alone, and only where the window on
+                // the second is not taken for its paper's own by that.
+                let named = !without.contains(&0) && (without != [1] || status == "0");
+                let kept = if without.contains(&at) || named || version != Version::R2000 {
                     1
                 } else {
                     2
