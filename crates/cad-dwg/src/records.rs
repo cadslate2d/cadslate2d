@@ -477,7 +477,7 @@ pub fn mleader_style(
     let first_angle = d.bd()?;
     let second_angle = d.bd()?;
     let leader_type = d.bs()?;
-    let line_color = d.cmc(version, limits)?;
+    let line_color = d.cmc(streams.strings.as_mut(), version, limits)?;
     // The linetype's handle is in the handle stream; the lineweight
     // follows the colour in the data.
     let lineweight = d.bl()?;
@@ -494,12 +494,12 @@ pub fn mleader_style(
     let right = d.bs()?;
     let angle_type = d.bs()?;
     let alignment = d.bs()?;
-    let text_color = d.cmc(version, limits)?;
+    let text_color = d.cmc(streams.strings.as_mut(), version, limits)?;
     let text_height = d.bd()?;
     let frame = d.bit()?;
     let always_left = d.bit()?;
     let align_space = d.bd()?;
-    let block_color = d.cmc(version, limits)?;
+    let block_color = d.cmc(streams.strings.as_mut(), version, limits)?;
     let (scale, sz) = d.bd3()?;
     let use_scale = d.bit()?;
     let block_rotation = d.bd()?;
@@ -627,7 +627,7 @@ pub fn view(
         d.rc()?;
         d.bd()?;
         d.bd()?;
-        d.cmc(version, limits)?;
+        d.cmc(streams.strings.as_mut(), version, limits)?;
     }
     let paper = d.bit()?;
     let associated_ucs = d.bit()?;

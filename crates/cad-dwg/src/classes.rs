@@ -21,6 +21,9 @@ pub struct Class {
     pub was_zombie: bool,
     /// 0x1F2 for a class whose instances are entities, 0x1F3 for objects.
     pub item_class_id: u16,
+    /// The maintenance release that brought the class: 0 in R2000, which
+    /// does not say.
+    pub maintenance_version: i32,
 }
 
 impl Class {
@@ -103,10 +106,14 @@ impl File<'_> {
             let dxf_name = text()?;
             let was_zombie = data.bit()? == 1;
             let item_class_id = data.bs()? as u16;
+            let mut maintenance_version = 0;
             if version >= Version::R2004 {
                 data.bl()?; // instances
-                data.bs()?; // the DWG version
-                data.bs()?; // the maintenance version
+                // Two longs, where §10.2 says shorts (ADR-0036 errata):
+                // the two are coded alike up to 255, and AutoCAD writes
+                // maintenance versions above it.
+                data.bl()?; // the DWG version
+                maintenance_version = data.bl()?;
                 data.bl()?;
                 data.bl()?;
             }
@@ -118,6 +125,7 @@ impl File<'_> {
                 dxf_name,
                 was_zombie,
                 item_class_id,
+                maintenance_version,
             });
         }
         Ok(classes)
