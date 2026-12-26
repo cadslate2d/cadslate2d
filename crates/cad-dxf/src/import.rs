@@ -610,10 +610,16 @@ struct BlockBuilder {
 type PaperEntities = Vec<(Entity, Pending)>;
 
 /// The code under which a LAYOUT record of another reader's gives the
-/// viewport the file says is the paper's own, by its handle: a DWG has its
-/// own ways to say it, a DXF the number 1 (69), and no code here (#631). No
-/// file has a negative code, and this one never reaches a drawing.
+/// viewport the file names as the paper's own, by its handle: a DWG of
+/// release 2000 names it, a DXF gives it the number 1 (69), and has no code
+/// here (#631). No file has a negative code, and this one never reaches a
+/// drawing.
 pub const OWN_VIEWPORT: i32 = -331;
+
+/// The same for the first viewport on a paper, where the file does not name
+/// the paper's own but the program that wrote it puts it first. It is the
+/// paper's own when it looks it.
+pub const FIRST_VIEWPORT: i32 = -332;
 
 /// A paper-space block (#191): the entities of a layout, read like the
 /// drawing's own, and the records the drawing has no entity for, kept as
@@ -2599,8 +2605,9 @@ impl<'a> Reader<'a> {
             let mut block = at.map(|at| paper_blocks.remove(at)).unwrap_or_default();
             let order = after(71).and_then(|v| v.parse().ok()).unwrap_or(0);
             let own = after(OWN_VIEWPORT).map(|handle| handle.to_uppercase());
+            let first = after(FIRST_VIEWPORT).map(|handle| handle.to_uppercase());
             let active = after(331).map(|handle| handle.to_uppercase());
-            groups.retain(|(code, _)| *code != OWN_VIEWPORT);
+            groups.retain(|(code, _)| !matches!(*code, OWN_VIEWPORT | FIRST_VIEWPORT));
             let layout = Layout {
                 name,
                 paper_size: None,
@@ -2612,6 +2619,7 @@ impl<'a> Reader<'a> {
             };
             let paper = PaperView {
                 own,
+                first,
                 active: active.filter(|_| numbers_them),
                 sheet: layout.sheet(),
                 printed: layout.printable_area(),
@@ -2660,11 +2668,15 @@ impl<'a> Reader<'a> {
     /// programs write first and number 1 (69), and which is no window on
     /// it (#631).
     ///
-    /// Not every file says which it is by the number: a DWG has none, a DXF
-    /// may number the viewports of a sheet not on screen 0, and one of ours
-    /// to 0.4.0 wrote no such viewport and numbered its windows from 1. One
-    /// numbered 1 there, or one the `LAYOUT` says is the paper's
-    /// ([`PaperView::says_is_its_own`]), is so when it shows the paper at
+    /// One the file names so, by that number or in a DWG's way
+    /// ([`OWN_VIEWPORT`]), is so whatever it shows: the paper may have been
+    /// zoomed in on, or left half off the screen.
+    ///
+    /// Not every file names it: a DWG has no numbers, a DXF may number the
+    /// viewports of a sheet not on screen 0, and one of ours to 0.4.0 wrote
+    /// no such viewport and numbered its windows from 1. One numbered 1
+    /// there, or one whose place says it is the paper's
+    /// ([`PaperView::is_where_its_own_is`]), is so when it shows the paper at
     /// itself — the point at its centre its own, at one to one — and has the
     /// status every viewport has ([`VIEWPORT_ENABLED`]) but those of our
     /// versions that wrote none for the paper. One that lacks either, and
@@ -2674,7 +2686,7 @@ impl<'a> Reader<'a> {
         entities: &mut PaperEntities,
         paper: Option<&PaperView>,
     ) {
-        let viewports: Vec<(usize, ViewportEntity, &Pending)> = entities
+        let viewports: Vec<OnPaper> = entities
             .iter()
             .enumerate()
             .filter_map(|(at, (entity, pending))| match entity {
@@ -2685,18 +2697,18 @@ impl<'a> Reader<'a> {
         let numbered = viewports
             .iter()
             .find(|(.., pending)| pending.viewport_number == Some(1));
-        let own = if self.header.of_another_program && numbered.is_some() {
+        let numbered_so = numbered.filter(|_| self.header.of_another_program);
+        let named = paper.and_then(|paper| of_handle(&viewports, paper.own.as_deref()?));
+        let own = numbered_so.or(named).or_else(|| {
             numbered
-        } else {
-            numbered
-                .or_else(|| paper.and_then(|paper| paper.says_is_its_own(&viewports)))
+                .or_else(|| paper.and_then(|paper| paper.is_where_its_own_is(&viewports)))
                 .filter(|(_, viewport, pending)| {
                     shows_the_paper_at_itself(viewport)
                         && pending
                             .viewport_flags
                             .is_some_and(|flags| flags & VIEWPORT_ENABLED != 0)
                 })
-        };
+        });
         if let Some(at) = own.map(|(at, ..)| *at) {
             entities.remove(at);
             self.report.viewports -= 1;
@@ -3317,8 +3329,10 @@ impl<'a> Reader<'a> {
 /// What a LAYOUT says of the viewports on its paper, where none has a
 /// number to say it (#631).
 struct PaperView {
-    /// The one the file says is the paper's own ([`OWN_VIEWPORT`]).
+    /// The one the file names as the paper's own ([`OWN_VIEWPORT`]).
     own: Option<String>,
+    /// The first, where its writer puts the paper's own ([`FIRST_VIEWPORT`]).
+    first: Option<String>,
     /// The active one (331), in a DXF that numbers another sheet's own 1:
     /// the last worked in, a window as likely as the paper's own.
     active: Option<String>,
@@ -3327,28 +3341,31 @@ struct PaperView {
     printed: Aabb,
 }
 
+/// A viewport on a paper: its place among the paper's entities, itself, and
+/// what its record says.
+type OnPaper<'a> = (usize, ViewportEntity, &'a Pending);
+
+/// The viewport of a handle.
+fn of_handle<'a>(viewports: &'a [OnPaper<'a>], handle: &str) -> Option<&'a OnPaper<'a>> {
+    viewports
+        .iter()
+        .find(|(.., pending)| pending.handle.as_deref() == Some(handle))
+}
+
 impl PaperView {
-    /// Which of the viewports on the paper is said to be the paper's own: the
-    /// one the file says is or, in a DXF that numbers one 1 on another sheet,
-    /// the first where they are numbered 0, as on a sheet not on screen, and
-    /// the layout names one of them as active. Where the file says neither,
-    /// none is: a window may be the first on its sheet, and lie and look
-    /// exactly as the paper's own does.
+    /// Which of the viewports on the paper is where the paper's own is, no
+    /// name saying it: the first, where the file's writer puts it there or,
+    /// in a DXF that numbers one 1 on another sheet, where they are numbered
+    /// 0, as on a sheet not on screen, and the layout names one of them as
+    /// active. Where the file says neither, none is: a window may be the
+    /// first on its sheet, and lie and look exactly as the paper's own does.
     ///
     /// It is so only when it lies over all of the paper, as the paper's own
     /// does.
-    fn says_is_its_own<'a>(
-        &self,
-        viewports: &'a [(usize, ViewportEntity, &'a Pending)],
-    ) -> Option<&'a (usize, ViewportEntity, &'a Pending)> {
-        let named = |handle: &str| {
-            viewports
-                .iter()
-                .find(|(.., pending)| pending.handle.as_deref() == Some(handle))
-        };
-        let own = match (&self.own, &self.active) {
-            (Some(own), _) => named(own),
-            (None, Some(active)) => named(active)
+    fn is_where_its_own_is<'a>(&self, viewports: &'a [OnPaper<'a>]) -> Option<&'a OnPaper<'a>> {
+        let own = match (&self.first, &self.active) {
+            (Some(first), _) => of_handle(viewports, first),
+            (None, Some(active)) => of_handle(viewports, active)
                 .and(viewports.first())
                 .filter(|(.., pending)| pending.viewport_number == Some(0)),
             (None, None) => None,

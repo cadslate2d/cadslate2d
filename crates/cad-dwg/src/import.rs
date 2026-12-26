@@ -474,9 +474,9 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
         }
     }
     // The objects, the views among the tables. Each LAYOUT names its paper's
-    // own viewport where the file says which it is: by its name, in R2000, or
-    // by its place, the program that wrote it being one that puts it first —
-    // as one that names any on a paper does.
+    // own viewport where the file does, in R2000; else the first, where the
+    // program that wrote it is one that puts its paper's own there — as one
+    // that names any on a paper does.
     let named_on_a_paper = viewports_on
         .values()
         .flatten()
@@ -485,13 +485,15 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
     for mut object in objects {
         if object.kind == "LAYOUT" {
             let groups = &mut object.groups;
-            let listed = groups.take_handle(cad_dxf::OWN_VIEWPORT);
+            let listed = groups.take_handle(cad_dxf::FIRST_VIEWPORT);
             let paper = groups.last_handle(330).unwrap_or(0);
             let viewports = viewports_on.get(&paper).map_or(&[][..], Vec::as_slice);
             let named = viewports.iter().find(|v| own_viewports.contains(v));
             let first = listed.or(viewports.first().copied()).filter(|_| own_first);
-            if let Some(own) = named.copied().or(first) {
-                groups.handle(cad_dxf::OWN_VIEWPORT, own);
+            if let Some(own) = named {
+                groups.handle(cad_dxf::OWN_VIEWPORT, *own);
+            } else if let Some(first) = first {
+                groups.handle(cad_dxf::FIRST_VIEWPORT, first);
             }
         }
         let section = if object.kind == "VIEW" {

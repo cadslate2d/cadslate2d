@@ -221,6 +221,66 @@ fn a_sheet_saved_with_a_window_active_opens_with_its_windows_alone() {
     }
 }
 
+/// #631: an R2000 file names the paper's own viewport on the sheet last on
+/// screen, and that says it whatever it shows: a paper zoomed in on, moved
+/// half off the screen, or at rest on a corner of the sheet, before a window
+/// or alone. A viewport that is only where the paper's own is put, unnamed,
+/// is held to how it looks.
+#[test]
+fn a_paper_zoomed_in_on_is_no_window_where_the_file_names_its_own_viewport() {
+    use cad_core::Point2;
+    use cad_document::{Layout, ViewportEntity};
+    use cad_dwg::Version;
+    let mut drawing = Drawing::default();
+    let window = ViewportEntity::new(Point2::new(100.0, 100.0), 80.0, 60.0, Point2::ORIGIN, 0.5);
+    let mut tx = drawing.transaction();
+    let sheet = tx.add_layout(Layout::named("Sheet")).unwrap();
+    tx.insert_in(sheet, window).unwrap();
+    tx.commit();
+    let written = |change: &dyn Fn(i32, f64) -> f64, version: Version| {
+        let mut records = cad_dxf::export_records(&drawing);
+        let own = |record: &&mut cad_dxf::Record| {
+            record.kind == "VIEWPORT" && record.groups.iter().any(|(c, v)| *c == 69 && v == "1")
+        };
+        let own = records.iter_mut().find(own).unwrap();
+        for (code, value) in &mut own.groups {
+            if matches!(*code, 10 | 20 | 12 | 22 | 40 | 41 | 45) {
+                *value = format!("{:?}", change(*code, value.trim().parse().unwrap()));
+            }
+        }
+        let bytes = cad_dwg::write_records(&records, version).unwrap();
+        cad_dwg::import(&bytes).unwrap()
+    };
+    let as_it_was = |_, value: f64| value;
+    // The view twice as high as its frame.
+    let zoomed_out = |code, value: f64| if code == 45 { value * 2.0 } else { value };
+    // The frame and the view a quarter of the sheet.
+    let zoomed_in = |code, value: f64| match code {
+        40 | 41 | 45 => value / 4.0,
+        _ => value,
+    };
+    let elsewhere = |code, value: f64| match code {
+        10 | 12 | 20 | 22 => value - 1000.0,
+        _ => value,
+    };
+    let changes: [&dyn Fn(i32, f64) -> f64; 4] = [&as_it_was, &zoomed_out, &zoomed_in, &elsewhere];
+    for (at, change) in changes.into_iter().enumerate() {
+        let import = written(change, Version::R2000);
+        assert_eq!(all_windows(&import.drawing), [window], "R2000, {at}");
+        assert_eq!(import.report.viewports, 1, "R2000, {at}");
+        // From R2004 on none is named.
+        for version in [Version::R2004, Version::R2007] {
+            let windows = all_windows(&written(change, version).drawing);
+            assert_eq!(
+                windows.len(),
+                if at == 0 { 1 } else { 2 },
+                "{version:?}, {at}"
+            );
+            assert!(windows.contains(&window), "{version:?}, {at}");
+        }
+    }
+}
+
 /// The windows on every layout of a drawing.
 fn all_windows(drawing: &Drawing) -> Vec<cad_document::ViewportEntity> {
     let layouts = drawing.layouts().iter();
@@ -312,7 +372,7 @@ fn a_viewport_nothing_tells_from_a_window_is_kept() {
                 // Whether the sheet is the one last on screen, too (67).
                 groups.retain(|(code, _)| *code != 67);
                 for (code, value) in &mut groups {
-                    if matches!(*code, 1 | 5 | 71 | 330 | 331 | cad_dxf::OWN_VIEWPORT) {
+                    if matches!(*code, 1 | 5 | 71 | 330 | 331) {
                         value.clear();
                     }
                 }

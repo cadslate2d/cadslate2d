@@ -211,7 +211,7 @@ pub fn layout(
         groups.handle(331, active_viewport);
     }
     if let Some(first) = listed.filter(|first| *first != 0) {
-        groups.handle(cad_dxf::OWN_VIEWPORT, first);
+        groups.handle(cad_dxf::FIRST_VIEWPORT, first);
     }
     Ok(ObjectRecord {
         kind: "LAYOUT",
