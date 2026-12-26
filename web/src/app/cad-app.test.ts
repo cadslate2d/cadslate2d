@@ -1,6 +1,13 @@
 import { readFile } from "node:fs/promises";
 import { beforeAll, describe, expect, test, vi } from "vitest";
-import { CadEngine, Dirty, EngineFailure, KeyAction, ToggleBit } from "../cad/engine";
+import {
+  CadEngine,
+  Dirty,
+  EngineFailure,
+  KeyAction,
+  ToggleBit,
+  type DocumentFormat,
+} from "../cad/engine";
 import { loadEngineForTests } from "../cad/test-support";
 import {
   AUTOSAVE_DELAY_MS,
@@ -18,7 +25,7 @@ import type {
 } from "./host-services";
 import type { CountedEvent } from "./counted-events";
 import { commands, DEFAULTS } from "../flange/flange";
-import { parseSettings, saveTypesFor } from "./host-services";
+import { fileSystemAccessFiles, parseSettings, saveTypesFor } from "./host-services";
 import { PAUSE, SELECTION } from "./macro";
 import type { HostServices, PickedFile, Settings, SettingsStore, Theme } from "./host-services";
 import type { DecodedPicture, PdfDocument, PdfReader, PictureDecoder } from "./pictures";
@@ -53,7 +60,6 @@ const mixedFile = dxf(
   [0, "EOF"],
 );
 
-/** One slot in memory, counting what was written. */
 /**
  * A saved file's text: a DXF's bytes as a DXF reader reads them — UTF-8, or
  * its code page, Windows-1252 (#358); none for a DWG's.
@@ -68,11 +74,22 @@ function textOf(content: string | Uint8Array): string {
   }
 }
 
+/** What this tab keeps, and what tabs no longer open left behind, in memory, counting what was written. */
 class FakeAutosave implements AutosaveStore {
   record: AutosaveRecord | undefined;
+  /** Newest first. */
+  leftBehind: AutosaveRecord[] = [];
   saves = 0;
   load(): Promise<AutosaveRecord | undefined> {
-    return Promise.resolve(this.record);
+    return Promise.resolve(this.leftBehind[0]);
+  }
+  adopt(): Promise<void> {
+    this.record = this.leftBehind.shift();
+    return Promise.resolve();
+  }
+  discard(): Promise<void> {
+    this.leftBehind.shift();
+    return Promise.resolve();
   }
   save(record: AutosaveRecord): Promise<void> {
     this.saves += 1;
@@ -96,12 +113,22 @@ class FakeFiles implements FileAccess {
   /** What was written back to a target. */
   written: { name: string; text: string; bytes?: Uint8Array }[] = [];
   writeAnswer = true;
+  /** The name the user gives in the save dialog, when not the one suggested. */
+  nameChosen: string | undefined;
+  /** What a write waits for before it is done: a slow drive, a permission prompt (#574). */
+  held: Promise<void> | undefined;
   /** What the browser throws when it is asked to write: a full disk, say (#410). */
   refusal: Error | undefined;
+  /** How often it was asked where to save, whatever came of it. */
+  asked = 0;
+
+  /** What a pick waits for before it is read: a large file, a slow drive. */
+  reading: Promise<void> | undefined;
 
   open(): Promise<PickedFile | undefined> {
     this.picks += 1;
-    return Promise.resolve(this.fileToPick);
+    const file = this.fileToPick;
+    return this.reading ? this.reading.then(() => file) : Promise.resolve(file);
   }
 
   saveAs(
@@ -110,11 +137,13 @@ class FakeFiles implements FileAccess {
     mimeType: string,
     format?: string,
   ): Promise<FileTarget | undefined> {
+    this.asked += 1;
     if (this.refusal) return Promise.reject(this.refusal);
     const text = textOf(content);
     const bytes = typeof content === "string" ? undefined : content;
     this.saved.push({ name, text, bytes, mimeType, format });
-    return Promise.resolve({ name });
+    const target = { name: this.nameChosen ?? name };
+    return this.held ? this.held.then(() => target) : Promise.resolve(target);
   }
 
   write(target: FileTarget, content: FileContent): Promise<boolean> {
@@ -123,7 +152,7 @@ class FakeFiles implements FileAccess {
     const text = textOf(content);
     const bytes = typeof content === "string" ? undefined : content;
     this.written.push({ name: target.name, text, bytes });
-    return Promise.resolve(true);
+    return this.held ? this.held.then(() => true) : Promise.resolve(true);
   }
 }
 
@@ -268,9 +297,11 @@ class FakeHost implements HostServices {
   }
 }
 
-function harness() {
+/** The app with everything around it faked; with `files`, those in place of the fake ones. */
+function harness(files?: FileAccess) {
   const scheduled: (() => void)[] = [];
   const host = new FakeHost();
+  if (files) Object.assign(host, { files });
   const engine = new CadEngine();
   engine.resize(800, 600);
   /** Pending timers: the test fires them instead of the clock. */
@@ -353,7 +384,8 @@ describe("autosave and recovery", () => {
     expect(kept).toContain("CADSLATE_IMAGES");
 
     const second = harness();
-    second.host.autosave.record = first.host.autosave.record;
+    const { record } = first.host.autosave;
+    second.host.autosave.leftBehind = record ? [record] : [];
     await second.app.start();
     second.app.recover();
     await second.tick();
@@ -380,12 +412,14 @@ describe("autosave and recovery", () => {
 
   test("a kept drawing is offered on start and recovered as a normal open", async () => {
     const { app, host, tick, enter, segmentCount } = harness();
-    host.autosave.record = {
-      name: "plan.dxf",
-      bytes: encode(cleanFile),
-      savedAt: 1_700_000_000_000,
-      exported: false,
-    };
+    host.autosave.leftBehind = [
+      {
+        name: "plan.dxf",
+        bytes: encode(cleanFile),
+        savedAt: 1_700_000_000_000,
+        exported: false,
+      },
+    ];
     await app.start();
     expect(app.ui.getSnapshot().recovery).toEqual({
       name: "plan.dxf",
@@ -407,33 +441,99 @@ describe("autosave and recovery", () => {
     expect(app.ui.getSnapshot().unsavedChanges).toBe(true);
   });
 
+  test("recovering asks before it replaces what was drawn under the offer (#578)", async () => {
+    const { app, host, tick, enter, segmentCount, engine } = harness();
+    const circles = () => engine.readScene((frame) => frame.arcs.length / 5);
+    host.autosave.leftBehind = [
+      {
+        name: "plan.dxf",
+        bytes: encode(cleanFile),
+        savedAt: 1,
+        exported: false,
+      },
+    ];
+    await app.start();
+    enter("C", "10,10", "5");
+    await tick();
+    host.confirmAnswer = false;
+    app.recover();
+    await tick();
+    expect(host.confirmations).toEqual([DISCARD_CHANGES_MESSAGE]);
+    expect([circles(), segmentCount()]).toEqual([1, 0]);
+    // The offer stays, to be answered later.
+    expect(app.ui.getSnapshot().recovery?.name).toBe("plan.dxf");
+
+    host.confirmAnswer = true;
+    app.recover();
+    await tick();
+    expect([circles(), segmentCount()]).toEqual([0, 1]);
+    expect(app.ui.getSnapshot().recovery).toBeUndefined();
+
+    // Recovered, it is unsaved: opening another asks too.
+    enter("OPEN");
+    await tick();
+    expect(host.confirmations).toHaveLength(3);
+  });
+
   test("a kept drawing can be declined, which frees the slot", async () => {
     const { app, host } = harness();
-    host.autosave.record = {
-      name: undefined,
-      bytes: encode(cleanFile),
-      savedAt: 1,
-      exported: false,
-    };
+    host.autosave.leftBehind = [
+      {
+        name: undefined,
+        bytes: encode(cleanFile),
+        savedAt: 1,
+        exported: false,
+      },
+    ];
     await app.start();
     expect(app.ui.getSnapshot().recovery).toBeDefined();
     app.discardRecovery();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(app.ui.getSnapshot().recovery).toBeUndefined();
-    expect(host.autosave.record).toBeUndefined();
+    expect(host.autosave.leftBehind).toEqual([]);
   });
 
-  test("an exported record is not offered, and opening a file replaces the kept drawing", async () => {
-    const { app, host, tick, enter } = harness();
-    host.autosave.record = {
-      name: "old.dxf",
+  test("discarding the offer leaves what was drawn under it kept (#577)", async () => {
+    const { app, host, tick, elapse, enter, decode } = harness();
+    host.autosave.leftBehind = [
+      { name: "old.dxf", bytes: encode(cleanFile), savedAt: 1, exported: false },
+    ];
+    await app.start();
+    enter("C", "10,10", "5");
+    await tick();
+    await elapse();
+    app.discardRecovery();
+    await tick();
+    expect(host.autosave.leftBehind).toEqual([]);
+    expect(host.autosave.record?.exported).toBe(false);
+    expect(decode(host.autosave.record)).toContain("AcDbCircle");
+  });
+
+  test("drawings left behind by several tabs are offered one after another (#579)", async () => {
+    const { app, host, tick, segmentCount } = harness();
+    const left = (name: string) => ({
+      name,
       bytes: encode(cleanFile),
       savedAt: 1,
-      exported: true,
-    };
+      exported: false,
+    });
+    host.autosave.leftBehind = [left("a.dxf"), left("b.dxf"), left("c.dxf")];
     await app.start();
+    app.discardRecovery();
+    await tick();
+    expect(app.ui.getSnapshot().recovery?.name).toBe("b.dxf");
+    app.recover();
+    await tick();
+    // Recovered, it is this tab's; the other waits for the next start.
+    expect(segmentCount()).toBe(1);
+    expect(host.autosave.record?.name).toBe("b.dxf");
     expect(app.ui.getSnapshot().recovery).toBeUndefined();
+    expect(host.autosave.leftBehind.map((record) => record.name)).toEqual(["c.dxf"]);
+  });
 
+  test("opening a file keeps it as this tab's drawing, held by a file", async () => {
+    const { host, tick, enter } = harness();
+    enter("L", "0,0", "10,0", "");
     host.files.fileToPick = { name: "plan.dxf", bytes: encode(cleanFile) };
     enter("OPEN");
     await tick();
@@ -677,6 +777,655 @@ describe("saving to a file", () => {
     expect(host.files.written.map((write) => write.name)).toEqual(["drawing.dxf"]);
   });
 
+  // The write takes a while: a large file, a network drive, a permission prompt.
+  test("what is drawn while a file is being written stays unsaved, and is kept (#574)", async () => {
+    for (const saveAs of [false, true]) {
+      const { app, host, tick, elapse, enter, decode } = harness();
+      host.files.writesBack = true;
+      enter("C", "5,5", "1", "SAVE");
+      await tick();
+      enter("C", "5,5", "2");
+      await tick();
+      let release = () => {};
+      host.files.held = new Promise((resolve) => (release = resolve));
+      enter(...(saveAs ? ["SAVEAS", ""] : ["SAVE"]));
+      await tick();
+      enter("L", "3,3", "123.25,4", "");
+      await tick();
+      release();
+      await tick();
+      await tick();
+      await elapse();
+      const written = saveAs ? host.files.saved.at(-1) : host.files.written.at(-1);
+      expect(written?.text).toContain("AcDbCircle");
+      expect(written?.text).not.toContain("123.25");
+      expect(app.ui.getSnapshot().unsavedChanges).toBe(true);
+      expect(host.autosave.record?.exported).toBe(false);
+      expect(decode(host.autosave.record)).toContain("123.25");
+    }
+  });
+
+  test("a save that ends after a later one does not take the drawing back to its file (#574)", async () => {
+    const { app, host, tick, enter } = harness();
+    host.files.writesBack = true;
+    host.files.fileToPick = {
+      name: "A.dxf",
+      bytes: encode(cleanFile),
+      target: { name: "A.dxf" },
+    };
+    enter("OPEN");
+    await tick();
+    let release = () => {};
+    host.files.held = new Promise((resolve) => (release = resolve));
+    enter("C", "5,5", "1", "SAVE");
+    await tick();
+    expect(host.files.written.map((write) => write.name)).toEqual(["A.dxf"]);
+
+    // Saved to B, which is written at once, while A is still being written.
+    host.files.held = undefined;
+    host.files.nameChosen = "B.dxf";
+    enter("C", "5,5", "123.25", "SAVEAS", "");
+    await tick();
+    await tick();
+    const saved = { documentName: "B.dxf", unsavedChanges: false };
+    expect(app.ui.getSnapshot()).toMatchObject(saved);
+    release();
+    await tick();
+    await tick();
+    expect(app.ui.getSnapshot()).toMatchObject(saved);
+
+    enter("C", "5,5", "3", "SAVE");
+    await tick();
+    expect(host.files.written.map((write) => write.name)).toEqual(["A.dxf", "B.dxf"]);
+  });
+
+  test("SAVE waits for the SAVEAS before it, and writes to the file that one chose (#574)", async () => {
+    const { app, host, tick, enter } = harness();
+    host.files.writesBack = true;
+    host.files.fileToPick = {
+      name: "A.dxf",
+      bytes: encode(cleanFile),
+      target: { name: "A.dxf" },
+    };
+    enter("OPEN");
+    await tick();
+    let release = () => {};
+    host.files.held = new Promise((resolve) => (release = resolve));
+    host.files.nameChosen = "B.dxf";
+    enter("C", "5,5", "1", "SAVEAS", "");
+    await tick();
+    // Two of them: each waits for the one before.
+    enter("C", "5,5", "123.25", "SAVE", "SAVE");
+    await tick();
+    expect(host.files.written).toHaveLength(0);
+    host.files.held = undefined;
+    release();
+    await tick();
+    await tick();
+    expect(host.files.written.map((write) => write.name)).toEqual(["B.dxf", "B.dxf"]);
+    expect(host.files.written[0]?.text).toContain("123.25");
+    expect(app.ui.getSnapshot()).toMatchObject({ documentName: "B.dxf", unsavedChanges: false });
+  });
+
+  test("a SAVE that waited for another writes nothing of the drawing opened meanwhile (#574)", async () => {
+    const { app, host, tick, enter } = harness();
+    host.files.writesBack = true;
+    let release = () => {};
+    host.files.held = new Promise((resolve) => (release = resolve));
+    enter("L", "0,0", "10,0", "", "SAVE");
+    await tick();
+    enter("SAVE", "NEW");
+    await tick();
+    release();
+    await tick();
+    await tick();
+    expect(host.files.saved).toHaveLength(1);
+    expect(host.files.written).toHaveLength(0);
+    expect(app.ui.getSnapshot().documentName).toBeUndefined();
+  });
+
+  test("writes to one file are done in the order they were asked for (#574)", async () => {
+    /** A file on a slow drive: what it holds is what was closed last. */
+    const file = { holds: "", closing: [] as (() => void)[] };
+    const handle = (): FileSystemFileHandle => {
+      let content = "";
+      const writable = {
+        write: (text: string) => void (content = text),
+        close: () =>
+          new Promise<void>((resolve) =>
+            file.closing.push(() => {
+              file.holds = content;
+              resolve();
+            }),
+          ),
+      };
+      return {
+        name: "A.dxf",
+        file,
+        isSameEntry: (other: { file?: unknown }) => Promise.resolve(other.file === file),
+        queryPermission: () => Promise.resolve("granted"),
+        createWritable: () => Promise.resolve(writable),
+      } as unknown as FileSystemFileHandle;
+    };
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+    const older = fileSystemAccessFiles.write({ name: "A.dxf", handle: handle() }, "older", "dxf");
+    // The same file, chosen in a dialog: another handle on it.
+    vi.stubGlobal("window", { showSaveFilePicker: () => Promise.resolve(handle()) });
+    const newer = fileSystemAccessFiles.saveAs("A.dxf", "newer", "application/dxf");
+    await settle();
+    expect(file.closing).toHaveLength(1);
+    file.closing.shift()?.();
+    await settle();
+    expect(file.holds).toBe("older");
+    file.closing.shift()?.();
+    await Promise.all([older, newer]);
+    expect(file.holds).toBe("newer");
+    vi.unstubAllGlobals();
+  });
+
+  test("whether a file may be written is asked before its turn to be written comes (#574)", async () => {
+    let close = () => {};
+    let asked = 0;
+    const file = {};
+    const handle = (answer: PermissionState): FileSystemFileHandle =>
+      ({
+        name: "A.dxf",
+        file,
+        isSameEntry: (other: { file?: unknown }) => Promise.resolve(other.file === file),
+        queryPermission: () => Promise.resolve("prompt"),
+        requestPermission: () => {
+          asked += 1;
+          return Promise.resolve(answer);
+        },
+        createWritable: () =>
+          Promise.resolve({
+            write: () => undefined,
+            close: () => new Promise<void>((resolve) => (close = resolve)),
+          }),
+      }) as unknown as FileSystemFileHandle;
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+    const write = (answer: PermissionState) =>
+      fileSystemAccessFiles.write({ name: "A.dxf", handle: handle(answer) }, "drawing", "dxf");
+    const slow = write("granted");
+    await settle();
+    const next = write("granted");
+    await settle();
+    expect(asked).toBe(2);
+    // One the user says no to is known at once: a picker can still be shown.
+    expect(await write("denied")).toBe(false);
+    close();
+    expect(await slow).toBe(true);
+    await settle();
+    close();
+    expect(await next).toBe(true);
+  });
+
+  test("a SAVE asks where at once, while another drawing is still being written (#574)", async () => {
+    const { app, host, tick, enter } = harness();
+    host.files.writesBack = true;
+    host.files.fileToPick = {
+      name: "A.dxf",
+      bytes: encode(cleanFile),
+      target: { name: "A.dxf" },
+    };
+    enter("OPEN");
+    await tick();
+    let release = () => {};
+    host.files.held = new Promise((resolve) => (release = resolve));
+    enter("C", "5,5", "1", "SAVE");
+    await tick();
+    expect(host.files.written).toHaveLength(1);
+
+    enter("NEW");
+    await tick();
+    host.files.held = undefined;
+    host.files.nameChosen = "B.dxf";
+    enter("C", "5,5", "123.25", "SAVE");
+    await tick();
+    expect(host.files.saved).toHaveLength(1);
+    const saved = { documentName: "B.dxf", unsavedChanges: false };
+    expect(app.ui.getSnapshot()).toMatchObject(saved);
+    release();
+    await tick();
+    expect(app.ui.getSnapshot()).toMatchObject(saved);
+  });
+
+  test("a save the browser wants a click for is offered again, once (#574)", async () => {
+    const tooLate = () => new DOMException("Must be handling a user gesture.", "SecurityError");
+    const { app, host, tick, enter } = harness();
+    const asks = () => app.ui.getSnapshot().saveAgain;
+    host.files.writesBack = true;
+    // This SAVE waited for the one before it, and the browser wants to ask
+    // whether the file that one chose may be written again.
+    let release = () => {};
+    host.files.held = new Promise((resolve) => (release = resolve));
+    enter("C", "5,5", "1", "SAVE");
+    await tick();
+    enter("SAVE");
+    await tick();
+    expect(host.files.asked).toBe(1);
+    host.files.held = undefined;
+    vi.spyOn(host.files, "write").mockRejectedValueOnce(tooLate());
+    release();
+    await tick();
+    await tick();
+    expect(asks()).toBe(true);
+
+    // With the click, it goes where it was going.
+    enter("C", "5,5", "123.25");
+    app.saveAgain();
+    expect(asks()).toBe(false);
+    await tick();
+    expect(host.files.written.at(-1)?.text).toContain("123.25");
+    expect(app.ui.getSnapshot().unsavedChanges).toBe(false);
+
+    // Refused with one too, the log says why and nothing is asked again.
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    host.files.refusal = tooLate();
+    enter("C", "5,5", "2", "SAVE");
+    await tick();
+    expect(asks()).toBe(true);
+    expect(errors).not.toHaveBeenCalled();
+    app.saveAgain();
+    await tick();
+    expect(asks()).toBe(false);
+    expect(errors).toHaveBeenCalledTimes(1);
+    expect(app.ui.getSnapshot().log.at(-1)).toContain("Must be handling a user gesture.");
+    expect(app.ui.getSnapshot().unsavedChanges).toBe(true);
+    errors.mockRestore();
+
+    // Let go, or another drawing opened: nothing is left to save again.
+    enter("SAVE");
+    await tick();
+    app.cancelSaveAgain();
+    expect(asks()).toBe(false);
+    enter("SAVE");
+    await tick();
+    expect(asks()).toBe(true);
+    enter("NEW");
+    await tick();
+    expect(asks()).toBe(false);
+    host.files.refusal = undefined;
+    const before = host.files.written.length + host.files.saved.length;
+    app.saveAgain();
+    await tick();
+    expect(host.files.written.length + host.files.saved.length).toBe(before);
+  });
+
+  describe("what a file would lose is asked about before that drawing is written (#574)", () => {
+    const tooLate = () => new DOMException("Must be handling a user gesture.", "SecurityError");
+    const warned = (app: CadApp) => app.ui.getSnapshot().exportWarning;
+    const IMAGES = (count: number) =>
+      expect.stringMatching(new RegExp(`^${count} images? (is|are) not written`)) as string;
+    const STYLE = expect.stringMatching(/^The current multileader style "NOTES" is not kept/);
+
+    /** A drawing asked to be saved as a DWG, which holds no images, and how to put one in it. */
+    async function drawn() {
+      const given = harness();
+      const { app, host, tick, enter } = given;
+      host.files.writesBack = true;
+      host.files.nameChosen = "A.dwg";
+      enter("L", "0,0", "10,0", "");
+      const attach = async () => {
+        host.files.fileToPick = { name: "photo.jpg", bytes: new Uint8Array([0xff, 0xd8]) };
+        enter("IAT");
+        await tick();
+        enter("0,0", "", "");
+        expect(app.ui.getSnapshot().log.at(-1)).toContain("Attached");
+      };
+      const written = () => host.files.written.length + host.files.saved.length;
+      return { ...given, attach, written };
+    }
+
+    test("a loss drawn between the question and the click is warned of, and nothing is written yet", async () => {
+      const { app, host, tick, enter, attach, written } = await drawn();
+      host.files.refusal = tooLate();
+      enter("SAVEAS", "DWG2000");
+      await tick();
+      expect(app.ui.getSnapshot().saveAgain).toBe(true);
+      host.files.refusal = undefined;
+      await attach();
+
+      app.saveAgain();
+      await tick();
+      expect(written()).toBe(0);
+      expect(app.ui.getSnapshot().saveAgain).toBe(false);
+      expect(warned(app)).toEqual([IMAGES(1)]);
+      expect(app.ui.getSnapshot().unsavedChanges).toBe(true);
+
+      app.exportAnyway();
+      await tick();
+      expect(written()).toBe(1);
+      expect(app.ui.getSnapshot()).toMatchObject({ documentName: "A.dwg", unsavedChanges: false });
+      expect(warned(app)).toBeUndefined();
+    });
+
+    test("the losses gone ahead with are not asked about again by the click, but one more is", async () => {
+      const { app, host, tick, enter, attach, written } = await drawn();
+      await attach();
+      host.files.refusal = tooLate();
+      const again = async () => {
+        enter("SAVEAS", "DWG2000");
+        await tick();
+        expect(warned(app)).toEqual([IMAGES(1)]);
+        app.exportAnyway();
+        await tick();
+        expect(app.ui.getSnapshot().saveAgain).toBe(true);
+      };
+      await again();
+      host.files.refusal = undefined;
+      app.saveAgain();
+      await tick();
+      expect(warned(app)).toBeUndefined();
+      expect(written()).toBe(1);
+
+      host.files.refusal = tooLate();
+      await again();
+      host.files.refusal = undefined;
+      enter("MLEADERSTYLE", "N", "NOTES", "");
+      app.saveAgain();
+      await tick();
+      expect(written()).toBe(1);
+      expect(warned(app)).toEqual([STYLE, IMAGES(1)]);
+      app.cancelExport();
+      app.exportAnyway();
+      await tick();
+      expect(written()).toBe(1);
+    });
+
+    test("a loss drawn while the warning is up is warned of before the file is written", async () => {
+      const { app, tick, enter, attach, written } = await drawn();
+      await attach();
+      enter("SAVEAS", "DWG2000");
+      await tick();
+      await attach();
+      app.exportAnyway();
+      await tick();
+      expect(written()).toBe(0);
+      expect(warned(app)).toEqual([IMAGES(2)]);
+      app.exportAnyway();
+      await tick();
+      expect(written()).toBe(1);
+    });
+
+    test("the warning goes with the drawing it was of", async () => {
+      const { app, tick, enter, attach, written } = await drawn();
+      await attach();
+      enter("SAVEAS", "DWG2000");
+      await tick();
+      expect(warned(app)).toBeDefined();
+      enter("NEW");
+      await tick();
+      expect(warned(app)).toBeUndefined();
+      app.exportAnyway();
+      await tick();
+      expect(written()).toBe(0);
+    });
+  });
+
+  test("a file the browser may not write is not asked about twice: the click shows the picker (#574)", async () => {
+    const { app, host, tick, enter } = harness();
+    host.files.writesBack = true;
+    host.files.fileToPick = {
+      name: "A.dxf",
+      bytes: encode(cleanFile),
+      target: { name: "A.dxf" },
+    };
+    enter("OPEN");
+    await tick();
+    const write = vi.spyOn(host.files, "write").mockResolvedValue(false);
+    vi.spyOn(host.files, "saveAs").mockRejectedValueOnce(new DOMException("", "SecurityError"));
+    enter("C", "5,5", "1", "SAVE");
+    await tick();
+    expect(app.ui.getSnapshot().saveAgain).toBe(true);
+    host.files.nameChosen = "B.dxf";
+    app.saveAgain();
+    await tick();
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(app.ui.getSnapshot()).toMatchObject({ documentName: "B.dxf", unsavedChanges: false });
+  });
+
+  test("a drawing opened while another is being written does not take its name or file (#574)", async () => {
+    const { app, host, tick, enter } = harness();
+    host.files.writesBack = true;
+    enter("L", "0,0", "10,0", "");
+    await tick();
+    let release = () => {};
+    host.files.held = new Promise((resolve) => (release = resolve));
+    enter("SAVE");
+    await tick();
+    enter("NEW");
+    await tick();
+    host.files.held = undefined;
+    release();
+    await tick();
+    expect(app.ui.getSnapshot()).toMatchObject({ documentName: undefined, unsavedChanges: false });
+    enter("C", "5,5", "1", "SAVE");
+    await tick();
+    expect(host.files.written).toHaveLength(0);
+    expect(host.files.saved).toHaveLength(2);
+  });
+
+  // What the browser keeps is DXF, whatever the drawing's own file is.
+  test("a recovered DWG is written back to its file as a DWG, once the user is warned of what it lacks (#575)", async () => {
+    const fixture = await readFile(
+      new URL("../../../test-data/dwg/valid/crafted-mline-entity.AC1015.dwg", import.meta.url),
+    );
+    const first = harness();
+    first.host.files.fileToPick = { name: "house.dwg", bytes: new Uint8Array(fixture) };
+    first.enter("OPEN");
+    await first.tick();
+    first.enter("L", "0,0", "10,10", "");
+    await first.tick();
+    await first.elapse();
+    const kept = first.host.autosave.record;
+    expect(kept).toMatchObject({ name: "house.dwg", format: "dwg2000", exported: false });
+    if (!kept) return;
+
+    const handle = { name: "house.dwg" } as unknown as FileSystemFileHandle;
+    const { app, host, tick, enter } = harness();
+    host.files.writesBack = true;
+    host.autosave.leftBehind = [{ ...kept, handle }];
+    await app.start();
+    app.recover();
+    await tick();
+    expect(app.ui.getSnapshot()).toMatchObject({
+      documentName: "house.dwg",
+      documentFormat: "dwg2000",
+      // No file holds what was recovered.
+      unsavedChanges: true,
+    });
+    enter("SAVE");
+    await tick();
+    expect(host.files.written).toHaveLength(0);
+    expect(app.ui.getSnapshot().exportWarning?.join()).toContain("MLINE");
+    app.exportAnyway();
+    await tick();
+    expect(host.files.written.map((write) => write.name)).toEqual(["house.dwg"]);
+    expect(signature(host.files.written[0]?.bytes)).toBe("AC1015");
+    expect(app.ui.getSnapshot().unsavedChanges).toBe(false);
+  });
+
+  test("a kept drawing that cannot be read changes nothing: not the drawing, its file, or the offer (#575)", async () => {
+    const { app, host, tick, elapse, enter, segmentCount } = harness();
+    host.files.writesBack = true;
+    host.autosave.leftBehind = [
+      {
+        name: "B.dxf",
+        handle: { name: "B.dxf" } as unknown as FileSystemFileHandle,
+        format: "dxf",
+        bytes: encode("not a drawing"),
+        savedAt: 1,
+        exported: false,
+      },
+    ];
+    await app.start();
+    host.files.fileToPick = {
+      name: "A.dxf",
+      bytes: encode(cleanFile),
+      target: { name: "A.dxf" },
+    };
+    enter("OPEN");
+    await tick();
+    enter("C", "5,5", "123.25");
+    await tick();
+    app.recover();
+    await tick();
+    expect(app.ui.getSnapshot().log.at(-1)).toMatch(/^Cannot recover B\.dxf/);
+    expect(app.ui.getSnapshot()).toMatchObject({
+      documentName: "A.dxf",
+      unsavedChanges: true,
+      recovery: { name: "B.dxf" },
+    });
+    expect(segmentCount()).toBe(1);
+    // What was drawn is not taken for kept: the autosave keeps it still.
+    await elapse();
+    expect(host.autosave.record).toMatchObject({ name: "A.dxf", exported: false });
+
+    enter("SAVE");
+    await tick();
+    expect(host.files.written.map((write) => write.name)).toEqual(["A.dxf"]);
+    expect(host.files.written[0]?.text).toContain("123.25");
+    expect(app.ui.getSnapshot().unsavedChanges).toBe(false);
+  });
+
+  test("a record that does not say its format is not written into a file named as another (#575)", async () => {
+    for (const [name, written] of [
+      ["house.dwg", []],
+      ["House.DXF", ["House.DXF"]],
+    ] as const) {
+      const { app, host, tick, enter } = harness();
+      host.files.writesBack = true;
+      host.autosave.leftBehind = [
+        {
+          name,
+          handle: { name } as unknown as FileSystemFileHandle,
+          bytes: encode(cleanFile),
+          savedAt: 1,
+          exported: false,
+        },
+      ];
+      await app.start();
+      app.recover();
+      await tick();
+      enter("SAVE");
+      await tick();
+      expect(host.files.written.map((write) => write.name)).toEqual(written);
+    }
+  });
+
+  // The browser's own dialog, faked: it answers with the name the user typed.
+  test("a format is not written into a file named as another's (#576)", async () => {
+    const written: string[] = [];
+    let typed = "";
+    vi.stubGlobal("window", {
+      showSaveFilePicker: () =>
+        Promise.resolve({
+          name: typed,
+          createWritable: () =>
+            Promise.resolve({
+              write: () => void written.push(typed),
+              close: () => Promise.resolve(),
+            }),
+        }),
+    });
+    try {
+      const save = (name: string, format?: DocumentFormat) => {
+        typed = name;
+        return fileSystemAccessFiles.saveAs("plan", "…", "application/dxf", format);
+      };
+      await expect(save("plan.dwg", "dxf")).rejects.toThrow(/plan\.dwg is not a name for a DXF/);
+      await expect(save("plan.DXF", "dwg2004")).rejects.toThrow(
+        /plan\.DXF is not a name for a DWG/,
+      );
+      expect(written).toEqual([]);
+      for (const [name, format] of [
+        ["plan.dxf", "dxf"],
+        ["plan.dwg", "dwg2007"],
+        ["plan", "dxf"],
+        ["plan.pdf", undefined],
+      ] as const) {
+        expect(await save(name, format)).toMatchObject({ name });
+      }
+      expect(written).toEqual(["plan.dxf", "plan.dwg", "plan", "plan.pdf"]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  test("SAVE and WBLOCK write no DXF into a file named as a DWG (#576)", async () => {
+    const written: string[] = [];
+    let typed = "";
+    const file = (name: string) =>
+      ({
+        name,
+        getFile: () =>
+          Promise.resolve({ name, arrayBuffer: () => Promise.resolve(encode(cleanFile).buffer) }),
+        queryPermission: () => Promise.resolve("granted"),
+        createWritable: () =>
+          Promise.resolve({
+            write: () => void written.push(name),
+            close: () => Promise.resolve(),
+          }),
+      }) as unknown as FileSystemFileHandle;
+    const suggested: (string | undefined)[] = [];
+    vi.stubGlobal("window", {
+      showOpenFilePicker: () => Promise.resolve([file("plan.dwg")]),
+      showSaveFilePicker: (options: { suggestedName?: string }) => {
+        suggested.push(options.suggestedName);
+        return Promise.resolve(file(typed));
+      },
+    });
+    const traced = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const { app, tick, enter } = harness(fileSystemAccessFiles);
+      const log = () => app.ui.getSnapshot().log.at(-1);
+      // DXF by its bytes, whatever its name: its file is not written back.
+      enter("OPEN");
+      await tick();
+      await tick();
+      expect(app.engine.uiState().documentFormat).toBe("dxf");
+      enter("C", "5,5", "1", "SAVE");
+      typed = "plan.dxf";
+      await tick();
+      await tick();
+      expect(suggested).toEqual(["plan.dxf"]);
+      expect(written).toEqual(["plan.dxf"]);
+      expect(app.ui.getSnapshot().documentName).toBe("plan.dxf");
+
+      typed = "block.dwg";
+      enter("SELECT", "ALL", "", "WBLOCK", "0,0", "block");
+      await tick();
+      await tick();
+      expect(suggested).toEqual(["plan.dxf", "block.dxf"]);
+      expect(log()).toMatch(/block\.dwg is not a name for a DXF/);
+      expect(written).toEqual(["plan.dxf"]);
+    } finally {
+      traced.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  test("a record whose name is not its file's is written to neither without asking (#575)", async () => {
+    const { app, host, tick, enter } = harness();
+    host.files.writesBack = true;
+    host.autosave.leftBehind.push({
+      name: "A.dxf",
+      handle: { name: "B.dxf" } as unknown as FileSystemFileHandle,
+      format: "dxf",
+      bytes: encode(cleanFile),
+      savedAt: 1,
+      exported: false,
+    });
+    await app.start();
+    app.recover();
+    await tick();
+    enter("SAVE");
+    await tick();
+    expect(host.files.written).toHaveLength(0);
+    expect(host.files.saved.map((save) => save.name)).toEqual(["A.dxf"]);
+  });
+
   test("a write the browser refuses falls back to asking where", async () => {
     const { host, tick, enter } = harness();
     host.files.writesBack = true;
@@ -737,6 +1486,45 @@ describe("menu macros (ADR-0034)", () => {
 });
 
 describe("open", () => {
+  test("a file read slowly asks before it replaces what was drawn meanwhile", async () => {
+    // What the user does while the file is read, and whether that is asked about.
+    for (const [meanwhile, asks] of [
+      [["L", "0,0", "10,0", ""], true],
+      [["NEW", "L", "0,0", "10,0", ""], true],
+      [[], false],
+    ] as const) {
+      const { app, host, tick, enter } = harness();
+      let read = () => {};
+      host.files.reading = new Promise((resolve) => (read = resolve));
+      host.files.fileToPick = { name: "plan.dxf", bytes: encode(cleanFile) };
+      enter("OPEN");
+      await tick();
+      enter(...meanwhile);
+      await tick();
+      expect(host.confirmations).toEqual([]);
+      host.confirmAnswer = false;
+      read();
+      await tick();
+      await tick();
+      expect(host.confirmations).toEqual(asks ? [DISCARD_CHANGES_MESSAGE] : []);
+      expect(app.ui.getSnapshot()).toMatchObject(
+        asks
+          ? { documentName: undefined, unsavedChanges: true }
+          : { documentName: "plan.dxf", unsavedChanges: false },
+      );
+      if (!asks) continue;
+
+      // Asked again, and agreed to: the file takes the drawing's place.
+      host.confirmAnswer = true;
+      enter("OPEN");
+      await tick();
+      await tick();
+      expect(app.ui.getSnapshot().documentName).toBe("plan.dxf");
+      // Agreed to once, and nothing drawn since: not asked twice.
+      expect(host.confirmations).toHaveLength(2);
+    }
+  });
+
   test("OPEN replaces the drawing with the picked file", async () => {
     const { app, host, tick, enter, segmentCount } = harness();
     host.files.fileToPick = { name: "plan.dxf", bytes: encode(cleanFile) };
@@ -883,9 +1671,6 @@ describe("open", () => {
     });
     expect(saveTypesFor("application/acad", "dwg2004").map((type) => type.description)).toEqual([
       "DWG drawing (AutoCAD 2004)",
-      "DXF drawing (R2000)",
-      "DWG drawing (AutoCAD 2000)",
-      "DWG drawing (AutoCAD 2007)",
     ]);
 
     // SAVE writes the same format back to the same file.
@@ -1171,6 +1956,48 @@ describe("the autosave in slices", () => {
     expect(kept).toContain("CIRCLE");
     expect(kept.split("\nAcDbLine\n").length - 1).toBe(SNAPSHOT_SLICE + 1);
     expect(app.ui.getSnapshot().unsavedChanges).toBe(true);
+  });
+
+  test("a SAVEAS while the autosave is in slices never pairs one file's name with the other (#575)", async () => {
+    // Only a real handle is kept: these are, to the app.
+    class Handle {
+      constructor(readonly name: string) {}
+    }
+    vi.stubGlobal("FileSystemFileHandle", Handle);
+    const target = (name: string): FileTarget => ({
+      name,
+      handle: new Handle(name) as unknown as FileSystemFileHandle,
+    });
+    const { app, host, tick, timers, enter } = harness();
+    host.files.writesBack = true;
+    host.files.fileToPick = { name: "A.dxf", bytes: encode(cleanFile), target: target("A.dxf") };
+    enter("OPEN");
+    await tick();
+    enter("L");
+    for (let i = 0; i <= SNAPSHOT_SLICE + 1; i += 1) enter(`${i},0`);
+    enter("");
+    await tick();
+    const kept = vi.spyOn(host.autosave, "save");
+    // The pause ends: the autosave's first slice runs and schedules the next.
+    timers.splice(0).forEach((timer) => timer.callback());
+    expect(timers.map((timer) => timer.ms)).toContain(0);
+
+    // Saved to B before the slices are done.
+    vi.spyOn(host.files, "saveAs").mockResolvedValue(target("B.dxf"));
+    enter("SAVEAS", "");
+    await tick();
+    expect(app.ui.getSnapshot().documentName).toBe("B.dxf");
+    for (let round = 0; round < 100 && timers.length > 0; round += 1) {
+      timers.splice(0).forEach((timer) => timer.callback());
+      await tick();
+    }
+    await tick();
+    const pairs = kept.mock.calls.map(([record]) => [record.name, record.handle?.name]);
+    expect(pairs).toEqual([
+      ["A.dxf", "A.dxf"],
+      ["B.dxf", "B.dxf"],
+    ]);
+    vi.unstubAllGlobals();
   });
 
   test("a save while the autosave is in slices leaves the drawing kept as exported (#407)", async () => {
@@ -1571,14 +2398,14 @@ describe("a part a link asked for", () => {
 
   test("waits while a kept drawing is offered, which is not written over", async () => {
     const h = harness();
-    h.host.autosave.record = kept();
+    h.host.autosave.leftBehind = [kept()];
     await h.app.start();
     h.app.openPart(PART);
     await h.tick();
     await h.elapse();
     expect(arcs(h)).toBe(0);
     expect(h.host.autosave.saves).toBe(0);
-    expect(h.host.autosave.record?.name).toBe("plan.dxf");
+    expect(h.host.autosave.leftBehind).toHaveLength(1);
     expect(h.app.ui.getSnapshot().recovery?.partWaits).toBe(true);
 
     h.app.discardRecovery();
@@ -1588,7 +2415,7 @@ describe("a part a link asked for", () => {
 
   test("is not drawn over the drawing the user recovered", async () => {
     const h = harness();
-    h.host.autosave.record = kept();
+    h.host.autosave.leftBehind = [kept()];
     await h.app.start();
     h.app.openPart(PART);
     h.app.recover();
@@ -1605,7 +2432,7 @@ describe("a part a link asked for", () => {
     };
     for (const act of [drew, opened]) {
       const h = harness();
-      h.host.autosave.record = kept();
+      h.host.autosave.leftBehind = [kept()];
       await h.app.start();
       h.app.openPart(commands(DEFAULTS.in));
       act(h);
@@ -1621,7 +2448,7 @@ describe("a part a link asked for", () => {
 
     // Discarded before a frame has told the shell of the change.
     const h = harness();
-    h.host.autosave.record = kept();
+    h.host.autosave.leftBehind = [kept()];
     await h.app.start();
     h.app.openPart(PART);
     drew(h);

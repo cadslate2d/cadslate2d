@@ -1026,7 +1026,9 @@ impl Writer {
         // not; a DWG's header would be given that 0 and read so (#432).
         self.group(9, "$PDSIZE");
         self.real(40, settings.point_style.size);
-        if let Some(extents) = drawing.extents() {
+        // A circle's may overflow where its centre and radius do not (#563).
+        let finite = |extents: &Aabb| extents.min().is_finite() && extents.max().is_finite();
+        if let Some(extents) = drawing.extents().filter(finite) {
             self.group(9, "$EXTMIN");
             self.point(10, extents.min());
             self.group(9, "$EXTMAX");
@@ -3518,6 +3520,255 @@ mod tests {
         // its block record, which points back.
         assert_eq!(values(&layouts[0], 330).last(), value(&model, 5).as_ref());
         assert_eq!(value(&model, 340), value(&layouts[0], 5));
+    }
+
+    /// #563: a number a file holds may overflow where those it is worked out
+    /// of do not — the height of a viewport's view, an angle in degrees,
+    /// where a centred text starts, a hatch's lines, a dimension as it is
+    /// laid out. The transaction refuses what makes one, so what is saved
+    /// opens again.
+    #[test]
+    fn what_a_file_could_not_hold_of_an_object_never_reaches_one() {
+        use cad_document::{
+            ArcEntity, DimensionEntity, HatchEntity, HatchStyle, Justification, Measure, Path,
+            TextEntity, ViewportEntity, WipeoutEntity,
+        };
+        let p = Point2::new;
+        let window = |scale| ViewportEntity::new(p(100.0, 50.0), 100.0, 100.0, p(0.0, 0.0), scale);
+        let arc = |start| ArcEntity::new(p(0.0, 0.0), 1.0, start, 1.0);
+        let label = |height, rotation| {
+            let mut text = TextEntity::new(p(0.0, 0.0), height, rotation, "WIDE WORDS");
+            text.justification = Justification::Center;
+            text
+        };
+        let triangle = || Path {
+            vertices: vec![p(0.0, 0.0), p(1.0, 0.0), p(1.0, 1.0)],
+            bulges: vec![0.0; 3],
+            closed: true,
+        };
+        let hatch = |angle, scale| HatchEntity {
+            loops: vec![triangle()],
+            style: HatchStyle::Pattern {
+                name: "ANSI31".to_owned(),
+                angle,
+                scale,
+                origin: p(0.0, 0.0),
+            },
+        };
+        let between = |x: f64| {
+            let (a, b) = (p(-x, 0.0), p(x, 0.0));
+            DimensionEntity::new(Measure::Aligned { a, b }, p(0.0, 10.0))
+        };
+        // As a transformation leaves it, which checks no area.
+        let cover = |x: f64| WipeoutEntity {
+            vertices: vec![p(-x, 0.0), p(x, 0.0), p(x, 1.0)],
+        };
+        let cases: [(&str, Entity, Entity); 8] = [
+            (
+                "a view's height",
+                window(1e-300).into(),
+                window(1e-308).into(),
+            ),
+            ("an arc's angle", arc(0.5).into(), arc(1e307).into()),
+            (
+                "a text's angle",
+                label(1.0, 0.5).into(),
+                label(1.0, 1e307).into(),
+            ),
+            (
+                "a text's start",
+                label(1.0, 0.0).into(),
+                label(1e308, 0.0).into(),
+            ),
+            (
+                "a hatch's angle",
+                hatch(0.5, 1.0).into(),
+                hatch(1e307, 1.0).into(),
+            ),
+            (
+                "a hatch's lines",
+                hatch(0.0, 1.0).into(),
+                hatch(0.0, 1e308).into(),
+            ),
+            (
+                "a dimension's value",
+                between(5.0).into(),
+                between(1e308).into(),
+            ),
+            ("a wipeout's size", cover(5.0).into(), cover(1e308).into()),
+        ];
+        for (what, sound, overflowing) in cases {
+            for (entity, refused) in [(sound, false), (overflowing, true)] {
+                let mut drawing = Drawing::from_entities([line(0.0, 0.0, 1.0, 0.0)]);
+                let mut tx = drawing.transaction();
+                let sheet = tx.add_layout(Layout::named("Sheet")).unwrap();
+                // A viewport's own check refuses it where it is put in.
+                let inserted = tx.insert_in(sheet, entity);
+                let report = tx.commit();
+                let was = inserted.is_err() || report.refused.is_some();
+                assert_eq!(was, refused, "{what}: {inserted:?} {report:?}");
+                let text = export(&drawing);
+                assert!(
+                    !text.contains("\ninf\n") && !text.contains("\n-inf\n"),
+                    "{what}"
+                );
+                let back = crate::import(text.as_bytes()).unwrap_or_else(|e| panic!("{what}: {e}"));
+                assert_eq!(
+                    back.drawing.len(),
+                    drawing.len(),
+                    "{what}: {:?}",
+                    back.report
+                );
+            }
+        }
+    }
+
+    /// #563: a wipeout's corners are written as fractions of its size, which
+    /// one scaled until they are one point has not. Its edit is refused, on
+    /// its own and in a definition, and the file still holds the wipeout.
+    #[test]
+    fn a_wipeout_scaled_to_nothing_never_reaches_a_file() {
+        use cad_document::WipeoutEntity;
+        let p = Point2::new;
+        let corners = vec![p(1.0, 1.0), p(2.0, 1.0), p(1.0, 2.0)];
+        let wipeout = WipeoutEntity::new(corners).unwrap();
+        // From one point, to too near for a reader to tell apart, to small.
+        for (factor, refused) in [(1e-20, true), (1e-10, true), (1e-6, false)] {
+            // As SCALE leaves it, which moves each corner and checks nothing.
+            let corners = wipeout.vertices.iter();
+            let scaled = WipeoutEntity {
+                vertices: corners
+                    .map(|corner| p(1.0, 1.0) + (*corner - p(1.0, 1.0)) * factor)
+                    .collect(),
+            };
+
+            let mut drawing = Drawing::from_entities([wipeout.clone().into()]);
+            let (id, _) = drawing.entities().next().unwrap();
+            let mut tx = drawing.transaction();
+            tx.replace_whole(id, scaled.clone()).unwrap();
+            assert_eq!(tx.commit().refused.is_some(), refused, "{factor}");
+
+            let mut defined = Drawing::new();
+            let mut tx = defined.transaction();
+            let record = EntityRecord::new(scaled, Properties::default());
+            tx.define_block(Block::new("COVER", p(0.0, 0.0), vec![record]))
+                .unwrap();
+            assert_eq!(tx.commit().refused.is_some(), refused, "{factor}");
+            assert_eq!(
+                defined.blocks().iter().any(|(_, b)| b.name == "COVER"),
+                !refused
+            );
+
+            for drawing in [&drawing, &defined] {
+                let text = export(drawing);
+                assert!(!text.contains("NaN"), "{factor}: {text}");
+                let back = crate::import(text.as_bytes()).expect("our own file");
+                assert_eq!(back.drawing.len(), drawing.len(), "{:?}", back.report);
+                assert_eq!(export(&back.drawing), text, "{factor}");
+            }
+        }
+    }
+
+    /// #563: a style is a few sound numbers, and may put what is drawn by it
+    /// out of range all the same. An edit of the style alone is refused for a
+    /// dimension or a multileader drawn before it, one in a definition too,
+    /// and the file is what it was; a style nothing is drawn by is kept.
+    #[test]
+    fn a_style_that_puts_what_it_draws_out_of_range_is_refused() {
+        use cad_document::{
+            BlockReferenceEntity, DimStyle, DimStyleId, DimensionEntity, MLeaderContent,
+            MLeaderEntity, MLeaderStyle, MLeaderStyleId, Measure,
+        };
+        let p = Point2::new;
+        let (a, b) = (p(0.0, 0.0), p(100.0, 0.0));
+        let dimension = || DimensionEntity::new(Measure::Aligned { a, b }, p(0.0, 10.0));
+        let note = || MLeaderEntity::new(a, b, MLeaderContent::Text("NOTE".to_owned()));
+        let enlarge = |drawing: &mut Drawing| {
+            let style = DimStyle {
+                scale: 1e308,
+                ..drawing.dim_styles().get(DimStyleId::FIRST).unwrap().clone()
+            };
+            let mut tx = drawing.transaction();
+            tx.replace_dim_style(DimStyleId::FIRST, style).unwrap();
+            tx.commit().refused
+        };
+        let holds = |drawing: &Drawing, before: &str| {
+            assert_eq!(export(drawing), before, "nothing changed");
+            let back = crate::import(before.as_bytes()).expect("our own file");
+            assert_eq!(back.drawing.len(), drawing.len());
+        };
+
+        let mut drawn = Drawing::from_entities([dimension().into()]);
+        let before = export(&drawn);
+        assert!(enlarge(&mut drawn).is_some());
+        holds(&drawn, &before);
+
+        // Placed by a block, and by none.
+        for placed in [true, false] {
+            let mut drawing = Drawing::new();
+            let mut tx = drawing.transaction();
+            let record = EntityRecord::new(dimension(), Properties::default());
+            let block = tx
+                .define_block(Block::new("PART", a, vec![record]))
+                .unwrap();
+            if placed {
+                let _ = tx.insert(BlockReferenceEntity::new(block, a, 1.0, 0.0));
+            }
+            tx.commit();
+            let before = export(&drawing);
+            assert!(enlarge(&mut drawing).is_some(), "placed: {placed}");
+            holds(&drawing, &before);
+        }
+
+        let mut noted = Drawing::from_entities([note().into()]);
+        let before = export(&noted);
+        let style = MLeaderStyle {
+            text_height: f64::MAX,
+            ..noted
+                .mleader_styles()
+                .get(MLeaderStyleId::FIRST)
+                .unwrap()
+                .clone()
+        };
+        let mut tx = noted.transaction();
+        tx.replace_mleader_style(MLeaderStyleId::FIRST, style)
+            .unwrap();
+        assert!(tx.commit().refused.is_some());
+        holds(&noted, &before);
+
+        // Nothing is drawn by it yet; what would be is refused, and one
+        // whose dimension goes in the same edit is not.
+        let mut empty = Drawing::new();
+        assert_eq!(enlarge(&mut empty), None);
+        let mut tx = empty.transaction();
+        let _ = tx.insert(dimension());
+        assert!(tx.commit().refused.is_some());
+        holds(&empty, &export(&empty));
+        let mut leaving = Drawing::from_entities([dimension().into()]);
+        let (id, _) = leaving.entities().next().unwrap();
+        let style = DimStyle {
+            scale: 1e308,
+            ..DimStyle::named(DimStyle::STANDARD)
+        };
+        let mut tx = leaving.transaction();
+        tx.remove(id).unwrap();
+        tx.replace_dim_style(DimStyleId::FIRST, style).unwrap();
+        assert_eq!(tx.commit().refused, None);
+    }
+
+    /// #563: a circle may be finite where what it reaches is not.
+    #[test]
+    fn extents_that_overflow_are_left_out_so_the_file_opens_again() {
+        let circle = CircleEntity::new(Point2::new(1.5e308, 0.0), 1e308);
+        let text = export(&Drawing::from_entities([circle.into()]));
+        assert!(!text.contains("inf"));
+        assert_eq!(
+            crate::import(text.as_bytes())
+                .expect("our own file")
+                .drawing
+                .len(),
+            1
+        );
     }
 
     #[test]

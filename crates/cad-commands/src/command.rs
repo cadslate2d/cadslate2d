@@ -307,6 +307,14 @@ pub trait Command: Debug {
         false
     }
 
+    /// Whether the point this command asks for is a part of an object: the
+    /// end, centre, or vertex a constraint holds. An intent names the
+    /// object, so such a command takes a `Pick` there too, and finds the
+    /// part on that object and on no other through the same point (#593).
+    fn picks_a_part(&self) -> bool {
+        false
+    }
+
     /// The text the host should open its paragraph editor with, while this
     /// command waits for a paragraph (DESIGN §5: a narrow, task-specific
     /// editor). What the editor submits arrives as `CommandInput::Text`,

@@ -220,8 +220,9 @@ pub struct Session {
     document_name: Option<String>,
     /// The format that file came in (#318).
     document_format: FileFormat,
-    /// The drawing's revision when it was opened or last exported.
-    saved_revision: Revision,
+    /// The revision a file holds: the drawing's when it was opened, or the
+    /// one last written. None of a drawing recovered, which no file holds.
+    saved_revision: Option<u64>,
     /// The drawing came from a file with content that could not be imported.
     /// What an export will not include: the losses of the last import.
     export_losses: Vec<String>,
@@ -274,7 +275,7 @@ impl Session {
     /// A session with a caller-supplied set of commands.
     pub fn with_registry(drawing: Drawing, registry: CommandRegistry) -> Self {
         Self {
-            saved_revision: drawing.revision(),
+            saved_revision: Some(drawing.revision().as_u64()),
             drawing,
             view: View::new(1.0, 1.0),
             previous_views: Vec::new(),
@@ -501,6 +502,13 @@ impl Session {
                 .is_some_and(|active| active.command.picks_locked_objects())
     }
 
+    /// Whether the point the active command asks for is a part of an object.
+    pub(crate) fn asks_for_a_part(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|active| active.command.picks_a_part())
+    }
+
     /// The grip being dragged, if a grip edit is in progress.
     pub fn active_grip(&self) -> Option<Grip> {
         self.active
@@ -653,7 +661,7 @@ impl Session {
             user_aliases: self.registry.aliases().user_aliases(),
             document_name: self.document_name.clone(),
             document_format: self.document_format,
-            unsaved_changes: self.drawing.revision() != self.saved_revision,
+            unsaved_changes: self.saved_revision != Some(self.drawing.revision().as_u64()),
             revision: self.drawing.revision().as_u64(),
             export_losses: self.export_losses.clone(),
             layouts: self
@@ -1017,23 +1025,7 @@ impl Session {
             }
             // A command asking for one object gets the entity under the cursor.
             PointerButton::Primary if self.expected().kind == InputKind::Object => {
-                match self.pick(at) {
-                    // A command acts on what it picks, and nothing acts on
-                    // an object on a locked layer — but a command may
-                    // change the layer itself (#213).
-                    Some(entity) if !self.would_take(entity) => {
-                        self.log.push(self.locked_message(entity));
-                        Dirty::UI
-                    }
-                    Some(entity) => self.feed(CommandInput::Pick {
-                        entity,
-                        at: self.view.screen_to_world(at),
-                    }),
-                    None => {
-                        self.log.push("No object there.".to_owned());
-                        Dirty::UI
-                    }
-                }
+                self.take_picked(self.pick(at), self.view.screen_to_world(at))
             }
             PointerButton::Primary => match self.aim() {
                 Some(aim) => self.feed_point(aim.point).unwrap_or(Dirty::NONE),
@@ -1054,6 +1046,26 @@ impl Session {
                 }
             }
             PointerButton::Secondary => Dirty::NONE,
+        }
+    }
+
+    /// Hands the object picked to the command asking for one, or says why
+    /// it cannot be: the click's way, and an intent's, which names the
+    /// object rather than finding it (#593).
+    pub(crate) fn take_picked(&mut self, picked: Option<EntityId>, at: Point2) -> Dirty {
+        match picked {
+            // A command acts on what it picks, and nothing acts on an
+            // object on a locked layer — but a command may change the
+            // layer itself (#213).
+            Some(entity) if !self.would_take(entity) => {
+                self.log.push(self.locked_message(entity));
+                Dirty::UI
+            }
+            Some(entity) => self.feed(CommandInput::Pick { entity, at }),
+            None => {
+                self.log.push("No object there.".to_owned());
+                Dirty::UI
+            }
         }
     }
 
@@ -1411,10 +1423,10 @@ impl Session {
         // in millimetres (#358); one with content or history is what it is.
         if self.drawing.is_empty()
             && !self.drawing.can_undo()
-            && self.drawing.revision() == self.saved_revision
+            && self.saved_revision == Some(self.drawing.revision().as_u64())
         {
             self.drawing = std::mem::replace(&mut self.drawing, Drawing::new()).with_unit(unit);
-            self.saved_revision = self.drawing.revision();
+            self.saved_revision = Some(self.drawing.revision().as_u64());
         }
         for refusal in self.registry.aliases_mut().set_user_aliases(aliases) {
             self.log.push(refusal);
@@ -1607,6 +1619,23 @@ impl Session {
         self.replace_drawing(drawing, Some(name.to_owned()), format, messages, losses)
     }
 
+    /// Replaces the drawing with one the browser kept, whose changes no
+    /// file holds: unsaved from the start. What was kept is a DXF whatever
+    /// the drawing's file is, so `format` is that file's (#575), and
+    /// `losses` what the drawing held already when it was kept.
+    pub fn recover_drawing(
+        &mut self,
+        drawing: Drawing,
+        name: &str,
+        format: FileFormat,
+        messages: Vec<String>,
+        losses: Vec<String>,
+    ) -> Dirty {
+        let dirty = self.open_drawing(drawing, name, format, messages, losses);
+        self.saved_revision = None;
+        dirty
+    }
+
     /// The format of the file the drawing came in (#318).
     pub fn document_format(&self) -> FileFormat {
         self.document_format
@@ -1639,7 +1668,7 @@ impl Session {
         messages: Vec<String>,
         losses: Vec<String>,
     ) -> Dirty {
-        self.saved_revision = drawing.revision();
+        self.saved_revision = Some(drawing.revision().as_u64());
         self.drawing = drawing;
         self.document_name = name;
         self.document_format = format;
@@ -1678,11 +1707,18 @@ impl Session {
         Dirty::UI
     }
 
-    /// Records that the host has saved the drawing in its current state,
+    /// Records that the host has saved the drawing as it was at `revision`,
     /// as `format` — to `name`, when the drawing has a file now that it did
-    /// not before. The format is the drawing's from then on (#319).
-    pub fn mark_exported(&mut self, name: Option<&str>, format: FileFormat) -> Dirty {
-        self.saved_revision = self.drawing.revision();
+    /// not before. The format is the drawing's from then on (#319). What
+    /// was drawn since that revision, while the file was being written, is
+    /// still unsaved (#574).
+    pub fn mark_exported(
+        &mut self,
+        name: Option<&str>,
+        format: FileFormat,
+        revision: u64,
+    ) -> Dirty {
+        self.saved_revision = Some(revision);
         if let Some(name) = name {
             self.document_name = Some(name.to_owned());
         }
@@ -2060,7 +2096,7 @@ impl Session {
             Input::Text(text) => Ok(self.feed(CommandInput::Text(text))),
             Input::DirectDistance(distance) => {
                 let target = self.direct_distance_target(distance).ok_or(NO_DIRECTION)?;
-                Ok(self.feed(CommandInput::Point(target)))
+                self.feed_point(target)
             }
             // Enter at the idle prompt repeats the last command (DESIGN §13.4).
             Input::Accept if self.active.is_none() => Ok(self
@@ -2114,6 +2150,11 @@ impl Session {
     /// the point itself, or the distance or angle it makes with the command's
     /// base point. Typed coordinates and pointer clicks both arrive here.
     fn feed_point(&mut self, point: Point2) -> Result<Dirty, &'static str> {
+        // Relative coordinates and a direct distance are finite as typed;
+        // where they land may not be (#563).
+        if !point.is_finite() {
+            return Err("That point is out of range.");
+        }
         if let Some(shape) = &mut self.selection_shape {
             shape.points.push(point);
             self.last_point = point;

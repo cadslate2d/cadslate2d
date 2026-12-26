@@ -2905,6 +2905,95 @@ fn hatches_from_another_writer() {
     assert_eq!(export(&back.drawing), text, "export → import → export");
 }
 
+/// #625: what release 2018 writes in an embedded object after a text's own
+/// groups — an MTEXT's columns, an attribute's paragraph — has the same
+/// group codes, and changes nothing of the text.
+#[test]
+fn an_embedded_object_is_no_part_of_the_text_before_it() {
+    let import = load("valid", "ezdxf-r2018-embedded-objects.dxf").unwrap();
+    let drawing = &import.drawing;
+    let [note] = &paragraphs(drawing)[..] else {
+        panic!("one paragraph");
+    };
+    assert_eq!(note.content, "Hello");
+    assert_eq!(note.insertion, Point2::new(100.0, 200.0));
+    assert_eq!((note.height, note.width, note.rotation), (2.5, 60.0, 0.0));
+
+    let (_, tag) = drawing
+        .blocks()
+        .iter()
+        .find(|(_, block)| block.name == "TAG")
+        .unwrap();
+    let definition = tag
+        .entities
+        .iter()
+        .find_map(|record| match &*record.entity {
+            Entity::AttributeDefinition(definition) => Some(definition),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(definition.text.content, "N/A");
+    assert_eq!(definition.text.height, 2.5);
+    assert_eq!(definition.text.insertion, Point2::new(55.0, 77.0));
+    assert!(
+        !import.report.has_unsupported_content(),
+        "{:?}",
+        import.report
+    );
+
+    let text = export(drawing);
+    let again = cad_dxf::import(text.as_bytes()).unwrap();
+    assert_eq!(export(&again.drawing), text, "export → import → export");
+}
+
+/// #625: what an embedded object holds that the drawing does not is said, so
+/// that a save warns of it (DESIGN §24.2): the columns of an MTEXT that has
+/// more than one, whichever way they are counted, and the lines of an
+/// attribute after its first. The words of the text itself are kept.
+#[test]
+fn columns_and_an_attributes_paragraph_are_reported() {
+    let import = load("valid", "ezdxf-r2018-columns-and-paragraphs.dxf").unwrap();
+    let drawing = &import.drawing;
+    let words: Vec<String> = paragraphs(drawing)
+        .into_iter()
+        .map(|note| note.content)
+        .collect();
+    assert_eq!(
+        words,
+        [
+            "First column\nSecond column\nThird column",
+            "Only column",
+            "One flowing text over two columns",
+            "Auto height text",
+        ]
+    );
+    let reference = drawing.entities().find_map(|(_, entity)| match entity {
+        Entity::BlockRef(reference) => Some(reference),
+        _ => None,
+    });
+    assert_eq!(reference.unwrap().attribute("NOTE"), Some("Checked by"));
+
+    let reported: Vec<(&str, usize)> = import
+        .report
+        .unsupported
+        .iter()
+        .map(|(key, count)| (key.as_str(), *count))
+        .collect();
+    // Not of the text in one column; of the definition and its attribute.
+    assert_eq!(
+        reported,
+        [
+            ("(MTEXT in columns)", 3),
+            ("(attribute of several lines)", 2)
+        ]
+    );
+    assert!(import.report.has_unsupported_content());
+
+    let text = export(drawing);
+    let again = cad_dxf::import(text.as_bytes()).unwrap();
+    assert_eq!(export(&again.drawing), text, "export → import → export");
+}
+
 /// A newer file's MTEXT: words and line breaks kept, formatting dropped
 /// and reported, attachment points placed, long text in pieces joined.
 #[test]

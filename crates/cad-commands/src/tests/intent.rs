@@ -2,8 +2,10 @@
 //! catalogue makes the drawing a user typing the same would make; what
 //! cannot run is refused typed; any valid document runs without a panic.
 
-use cad_core::{EntityId, Point2};
-use cad_document::{CircleEntity, Entity, LineEntity};
+use cad_core::{EntityId, Point2, Vec2};
+use cad_document::{
+    CircleEntity, EllipseEntity, Entity, LineEntity, Part, PointEntity, PolylineEntity, Reference,
+};
 use cad_intent::{COMMANDS, Intent, VERSION, parse};
 use proptest::prelude::*;
 
@@ -351,6 +353,216 @@ fn the_documents_units_are_converted_to_the_drawings() {
     .unwrap();
     h.session.run_intent(&intent).unwrap();
     assert_eq!(h.lines()[0].end, Point2::new(1500.0, 0.0));
+}
+
+/// #593: an object picked by its ID is that one, and not another through
+/// the same point: a corner two lines share, where two circles touch.
+#[test]
+fn a_pick_is_the_object_named_where_another_shares_its_point() {
+    let p = Point2::new;
+    let corner = || {
+        Harness::with_entities([
+            Entity::Line(LineEntity::new(p(0.0, 0.0), p(100.0, 0.0))),
+            Entity::Line(LineEntity::new(p(0.0, 0.0), p(0.0, 50.0))),
+        ])
+    };
+    for (id, made) in [
+        (1, LineEntity::new(p(0.0, 10.0), p(100.0, 10.0))),
+        (2, LineEntity::new(p(10.0, 0.0), p(10.0, 50.0))),
+    ] {
+        let mut h = corner();
+        h.session
+            .run_intent(&document(&format!(
+                r#"{{"op": "offset", "target": {{"id": {id}}}, "distance": 10, "toward": [50, 30]}}"#
+            )))
+            .unwrap();
+        assert_eq!(h.lines()[2], made, "line {id}");
+    }
+    let mut h = corner();
+    h.session
+        .run_intent(&document(
+            r#"{"op": "constrain", "relation": "vertical", "first": {"id": 2}}"#,
+        ))
+        .unwrap();
+    let held: Vec<EntityId> = h
+        .session
+        .drawing()
+        .constraints()
+        .iter()
+        .flat_map(|(_, row)| row.references.iter().map(|r| r.entity))
+        .collect();
+    assert_eq!(held, [EntityId::from_raw(2)]);
+
+    // Two circles tangent at the origin, the point of either nearest it.
+    let mut h = Harness::with_entities([
+        Entity::Circle(CircleEntity::new(p(-30.0, 0.0), 30.0)),
+        Entity::Circle(CircleEntity::new(p(20.0, 0.0), 20.0)),
+    ]);
+    h.session
+        .run_intent(&document(
+            r#"{"op": "offset", "target": {"id": 2}, "distance": 5, "toward": [100, 0]},
+               {"op": "dim_radius", "target": {"id": 2}, "at": [40, 40]}"#,
+        ))
+        .unwrap();
+    let drawing = h.session.drawing();
+    let made: Vec<&Entity> = drawing.entities().skip(2).map(|(_, e)| e).collect();
+    assert_eq!(
+        *made[0],
+        Entity::Circle(CircleEntity::new(p(20.0, 0.0), 25.0))
+    );
+    let Entity::Dimension(dimension) = made[1] else {
+        panic!("{:?}", made[1]);
+    };
+    assert_eq!(dimension.measure.points()[0], p(20.0, 0.0), "its centre");
+}
+
+/// #593: a constraint on a point holds the point of the object named, and
+/// not of another that ends there too.
+#[test]
+fn a_constraint_on_a_point_holds_the_object_named() {
+    let p = Point2::new;
+    let corner = || {
+        Harness::with_entities([
+            Entity::Line(LineEntity::new(p(0.0, 0.0), p(100.0, 0.0))),
+            Entity::Line(LineEntity::new(p(0.0, 0.0), p(0.0, 50.0))),
+        ])
+    };
+    let held = |h: &Harness| -> Vec<Reference> {
+        let constraints = h.session.drawing().constraints().iter();
+        constraints
+            .flat_map(|(_, row)| row.references.clone())
+            .collect()
+    };
+    let part = |id, part| Reference::new(EntityId::from_raw(id), part);
+    for (operation, references) in [
+        (
+            r#"{"op": "constrain", "relation": "fix", "first": {"id": 1, "near": [0, 0]}}"#,
+            vec![part(1, Part::Start)],
+        ),
+        (
+            r#"{"op": "constrain", "relation": "fix", "first": {"id": 2, "near": [0, 0]}}"#,
+            vec![part(2, Part::Start)],
+        ),
+        (
+            r#"{"op": "constrain", "relation": "coincident",
+                "first": {"id": 2, "near": [0, 0]}, "second": {"id": 1, "near": [0, 0]}}"#,
+            vec![part(2, Part::Start), part(1, Part::Start)],
+        ),
+    ] {
+        let mut h = corner();
+        h.session.run_intent(&document(operation)).unwrap();
+        assert_eq!(held(&h), references, "{operation}");
+    }
+
+    // The part is the object's own, whatever the zoom: a point, which has no
+    // curve; the centre of a circle far wider than the pick box, by itself
+    // or by a point nowhere near it; the nearest vertex, and the first.
+    let parts = [
+        (Entity::from(PointEntity::new(p(7.0, 9.0))), "", Part::Point),
+        (PointEntity::new(p(7.0, 9.0)).into(), "[7, 9]", Part::Point),
+        (CircleEntity::new(p(0.0, 0.0), 5e3).into(), "", Part::Center),
+        (
+            CircleEntity::new(p(0.0, 0.0), 5e3).into(),
+            "[5000, 0]",
+            Part::Center,
+        ),
+        (
+            LineEntity::new(p(0.0, 0.0), p(100.0, 0.0)).into(),
+            "",
+            Part::Start,
+        ),
+        (
+            LineEntity::new(p(0.0, 0.0), p(100.0, 0.0)).into(),
+            "[70, 0]",
+            Part::End,
+        ),
+        (
+            PolylineEntity::new(vec![p(0.0, 0.0), p(100.0, 0.0), p(100.0, 80.0)], false).into(),
+            "[90, 60]",
+            Part::Vertex(2),
+        ),
+        (
+            PolylineEntity::new(vec![p(0.0, 0.0), p(100.0, 0.0), p(100.0, 80.0)], false).into(),
+            "",
+            Part::Vertex(0),
+        ),
+    ];
+    for (entity, near, expected) in parts {
+        let near = if near.is_empty() {
+            String::new()
+        } else {
+            format!(r#", "near": {near}"#)
+        };
+        let mut h = Harness::with_entities([entity.clone()]);
+        h.session
+            .run_intent(&document(&format!(
+                r#"{{"op": "constrain", "relation": "fix", "first": {{"id": 1{near}}}}}"#
+            )))
+            .unwrap_or_else(|e| panic!("{entity:?}{near}: {e:?}"));
+        assert_eq!(held(&h), [part(1, expected)], "{entity:?}{near}");
+    }
+
+    // A point joined to a circle's centre, neither with `near`.
+    let mut h = Harness::with_entities([
+        Entity::from(PointEntity::new(p(500.0, 0.0))),
+        CircleEntity::new(p(0.0, 0.0), 300.0).into(),
+    ]);
+    h.session
+        .run_intent(&document(
+            r#"{"op": "constrain", "relation": "coincident", "first": {"id": 1}, "second": {"id": 2}}"#,
+        ))
+        .unwrap();
+    assert_eq!(held(&h), [part(1, Part::Point), part(2, Part::Center)]);
+
+    // One with no such part says so.
+    let mut h =
+        Harness::with_entities([EllipseEntity::new(p(0.0, 0.0), Vec2::new(40.0, 0.0), 0.5).into()]);
+    let outcome = h.session.run_intent(&document(
+        r#"{"op": "constrain", "relation": "fix", "first": {"id": 1}}"#,
+    ));
+    assert!(
+        matches!(outcome, Err(RunError::Refused { operation: 0, .. })),
+        "{outcome:?}"
+    );
+
+    // The object named is on a layer that is locked, or off: refused, and
+    // the one that is there is not taken in its place.
+    for state in ["LO", "OFF"] {
+        let mut h = Harness::new();
+        h.enter_all(&["LINE", "0,0", "100,0", ""]);
+        h.enter_all(&["LAYER", "N", "OTHER", "S", "OTHER", ""]);
+        h.enter_all(&["LINE", "0,0", "0,50", ""]);
+        h.enter_all(&["LAYER", "S", "0", state, "OTHER", ""]);
+        let ids = h.ids();
+        let id = ids[1].raw();
+        let outcome = h.session.run_intent(&document(&format!(
+            r#"{{"op": "constrain", "relation": "fix", "first": {{"id": {id}, "near": [0, 0]}}}}"#
+        )));
+        assert!(
+            matches!(outcome, Err(RunError::Refused { operation: 0, .. })),
+            "{state}: {outcome:?}"
+        );
+        assert_eq!(held(&h), [], "{state}");
+    }
+}
+
+/// #593: what a click would not find — on a layer that is off — an ID does
+/// not reach either.
+#[test]
+fn a_pick_of_an_object_on_a_layer_that_is_off_is_refused() {
+    let mut h = Harness::new();
+    h.enter_all(&["LINE", "0,0", "100,0", ""]);
+    let id = h.ids()[0].raw();
+    h.enter_all(&["LAYER", "N", "OTHER", "S", "OTHER", "OFF", "0", ""]);
+    assert_eq!(h.session.drawing().shown().count(), 0, "{:?}", h.log());
+    let outcome = h.session.run_intent(&document(&format!(
+        r#"{{"op": "offset", "target": {{"id": {id}}}, "distance": 10, "toward": [50, 30]}}"#
+    )));
+    assert!(
+        matches!(outcome, Err(RunError::Refused { operation: 0, .. })),
+        "{outcome:?}"
+    );
+    assert_eq!(h.session.drawing().len(), 1);
 }
 
 proptest! {

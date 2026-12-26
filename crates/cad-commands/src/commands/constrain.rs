@@ -182,6 +182,22 @@ pub(super) fn point_near(
     best.map(|(_, reference)| reference)
 }
 
+/// The end, centre, or vertex of `entity` nearest `at`, other than one
+/// already `picked`; the first among equals. The object is named (#593), so
+/// however far that is from `at`: the pick box is the pointer's.
+fn point_of(entity: &Entity, id: EntityId, at: Point2, picked: &[Reference]) -> Option<Reference> {
+    Part::points_of(entity)
+        .into_iter()
+        .map(|part| Reference::new(id, part))
+        .filter(|reference| !picked.contains(reference))
+        .filter_map(|reference| {
+            let position = reference.part.position_on(entity)?;
+            Some((position.distance_to(at), reference))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, reference)| reference)
+}
+
 /// The edge of `entity` a pick at `at` means: the whole of a line, circle,
 /// or arc; the polyline segment nearest it.
 pub(super) fn edge_at(entity: &Entity, id: EntityId, at: Point2) -> Option<Reference> {
@@ -350,6 +366,11 @@ impl Command for GeomConstraintCommand {
         }
     }
 
+    fn picks_a_part(&self) -> bool {
+        matches!(&self.state, State::Picking { wants, picked, .. }
+            if wants.get(picked.len()) == Some(&Want::Point))
+    }
+
     fn step(&mut self, input: CommandInput, ctx: &mut CommandContext<'_>) -> Step {
         let state = std::mem::replace(&mut self.state, State::Kind);
         match (state, input) {
@@ -399,14 +420,23 @@ impl Command for GeomConstraintCommand {
                         wants = vec![Want::Object, Want::Point];
                         None
                     }
-                    (Some(Want::Point), CommandInput::Point(at)) => {
-                        match point_near(ctx, at, &picked) {
-                            Some(reference) => Some(reference),
-                            None => {
-                                ctx.message("No end, centre, or vertex there.");
-                                None
-                            }
+                    (
+                        Some(Want::Point),
+                        input @ (CommandInput::Point(_) | CommandInput::Pick { .. }),
+                    ) => {
+                        // An intent names the object; a click does not.
+                        let found = match input {
+                            CommandInput::Pick { entity: id, at } => ctx
+                                .drawing
+                                .entity(id)
+                                .and_then(|entity| point_of(entity, id, at, &picked)),
+                            CommandInput::Point(at) => point_near(ctx, at, &picked),
+                            _ => None,
+                        };
+                        if found.is_none() {
+                            ctx.message("No end, centre, or vertex there.");
                         }
+                        found
                     }
                     (Some(Want::Object), CommandInput::Pick { entity, at }) => {
                         match ctx

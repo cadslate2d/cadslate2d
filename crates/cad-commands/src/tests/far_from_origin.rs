@@ -329,3 +329,94 @@ fn a_circle_and_an_arc_are_picked_and_snapped_to_far_out() {
         h.escape();
     }
 }
+
+/// #563: a coordinate that overflows would be written as `inf`, and no
+/// reader takes the file back.
+#[test]
+fn a_point_that_overflows_is_refused_and_the_command_goes_on() {
+    let mut h = Harness::new();
+    h.enter_all(&["UNITS", "mm", "L", "0,0"]);
+    h.enter("1e306m,0");
+    assert_eq!(h.log().last().unwrap(), "\"1e306m\" is out of range.");
+    h.enter_all(&["10,0", ""]);
+    h.enter_all(&["L", "1e308,0", "@1e308,0"]);
+    assert_eq!(h.log().last().unwrap(), "That point is out of range.");
+    h.enter("@1e308<0");
+    assert_eq!(h.log().last().unwrap(), "That point is out of range.");
+    h.enter_all(&["1e308,5", ""]);
+    let lines = h.lines();
+    assert_eq!(lines.len(), 2);
+    assert!(
+        lines
+            .iter()
+            .all(|l| l.start.is_finite() && l.end.is_finite())
+    );
+}
+
+/// The last line, whatever command computed it: the transaction refuses.
+#[test]
+fn an_edit_that_would_overflow_is_refused_whole() {
+    let mut h = Harness::with_entities([
+        Entity::from(CircleEntity::new(Point2::new(1e307, 0.0), 1.0)),
+        Entity::from(LineEntity::new(Point2::ORIGIN, Point2::new(1.0, 0.0))),
+    ]);
+    let before = h.session.drawing().revision();
+    h.enter_all(&["SCALE", "ALL", "", "0,0", "100"]);
+    assert_eq!(h.session.drawing().revision(), before);
+    assert!(
+        h.log()
+            .iter()
+            .any(|line| line == "The edit would put geometry out of range."),
+        "{:?}",
+        h.log()
+    );
+    // The session goes on.
+    h.enter_all(&["SCALE", "ALL", "", "0,0", "2"]);
+    assert_ne!(h.session.drawing().revision(), before);
+}
+
+/// A wipeout shrunk until its corners are one point masks nothing, and has
+/// no size for a file to hold its corners as fractions of.
+#[test]
+fn a_wipeout_is_not_scaled_to_nothing() {
+    let mut h = Harness::new();
+    h.enter_all(&["WIPEOUT", "1,1", "2,1", "1,2", ""]);
+    assert_eq!(h.session.drawing().len(), 1);
+    let before = h.session.drawing().revision();
+    h.enter_all(&["SCALE", "ALL", "", "1,1", "1e-20"]);
+    assert_eq!(h.session.drawing().revision(), before);
+    let log = h.log();
+    assert!(
+        log.iter()
+            .any(|line| line == "The edit would leave a wipeout with no area."),
+        "{log:?}"
+    );
+    // One still of a size is a wipeout.
+    h.enter_all(&["SCALE", "ALL", "", "1,1", "1e-3"]);
+    assert_ne!(h.session.drawing().revision(), before);
+}
+
+/// A style is a few sound numbers: what they do to the dimensions drawn by
+/// it is what is checked.
+#[test]
+fn a_style_that_would_put_a_dimension_out_of_range_is_refused() {
+    let mut h = Harness::new();
+    h.enter_all(&["DIMALIGNED", "0,0", "100,0", "50,10"]);
+    assert_eq!(h.session.drawing().len(), 1);
+    let before = h.session.drawing().revision();
+    h.enter_all(&["DIMSTYLE", "SC", "1e308", ""]);
+    assert_eq!(h.session.drawing().revision(), before);
+    let log = h.log();
+    assert!(
+        log.iter()
+            .any(|line| line == "The edit would put geometry out of range."),
+        "{log:?}"
+    );
+    // Nothing says it was done.
+    assert!(
+        !log.iter().any(|line| line.contains("sizes drawn at")),
+        "{log:?}"
+    );
+    h.enter_all(&["DIMSTYLE", "SC", "2", ""]);
+    assert_ne!(h.session.drawing().revision(), before);
+}

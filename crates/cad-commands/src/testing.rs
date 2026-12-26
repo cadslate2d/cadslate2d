@@ -14,7 +14,7 @@
 use cad_core::{EntityId, Point2, ScreenPoint};
 use cad_document::{Drawing, Entity, LineEntity, Properties};
 
-use crate::{Dirty, KeyAction, Modifiers, PointerButton, Session, Toggle, Toggles};
+use crate::{Dirty, FileFormat, KeyAction, Modifiers, PointerButton, Session, Toggle, Toggles};
 
 /// A session on an 800×600 canvas centred on the world origin at one pixel
 /// per unit, so screen `(400, 300)` is world `(0, 0)`.
@@ -50,6 +50,12 @@ impl Harness {
             Session::with_drawing(drawing).with_toggles(Toggles::only(&[Toggle::Osnap]));
         session.resize(800.0, 600.0);
         Self { session }
+    }
+
+    /// The host saved the drawing as it stands.
+    pub fn mark_exported(&mut self, name: Option<&str>, format: FileFormat) -> Dirty {
+        let revision = self.session.drawing().revision().as_u64();
+        self.session.mark_exported(name, format, revision)
     }
 
     /// Types one line and presses Enter.

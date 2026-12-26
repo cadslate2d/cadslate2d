@@ -119,6 +119,17 @@ mod tests {
         a.distance_to(b) < 1e-9
     }
 
+    fn is_finite(input: PointInput) -> bool {
+        match input {
+            PointInput::Absolute(point) => point.is_finite(),
+            PointInput::RelativeCartesian(offset) => offset.x.is_finite() && offset.y.is_finite(),
+            PointInput::RelativePolar {
+                distance,
+                angle_degrees,
+            } => distance.is_finite() && angle_degrees.is_finite(),
+        }
+    }
+
     #[test]
     fn a_bare_at_sign_is_the_previous_point_again() {
         for text in ["@", " @ ", "@  "] {
@@ -254,9 +265,26 @@ mod tests {
             let _ = parse_point(&text);
         }
 
+        /// What is accepted is finite, in whatever unit (#563).
         #[test]
-        fn never_panics_on_point_like_text(text in "[@0-9.,<eE+\\- ]{0,24}") {
-            let _ = parse_point(&text);
+        fn never_panics_on_point_like_text(
+            text in "[@0-9.,<eE+\\- ]{0,24}",
+            unit in proptest::option::of(proptest::sample::select(LengthUnit::ALL.to_vec())),
+        ) {
+            prop_assert!(parse_point_in(&text, unit).map_or(true, is_finite));
+        }
+
+        #[test]
+        fn a_huge_number_with_a_unit_is_finite_or_refused(
+            exponents in (290..320i32, 290..320i32),
+            relative in any::<bool>(),
+            from in proptest::sample::select(LengthUnit::ALL.to_vec()),
+            to in proptest::sample::select(LengthUnit::ALL.to_vec()),
+        ) {
+            let at = if relative { "@" } else { "" };
+            let (x, y, unit) = (exponents.0, exponents.1, from.suffix());
+            let text = format!("{at}1e{x}{unit},1e{y}{unit}");
+            prop_assert!(parse_point_in(&text, Some(to)).map_or(true, is_finite));
         }
 
         #[test]
