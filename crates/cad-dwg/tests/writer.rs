@@ -148,6 +148,7 @@ const READER_LOSSES: &[(&str, &str)] = &[
     // overrides the constant width (43) it also writes; LibreDWG reads
     // the constant width from our file.
     ("wide-polylines", "Polyline("),
+    ("dropped-formatting", "_ARCHTICK"),
     ("multileaders", "_ARCHTICK"),
     ("ordinate-dimensions", "_ARCHTICK"),
     // acadrust's DXF says a viewport is off (68) whatever the status

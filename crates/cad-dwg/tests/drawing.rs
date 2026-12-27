@@ -890,11 +890,10 @@ fn strings_are_read_in_the_drawing_s_code_page() {
     }
 }
 
-/// A drawing with fills behind its dimensions' and multileaders' text, read
-/// by the independent writer from a fixture of ezdxf's and written by it as
-/// a DWG of `version`. It goes past this project's DXF writer, which has no
-/// fill to write.
-fn with_text_fills(source: &str, version: acadrust::DxfVersion) -> Vec<u8> {
+/// A drawing with formatting this project's DXF writer has none of to write —
+/// a fill behind a text, a transparency — read by the independent writer
+/// from a fixture of ezdxf's and written by it as a DWG of `version`.
+fn as_formatted(source: &str, version: acadrust::DxfVersion) -> Vec<u8> {
     let path = root().join("test-data/dxf/valid").join(source);
     let mut document =
         acadrust::DxfReader::from_reader(std::io::Cursor::new(fs::read(path).unwrap()))
@@ -911,7 +910,7 @@ fn with_text_fills(source: &str, version: acadrust::DxfVersion) -> Vec<u8> {
 fn a_fill_behind_a_dimensions_or_a_multileaders_text_is_reported() {
     use acadrust::DxfVersion::{AC1015, AC1018, AC1021};
     for version in [AC1015, AC1018, AC1021] {
-        let bytes = with_text_fills("ezdxf-r2010-text-fills.dxf", version);
+        let bytes = as_formatted("ezdxf-r2010-text-fills.dxf", version);
         let report = cad_dwg::import(&bytes).unwrap().report;
         assert_eq!((report.dimensions, report.mleaders), (4, 3), "{version:?}");
         // The writer gives a style's fill to R2007 alone.
@@ -926,6 +925,30 @@ fn a_fill_behind_a_dimensions_or_a_multileaders_text_is_reported() {
             let named = report.losses().iter().any(|line| line.contains(key));
             assert_eq!(named, count.is_some(), "{version:?}: {key}");
         }
+    }
+}
+
+/// #646: a DWG has the rest of what the drawing does not hold too, each in a
+/// place of its own: a transparency in the colour, from R2004 on, and a
+/// dimension's overrides in its extended data.
+#[test]
+fn formatting_the_drawing_does_not_hold_is_reported() {
+    use acadrust::DxfVersion::{AC1015, AC1018, AC1021};
+    for version in [AC1015, AC1018, AC1021] {
+        let bytes = as_formatted("ezdxf-r2010-dropped-formatting.dxf", version);
+        let report = cad_dwg::import(&bytes).unwrap().report;
+        assert_eq!((report.dimensions, report.texts), (5, 3), "{version:?}");
+        for key in [
+            "(DIMENSION text background)",
+            "(DIMENSION with oblique extension lines)",
+            "(DIMENSION with style overrides)",
+            "(MTEXT line spacing)",
+        ] {
+            let count = report.unsupported.get(key);
+            assert_eq!(count, Some(&1), "{version:?}: {key}");
+        }
+        let transparent = usize::from(version != AC1015);
+        assert_eq!(report.with_dropped_properties, transparent, "{version:?}");
     }
 }
 
@@ -993,7 +1016,7 @@ fn extended_data_of_no_use_here_costs_a_dimension_nothing() {
 fn a_fill_kept_as_extended_data_is_reported() {
     use acadrust::DxfVersion::{AC1015, AC1018};
     for version in [AC1015, AC1018] {
-        let bytes = with_text_fills("ezdxf-r2000-text-fills.dxf", version);
+        let bytes = as_formatted("ezdxf-r2000-text-fills.dxf", version);
         let report = cad_dwg::import(&bytes).unwrap().report;
         assert_eq!(report.dimensions, 3, "{version:?}");
         for key in ["(DIMENSION text background)", "(DIMSTYLE text background)"] {

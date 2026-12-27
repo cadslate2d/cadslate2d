@@ -125,6 +125,12 @@ const INSERT_ARRAY: &str = "(INSERT array)";
 const MTEXT_COLUMNS: &str = "(MTEXT in columns)";
 /// Report key for an MTEXT with a background (90, bits 1 and 2): its words
 /// are kept, and what the background hid behind them shows.
+/// A multiline text with its lines nearer or farther apart than the
+/// drawing's are (#646).
+const MTEXT_SPACING: &str = "(MTEXT line spacing)";
+/// A linear dimension whose extension lines slant; they are drawn square
+/// (#646).
+const DIMENSION_OBLIQUE: &str = "(DIMENSION with oblique extension lines)";
 const MTEXT_BACKGROUND: &str = "(MTEXT background)";
 /// Report key for an MTEXT with a frame drawn round it (90, bit 16), which
 /// release 2018 has.
@@ -1463,6 +1469,11 @@ impl<'a> Reader<'a> {
                 if body.embedded_columns() {
                     self.report.count_unsupported(MTEXT_COLUMNS);
                 }
+                // The factor (44), of the distance between lines.
+                let spacing = body.dim_overshoot.unwrap_or(1.0);
+                if spacing > 0.0 && (spacing - 1.0).abs() > 1e-9 {
+                    self.report.count_unsupported(MTEXT_SPACING);
+                }
                 if body.background & 3 != 0 {
                     self.report.count_unsupported(MTEXT_BACKGROUND);
                 }
@@ -1932,6 +1943,13 @@ impl<'a> Reader<'a> {
         // A fill its style has is the style's, reported there.
         if dim_fill::in_extended_data(&body.extended).is_some_and(dim_fill::fills) {
             self.report.count_unsupported(dim_fill::DIMENSION);
+        }
+        if dim_fill::overrides_style(&body.extended) {
+            self.report.count_unsupported(dim_fill::OWN_STYLE);
+        }
+        // From the dimension line: 90 is square, and 0 is none given.
+        if body.oblique.is_some_and(|degrees| degrees % 90.0 != 0.0) {
+            self.report.count_unsupported(DIMENSION_OBLIQUE);
         }
         let mut pending = body.pending();
         pending.dim_style = body.description.clone();
@@ -3638,6 +3656,9 @@ struct RecordBody {
     halign: Option<i64>,
     valign: Option<i64>,
     has_dropped_properties: bool,
+    /// Group 52 of a DIMENSION: the angle of its extension lines from the
+    /// dimension line, degrees.
+    oblique: Option<f64>,
     /// Group 67: the record is in paper space (#191).
     paper: bool,
     /// A VIEWPORT's view (#192): the model point at its centre (12, 22),
@@ -3739,6 +3760,7 @@ impl RecordBody {
             25 => self.y15 = Some(real(group)?),
             16 => self.x16 = Some(real(group)?),
             26 => self.y16 = Some(real(group)?),
+            52 => self.oblique = group.value.parse().ok(),
             53 => self.text_rotation = Some(real(group)?),
             40 => {
                 let value = real(group)?;
@@ -3802,6 +3824,13 @@ impl RecordBody {
             30 | 31 | 38 | 39 => self.has_dropped_properties |= real(group)? != 0.0,
             // Invisible (60, #398): the drawing shows what it holds, so an
             // invisible object comes in visible, and the file is lossy.
+            // Its transparency (#646): the high byte says whose — 0 the
+            // layer's, 1 the reference's it is in, 2 or 3 its own — and the
+            // low one how much covers, 255 being all.
+            440 => {
+                let value: i64 = group.value.parse().unwrap_or(0);
+                self.has_dropped_properties |= value >> 24 >= 2 && value & 0xff != 255;
+            }
             60 => self.has_dropped_properties |= group.value.trim() != "0",
             _ => {}
         }
