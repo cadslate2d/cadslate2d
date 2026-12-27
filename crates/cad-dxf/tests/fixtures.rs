@@ -171,6 +171,7 @@ fn the_matrix_names_only_tests_and_fixtures_that_exist() {
         "src/wipeout.rs",
         "src/image.rs",
         "src/text_codes.rs",
+        "src/mleader.rs",
         "tests/fixtures.rs",
         // The drawing order's tiers, which the reader and the writer share.
         "../cad-document/src/draw_order.rs",
@@ -3444,6 +3445,78 @@ fn named_views_from_another_writer_round_trip() {
     assert_eq!(back.report.views, 3);
     assert!(!back.report.has_unsupported_content());
     assert_eq!(export(&back.drawing), text, "export → import → export");
+}
+
+/// #640: a multileader is as large as it was drawn — by its style's overall
+/// scale (142), or by a scale or a text height of its own, for which it gets
+/// a style — and comes back from the file written here.
+#[test]
+fn a_multileader_is_drawn_at_its_overall_scale() {
+    let import = load("valid", "ezdxf-r2010-multileader-scales.dxf").unwrap();
+    let drawing = &import.drawing;
+    let drawn = |drawing: &Drawing| -> Vec<(String, f64, f64, f64)> {
+        in_file_order(drawing)
+            .into_iter()
+            .filter_map(|entity| match entity {
+                Entity::MLeader(mleader) => {
+                    let style = drawing.tables().mleader_style(mleader.style);
+                    let layout = mleader.layout(style, drawing.tables());
+                    Some((
+                        style.name.clone(),
+                        layout.text.as_ref().map_or(0.0, |text| text.height),
+                        layout.arrowheads[0]
+                            .tip
+                            .distance_to(layout.arrowheads[0].base[0]),
+                        (layout.note_at.x - mleader.landing.x).abs(),
+                    ))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let read = drawn(drawing);
+    let names: Vec<&str> = read.iter().map(|(name, ..)| name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "Tenfold",
+            "Standard at 3",
+            "Standard at 3",
+            "Tenfold with text 5",
+            "Tenfold"
+        ]
+    );
+    let heights: Vec<f64> = read.iter().map(|(_, height, ..)| *height).collect();
+    assert_eq!(heights, [25.0, 12.0, 12.0, 50.0, 0.0]);
+    // The arrowheads and the way to the note grow with the text: the file's
+    // Standard has an arrowhead of 4, a gap of 2, and a dogleg of 8.
+    let (_, _, tenfold, _) = read[0];
+    let (_, _, threefold, note) = read[1];
+    assert!((tenfold / threefold - 25.0 / 12.0).abs() < 1e-9);
+    assert!((note - 30.0).abs() < 1e-9, "{note}");
+    // A block note's scale is as drawn already.
+    let blocks: Vec<f64> = drawing
+        .entities()
+        .filter_map(|(_, entity)| match entity {
+            Entity::MLeader(MLeaderEntity {
+                content: MLeaderContent::Block { scale, .. },
+                ..
+            }) => Some(*scale),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(blocks, [10.0]);
+
+    let text = export(drawing);
+    let back = cad_dxf::import(text.as_bytes()).unwrap();
+    assert_eq!(drawn(&back.drawing), read);
+    assert!(
+        back.drawing
+            .mleader_styles()
+            .iter()
+            .eq(drawing.mleader_styles().iter()),
+        "no style is made of a file written here"
+    );
 }
 
 #[test]

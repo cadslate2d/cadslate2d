@@ -213,6 +213,54 @@ fn a_style_naming_a_block_makes_block_notes_and_a_change_of_style_redraws_them()
     );
 }
 
+/// #640: one number makes a style's sizes fit the drawing — the words, the
+/// arrowheads, the way to the note, and the scale a new block note takes.
+#[test]
+fn an_overall_scale_enlarges_every_size_of_a_multileader_style() {
+    let (drawing, tag) = tagged();
+    let mut h = Harness::with_drawing(drawing);
+    h.enter_all(&["MLEADER", "0,0", "20,10", "NOTE"]);
+    let laid_out = |h: &Harness| {
+        let drawing = h.session.drawing();
+        let mleader = &mleaders(h)[0];
+        mleader.layout(
+            drawing.tables().mleader_style(mleader.style),
+            drawing.tables(),
+        )
+    };
+    let before = laid_out(&h);
+    h.enter_all(&["MLS", "O", "10", "?", ""]);
+    assert!(
+        h.log()
+            .contains(&"\"Standard\": overall scale 10.".to_owned())
+    );
+    assert!(h.log().contains(
+        &"  \"Standard\": arrows 2.5, gap 1, dogleg 5, text 2.5, all at 10, current".to_owned()
+    ));
+    let after = laid_out(&h);
+    assert_eq!(after.text.as_ref().unwrap().height, 25.0);
+    assert_eq!(after.note_at.x - 20.0, 10.0 * (before.note_at.x - 20.0));
+    h.enter_all(&["MLS", "B", "TAG", "SC", "2", ""]);
+    h.enter_all(&["MLEADER", "100,0", "120,10"]);
+    assert_eq!(
+        mleaders(&h)[1].content,
+        MLeaderContent::Block {
+            block: tag,
+            scale: 20.0
+        }
+    );
+    h.enter_all(&["MLS", "O", "0", ""]);
+    assert!(
+        h.log()
+            .contains(&"The overall scale must be greater than zero.".to_owned())
+    );
+    // The scale is a number, never a length.
+    h.enter_all(&["MLS", "O", "2mm"]);
+    h.enter_all(&["3", ""]);
+    let style = h.session.drawing().mleader_styles();
+    assert_eq!(style.get(MLeaderStyleId::FIRST).unwrap().scale, 3.0);
+}
+
 #[test]
 fn mleaderstyle_makes_sets_lists_renames_and_deletes_and_says_why_not() {
     let mut h = Harness::new();

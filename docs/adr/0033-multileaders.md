@@ -24,7 +24,7 @@ ADR-0020 settled how annotation is kept: what defines it is stored, and what is 
    - its style, by the ID of a row of the multileader style table.
 
    There is one landing. AutoCAD's multileader may have two leader roots, one on each side of its note. A file's second root is folded into the first: its leaders come to the same landing.
-2. **What the style lays out.** A row of the `MLEADERSTYLE` table holds the arrowhead size, the landing gap, the dogleg length (none when zero), the text height, and a default block and its scale. The default block is kept by name, so a style needs no rule for a block removed or brought from another drawing; a name no block has means words. `MLeaderEntity::layout(style, blocks)` draws:
+2. **What the style lays out.** A row of the `MLEADERSTYLE` table holds the arrowhead size, the landing gap, the dogleg length (none when zero), the text height, a default block and its scale, and an overall scale that multiplies every one of them, as a dimension style's does (#640; a file's multileader with a scale or a text height of its own gets a style that has them). The default block is kept by name, so a style needs no rule for a block removed or brought from another drawing; a name no block has means words. `MLeaderEntity::layout(style, blocks)` draws:
    - each leader with its arrowhead at its tip, pointing back along its first segment;
    - the dogleg from the landing, horizontally toward the side away from the leaders;
    - the note: text past the dogleg's end by the gap, its middle on the dogleg's line, reading away from it; or a block placed at its scale with the middle of its nearer side at the dogleg's end, the gap not applied, as AutoCAD and ezdxf place one (#241).

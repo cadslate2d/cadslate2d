@@ -1614,8 +1614,10 @@ impl Writer {
         const BY_BLOCK: i64 = -1_056_964_608;
         let style = drawing.tables().mleader_style(mleader.style);
         let layout = mleader.layout(style, drawing.tables());
+        // What the context data gives is as drawn, at the overall scale (40).
+        let drawn = style.scaled();
         let along = Vec2::new(layout.reads, 0.0);
-        let dogleg_end = mleader.landing + along * style.dogleg_length;
+        let dogleg_end = mleader.landing + along * drawn.dogleg_length;
         let text_style = self
             .row_handles
             .get(&("STYLE", TextStyle::STANDARD.to_uppercase()))
@@ -1632,18 +1634,18 @@ impl Writer {
         self.group(100, "AcDbMLeader");
         self.int(270, 2);
         self.group(300, "CONTEXT_DATA{");
-        self.real(40, 1.0);
+        self.real(40, style.scale);
         self.point(10, dogleg_end);
-        self.real(41, style.text_height);
-        self.real(140, style.arrow_size);
-        self.real(145, style.landing_gap);
+        self.real(41, drawn.text_height);
+        self.real(140, drawn.arrow_size);
+        self.real(145, drawn.landing_gap);
         for (code, value) in [(174, 1), (175, 1), (176, 0), (177, 0)] {
             self.int(code, value);
         }
         self.int(290, i64::from(words.is_some()));
         if let Some(words) = words {
             // The text's top corner on the side the note reads from.
-            let corner = layout.note_at + Vec2::new(0.0, style.text_height / 2.0);
+            let corner = layout.note_at + Vec2::new(0.0, drawn.text_height / 2.0);
             self.group(304, &mtext_codes(words));
             // The normal: up the Z axis.
             self.real(11, 0.0);
@@ -1711,7 +1713,7 @@ impl Writer {
         self.point(10, mleader.landing);
         self.point(11, Point2::ORIGIN + along);
         self.int(90, 0);
-        self.real(40, style.dogleg_length);
+        self.real(40, drawn.dogleg_length);
         for (index, leader) in mleader.leaders.iter().enumerate() {
             self.group(304, "LEADER_LINE{");
             for point in leader {
@@ -1735,7 +1737,7 @@ impl Writer {
         self.int(171, -2);
         self.int(290, 1);
         self.int(291, i64::from(style.dogleg_length > 0.0));
-        self.real(41, style.dogleg_length);
+        self.real(41, drawn.dogleg_length);
         self.real(42, style.arrow_size);
         // What the note is: words (2), a block (1), or nothing (0).
         let content = match (words, block) {
@@ -2778,7 +2780,7 @@ impl Writer {
             self.int(294, 1);
             self.real(141, 0.0);
             self.int(177, 0);
-            self.real(142, 1.0);
+            self.real(142, style.scale);
             self.int(295, 0);
             self.int(296, 0);
             self.real(143, 3.75);

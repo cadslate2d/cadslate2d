@@ -5,7 +5,7 @@
 //! current style under a new name and makes it current; `Set` chooses the
 //! current one; `Rename` and `Delete` as for every table. The values —
 //! arrow size, landing gap, dogleg length, text height, the block a new
-//! note is and its scale — each ask with the current style's value as the
+//! note is and its scale, and the scale of them all (#640) — each ask with the current style's value as the
 //! default and change the current style: every multileader drawn by it
 //! follows, one row changing (ADR-0020).
 
@@ -28,8 +28,9 @@ const DOGLEG: Keyword = Keyword::new("DOgleg");
 const HEIGHT: Keyword = Keyword::new("Height");
 const BLOCK: Keyword = Keyword::new("Block");
 const SCALE: Keyword = Keyword::new("SCale");
-const OPTIONS: [Keyword; 11] = [
-    LIST, NEW, SET, RENAME, DELETE, ARROW, GAP, DOGLEG, HEIGHT, BLOCK, SCALE,
+const OVERALL: Keyword = Keyword::new("Overall");
+const OPTIONS: [Keyword; 12] = [
+    LIST, NEW, SET, RENAME, DELETE, ARROW, GAP, DOGLEG, HEIGHT, BLOCK, SCALE, OVERALL,
 ];
 /// Typed at the block prompt: new notes are words again.
 const NO_BLOCK: &str = ".";
@@ -42,6 +43,7 @@ enum Value {
     Dogleg,
     Height,
     Scale,
+    Overall,
 }
 
 impl Value {
@@ -52,6 +54,7 @@ impl Value {
             Self::Dogleg => "Enter dogleg length (0 for none)",
             Self::Height => "Enter text height",
             Self::Scale => "Enter block scale",
+            Self::Overall => "Enter the scale every size is drawn at",
         }
     }
 
@@ -63,6 +66,7 @@ impl Value {
             Self::Dogleg => "dogleg length",
             Self::Height => "text height",
             Self::Scale => "block scale",
+            Self::Overall => "overall scale",
         }
     }
 
@@ -73,6 +77,7 @@ impl Value {
             Self::Dogleg => style.dogleg_length,
             Self::Height => style.text_height,
             Self::Scale => style.block_scale,
+            Self::Overall => style.scale,
         }
     }
 
@@ -83,13 +88,14 @@ impl Value {
             Self::Dogleg => style.dogleg_length = value,
             Self::Height => style.text_height = value,
             Self::Scale => style.block_scale = value,
+            Self::Overall => style.scale = value,
         }
     }
 
     /// A length takes a unit; a scale is a plain number.
     fn expected(self) -> ExpectedInput {
         match self {
-            Self::Scale => ExpectedInput::factor(),
+            Self::Scale | Self::Overall => ExpectedInput::factor(),
             _ => ExpectedInput::distance(),
         }
     }
@@ -129,7 +135,8 @@ fn find(ctx: &CommandContext<'_>, name: &str) -> Result<MLeaderStyleId, String> 
         .ok_or_else(|| format!("There is no multileader style \"{name}\"."))
 }
 
-/// `"Standard": arrows 2.5, gap 1, dogleg 5, text 2.5, block "TAG" at 1`.
+/// `"Standard": arrows 2.5, gap 1, dogleg 5, text 2.5, block "TAG" at 1`,
+/// and `, all at 10` in a style with an overall scale.
 fn describe(style: &MLeaderStyle) -> String {
     let mut line = format!(
         "\"{}\": arrows {}, gap {}, dogleg {}, text {}",
@@ -144,6 +151,9 @@ fn describe(style: &MLeaderStyle) -> String {
             ", block \"{block}\" at {}",
             display(style.block_scale)
         ));
+    }
+    if style.scale.to_bits() != 1.0f64.to_bits() {
+        line.push_str(&format!(", all at {}", display(style.scale)));
     }
     line
 }
@@ -361,6 +371,7 @@ impl Command for MLeaderStyleCommand {
                     DOGLEG => State::Value(Value::Dogleg),
                     HEIGHT => State::Value(Value::Height),
                     SCALE => State::Value(Value::Scale),
+                    OVERALL => State::Value(Value::Overall),
                     BLOCK => State::Block,
                     _ => {
                         Self::list(ctx);
