@@ -234,7 +234,8 @@ pub struct DimensionEntity {
     pub line_point: Point2,
     pub style: DimStyleId,
     /// Text in place of the measured value, when the drafter wrote some;
-    /// `<>` in it stands for the value (#418).
+    /// `<>` in it stands for the value (#418), and one of nothing but
+    /// spaces is no text at all ([`DimensionEntity::NO_TEXT`]).
     pub text_override: Option<String>,
     /// The text's angle, radians from +X, when the drafter set one; else
     /// the text reads along the dimension line, the right way up.
@@ -291,6 +292,10 @@ impl DimensionLayout {
 }
 
 impl DimensionEntity {
+    /// The text of a dimension that shows none: the value was taken out, to
+    /// be written beside it or not to be relied on (#643).
+    pub const NO_TEXT: &'static str = " ";
+
     /// A dimension in the drawing's first style, saying what it measures.
     pub fn new(measure: Measure, line_point: Point2) -> Self {
         Self {
@@ -564,9 +569,10 @@ impl DimensionEntity {
 
     /// What the text says: the drafter's words, or the value as the style
     /// shows it — degrees with their sign, `R` before a radius, `Ø` before
-    /// a diameter.
+    /// a diameter. Empty for one that shows no text.
     pub fn content(&self, style: &DimStyle) -> String {
         match &self.text_override {
+            Some(text) if text.trim().is_empty() => String::new(),
             Some(text) if text.contains(VALUE) => {
                 text.replacen(VALUE, &self.measured_content(style), 1)
             }
@@ -697,7 +703,9 @@ impl DimensionEntity {
 
         let arrow = style.arrow_size;
         let arrows_inside = room >= 2.0 * arrow;
-        let text_inside = room >= 2.0 * arrow + width + 2.0 * style.text_gap;
+        // No text needs no room.
+        let text_inside =
+            text.content.is_empty() || room >= 2.0 * arrow + width + 2.0 * style.text_gap;
         let (line_start, mut line_end, past) = if arrows_inside {
             (foot_a, foot_b, 0.0)
         } else {
@@ -760,7 +768,8 @@ impl DimensionEntity {
         let arrow = style.arrow_size;
         let length = arc.radius * arc.sweep;
         let arrows_inside = length >= 2.0 * arrow;
-        let text_inside = length >= 2.0 * arrow + width + 2.0 * style.text_gap;
+        let text_inside =
+            text.content.is_empty() || length >= 2.0 * arrow + width + 2.0 * style.text_gap;
         let inwards = if arrows_inside { 1.0 } else { -1.0 };
         layout.arrowheads = vec![
             Arrowhead::new(arc.start_point(), -tangent(arc.start) * inwards, arrow),
@@ -1459,6 +1468,50 @@ mod tests {
                 .circle_points()
                 .is_none()
         );
+    }
+
+    /// #643: a dimension whose text was taken out draws its lines and its
+    /// arrowheads, and no words; and none needs no room, so a short one is
+    /// not carried on past its foot for them.
+    #[test]
+    fn a_dimension_with_no_text_shows_none_and_makes_no_room_for_it() {
+        let style = standard();
+        let no_text = || Some(DimensionEntity::NO_TEXT.to_owned());
+        let short = horizontal(p(0.0, 0.0), p(2.0 * style.arrow_size, 0.0), p(0.0, 5.0));
+        let foot = p(2.0 * style.arrow_size, 5.0);
+        let ends_at = |layout: &DimensionLayout| layout.lines.last().unwrap().end;
+        assert!(
+            ends_at(&short.layout(&style)).x > foot.x,
+            "the value is past it"
+        );
+        let silent = short.saying(no_text());
+        assert_eq!(silent.content(&style), "");
+        let layout = silent.layout(&style);
+        assert_eq!(layout.text.content, "");
+        assert_eq!(layout.arrowheads.len(), 2);
+        assert!(ends_at(&layout).distance_to(foot) < 1e-9);
+
+        for dimension in [
+            DimensionEntity::new(
+                Measure::Radius {
+                    center: p(0.0, 0.0),
+                    radius: 20.0,
+                },
+                p(10.0, 10.0),
+            ),
+            DimensionEntity::new(
+                Measure::Angular {
+                    vertex: p(0.0, 0.0),
+                    a: p(10.0, 0.0),
+                    b: p(0.0, 10.0),
+                },
+                p(20.0, 20.0),
+            ),
+        ] {
+            let layout = dimension.saying(no_text()).layout(&style);
+            assert_eq!(layout.text.content, "");
+            assert!(!layout.arrowheads.is_empty());
+        }
     }
 
     #[test]
