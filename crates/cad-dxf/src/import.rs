@@ -638,6 +638,16 @@ enum OpenBlock {
     Skipped,
 }
 
+/// Where the reference read last is: at the end of the list that took it.
+#[derive(Clone, Copy, Debug)]
+enum OpenReference {
+    /// The model's list, or that of the block being read.
+    Here,
+    /// The active layout's: an INSERT in the ENTITIES section flagged as
+    /// paper (67).
+    ActivePaper,
+}
+
 /// The table is full: one more row is one too many.
 struct TableFull;
 
@@ -841,6 +851,9 @@ struct Reader<'a> {
     report: ImportReport,
     /// An R12-style POLYLINE whose VERTEX records are still being read.
     open_polyline: Option<PolylineBuilder>,
+    /// The reference the ATTRIBs being read are of, until its SEQEND: none
+    /// when its INSERT was not kept (#638).
+    open_reference: Option<OpenReference>,
     /// The block definition being read, in the BLOCKS section.
     open_block: Option<OpenBlock>,
     /// Entities read so far, in the drawing and in its blocks together,
@@ -1017,6 +1030,7 @@ impl<'a> Reader<'a> {
             header: Header::default(),
             report: ImportReport::default(),
             open_polyline: None,
+            open_reference: None,
             open_block: None,
             total: 0,
             paper_blocks: Vec::new(),
@@ -1370,6 +1384,9 @@ impl<'a> Reader<'a> {
                 .insert(handle.trim().to_uppercase(), name.clone());
         }
         let entities = matches!(context, RecordContext::Entities | RecordContext::Blocks);
+        if record.value != "ATTRIB" {
+            self.open_reference = None;
+        }
         match (context, record.value) {
             (_, "LINE") if entities => {
                 let line = body.line(record.line)?;
@@ -1686,8 +1703,8 @@ impl<'a> Reader<'a> {
     /// a mirror. Equal magnitudes with one sign flipped are a mirror —
     /// across X directly, across Y as a mirror and a half turn — and
     /// unequal ones are imported at the X magnitude and reported. Arrays
-    /// (column or row counts above one) and attributes are reported and the
-    /// one reference imported.
+    /// (column or row counts above one) are reported and the one reference
+    /// imported. The ATTRIBs that follow it are its own (#183).
     fn insert(&mut self, record: Group<'_>, body: &RecordBody) -> Result<(), DxfError> {
         let Some(name) = body.name.clone() else {
             self.report.count_unsupported(INVALID);
@@ -1722,8 +1739,15 @@ impl<'a> Reader<'a> {
         };
         let mut pending = body.pending();
         pending.block = Some(name);
+        let on_active_paper = pending.paper && self.open_block.is_none();
         let reference = self.in_world(Entity::BlockRef(reference), body.facing());
-        self.push(reference, pending)
+        self.push(reference, pending)?;
+        self.open_reference = Some(if on_active_paper {
+            OpenReference::ActivePaper
+        } else {
+            OpenReference::Here
+        });
+        Ok(())
     }
 
     /// A row of the LAYER table. Its name must be one a layer can have; the
@@ -2332,15 +2356,19 @@ impl<'a> Reader<'a> {
         self.push(entity, body.pending())
     }
 
-    /// Gives the reference read last — in the drawing, or in the block
-    /// being read — the value of one of its attributes (#183). An ATTRIB
-    /// after anything else is dropped.
+    /// Gives the reference being read the value of one of its attributes
+    /// (#183). An ATTRIB of one that was not kept goes with it, and never to
+    /// the reference before (#638); one after anything else is dropped.
     fn attach_attribute(&mut self, tag: &str, value: &str) {
-        let last = match &mut self.open_block {
-            Some(OpenBlock::User(block)) => block.entities.last_mut(),
-            Some(OpenBlock::Paper(paper)) => paper.entities.last_mut(),
-            Some(OpenBlock::Skipped) => None,
-            None => self.entities.last_mut(),
+        let Some(place) = self.open_reference else {
+            return;
+        };
+        let last = match (&mut self.open_block, place) {
+            (Some(OpenBlock::User(block)), _) => block.entities.last_mut(),
+            (Some(OpenBlock::Paper(paper)), _) => paper.entities.last_mut(),
+            (Some(OpenBlock::Skipped), _) => None,
+            (None, OpenReference::Here) => self.entities.last_mut(),
+            (None, OpenReference::ActivePaper) => self.active_paper().entities.last_mut(),
         };
         if let Some((Entity::BlockRef(reference), _)) = last {
             *reference = reference.clone().with_attribute(tag, value);
@@ -6301,6 +6329,86 @@ mod tests {
             import_with_limits(text.as_bytes(), &limits).unwrap_err(),
             DxfError::ValueTooLong { limit: 5, .. }
         ));
+    }
+
+    /// #638: an attribute is of the reference it follows. One whose INSERT
+    /// was refused, for it has no size, goes with it and leaves the reference
+    /// before as it was, in the drawing and in a block; one of a reference on
+    /// the active layout's paper, which the ENTITIES section flags (67), is
+    /// that one's, not the model's last.
+    #[test]
+    fn an_attribute_is_never_given_to_the_reference_before_its_own() {
+        const DEFINITION: &[(i32, &str)] = &[
+            (0, "BLOCK"),
+            (2, "D"),
+            (10, "0"),
+            (20, "0"),
+            (0, "ATTDEF"),
+            (10, "0"),
+            (20, "0"),
+            (40, "1"),
+            (1, "-"),
+            (2, "T"),
+            (0, "ENDBLK"),
+        ];
+        let reference = |scale: &'static str, paper: &'static str, words: &'static str| {
+            [
+                (0, "INSERT"),
+                (66, "1"),
+                (67, paper),
+                (2, "D"),
+                (10, "0"),
+                (20, "0"),
+                (41, scale),
+                (0, "ATTRIB"),
+                (67, paper),
+                (10, "0"),
+                (20, "0"),
+                (40, "1"),
+                (1, words),
+                (2, "T"),
+                (0, "SEQEND"),
+            ]
+        };
+        let read = |references: &[(i32, &'static str)]| {
+            let mut groups = vec![(0, "SECTION"), (2, "BLOCKS")];
+            groups.extend_from_slice(DEFINITION);
+            groups.extend([(0, "BLOCK"), (2, "OUTER"), (10, "0"), (20, "0")]);
+            groups.extend_from_slice(references);
+            groups.extend([(0, "ENDBLK"), (0, "ENDSEC"), (0, "SECTION")]);
+            groups.push((2, "ENTITIES"));
+            groups.extend_from_slice(references);
+            groups.extend([(0, "ENDSEC"), (0, "EOF")]);
+            import(dxf(&groups).as_bytes()).unwrap()
+        };
+        let words = |entity: &Entity| match entity {
+            Entity::BlockRef(reference) => reference.attribute("T").map(str::to_owned),
+            other => panic!("{other:?}"),
+        };
+
+        let refused = read(&[reference("1", "0", "FIRST"), reference("0", "0", "SECOND")].concat());
+        let model: Vec<_> = entities_of(&refused).iter().map(words).collect();
+        assert_eq!(model, [Some("FIRST".to_owned())]);
+        let outer = refused.drawing.blocks().find("OUTER").unwrap();
+        let outer = &refused.drawing.blocks().get(outer).unwrap().entities;
+        let in_block: Vec<_> = outer.iter().map(|record| words(&record.entity)).collect();
+        assert_eq!(in_block, [Some("FIRST".to_owned())]);
+        assert_eq!(refused.report.unsupported.get(INVALID), Some(&2));
+
+        let on_paper = read(&[reference("1", "0", "MODEL"), reference("1", "1", "PAPER")].concat());
+        let mut placed: Vec<_> = on_paper
+            .drawing
+            .records()
+            .map(|(_, record)| (record.space == LayoutId::MODEL, words(&record.entity)))
+            .collect();
+        placed.sort();
+        assert_eq!(
+            placed,
+            [
+                (false, Some("PAPER".to_owned())),
+                (true, Some("MODEL".to_owned()))
+            ]
+        );
     }
 
     /// A chain of blocks, each placing the next; the model places the first.
