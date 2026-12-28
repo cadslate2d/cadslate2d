@@ -24,8 +24,9 @@
 use std::io::Cursor;
 use std::path::Path;
 
-use acadrust::entities::{Line, Viewport};
+use acadrust::entities::{Insert, Line, Viewport};
 use acadrust::objects::{Layout, ObjectType};
+use acadrust::tables::BlockRecord;
 use acadrust::types::Vector3;
 use acadrust::{CadDocument, Color, DwgWriter, DxfReader, DxfVersion, EntityType};
 
@@ -161,6 +162,23 @@ fn made_in_acadrust(name: &str) -> CadDocument {
             lay_the_paper_out(&mut doc);
             let window = doc.add_entity_to_layout(second_window(), "Sheet").unwrap();
             sheet(&mut doc, "Sheet").viewport = window;
+        }
+        // Another drawing attached, and one laid over it, each inserted
+        // (#644).
+        "acadrust-external-references" => {
+            for (name, path, overlaid) in [
+                ("site", r"C:\plans\site.dwg", false),
+                ("survey", r"..\survey.dwg", true),
+            ] {
+                let mut block = BlockRecord::new(name);
+                block.flags.is_xref = true;
+                block.flags.is_xref_overlay = overlaid;
+                block.xref_path = path.to_owned();
+                doc.block_records.add(block).unwrap();
+                let at = Vector3::new(10.0, 20.0, 0.0);
+                doc.add_entity(EntityType::Insert(Insert::new(name, at)))
+                    .unwrap();
+            }
         }
         _ => panic!("no document {name} is made here"),
     }

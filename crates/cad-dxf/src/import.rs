@@ -137,6 +137,8 @@ const ATTRIBUTE_PARAGRAPH: &str = "(attribute of several lines)";
 /// cannot hold one, so it is left out (#415).
 const CONSTRUCTION_IN_BLOCK: &str = "(XLINE or RAY in a block)";
 /// Report key for an INSERT of a block the file never defines: not imported.
+/// Most of a path the report gives: a file name is no longer.
+const MAX_PATH_SHOWN: usize = 255;
 const INSERT_UNDEFINED: &str = "(INSERT of an undefined block)";
 /// Report key for the text and shapes of a complex linetype: the dashes
 /// are kept, the rest is not.
@@ -580,6 +582,8 @@ struct Tables {
     text_style_ids: HashMap<String, Option<TextStyleId>>,
     dim_style_ids: HashMap<String, Option<DimStyleId>>,
     block_ids: HashMap<String, BlockId>,
+    /// The external references, by the same keys.
+    external: HashSet<String>,
     created_layers: usize,
     created_linetypes: usize,
     created_text_styles: usize,
@@ -655,6 +659,11 @@ impl Tables {
 
     fn has_block(&self, name: &str) -> bool {
         self.block_ids.contains_key(&Self::key(name))
+    }
+
+    /// Whether the block of that name is another drawing's (#644).
+    fn is_external(&self, name: &str) -> bool {
+        self.external.contains(&Self::key(name))
     }
 
     /// The ID the block of that name will have, if the file defined it.
@@ -1632,7 +1641,10 @@ impl<'a> Reader<'a> {
     /// A BLOCK record: the start of a definition. The model- and
     /// paper-space containers every complete file has, anonymous blocks,
     /// and names no block can have are skipped with their contents, as is
-    /// a second definition of a name; the first counts.
+    /// a second definition of a name; the first counts. An external
+    /// reference — flag 4 (70), or 8 when it is laid over — is another
+    /// drawing's content by its path (1), which no file holds: it is
+    /// reported by that path (#644), and the inserts of it go with it.
     fn open_block(&mut self, body: &RecordBody) {
         let name = body.name.as_deref().unwrap_or("");
         if is_paper_space(name) {
@@ -1646,12 +1658,24 @@ impl<'a> Reader<'a> {
             self.open_block = Some(OpenBlock::Skipped);
             return;
         }
+        let known = self.tables.has_block(name) || self.tables.is_external(name);
+        let external = !known && body.flags & (4 | 8) != 0;
+        if external {
+            let path = body.text.as_deref().map(str::trim).unwrap_or_default();
+            let path = if path.is_empty() { name } else { path };
+            let path: String = path.chars().take(MAX_PATH_SHOWN).collect();
+            self.report
+                .count_unsupported(&format!("(external reference to {path})"));
+            self.tables.external.insert(Tables::key(name));
+        }
         if check_name(name).is_err() {
-            self.report.count_unsupported(BAD_BLOCK_NAME);
+            if !external {
+                self.report.count_unsupported(BAD_BLOCK_NAME);
+            }
             self.open_block = Some(OpenBlock::Skipped);
             return;
         }
-        if self.tables.has_block(name) {
+        if known {
             self.open_block = Some(OpenBlock::Skipped);
             return;
         }
@@ -1664,7 +1688,8 @@ impl<'a> Reader<'a> {
     }
 
     /// An ENDBLK record: the definition is complete. A polyline left open
-    /// inside it is finished with it.
+    /// inside it is finished with it. An external reference is kept only
+    /// where the file has something of it.
     fn close_block(&mut self) -> Result<(), DxfError> {
         self.open_polyline = None;
         if let Some(OpenBlock::Paper(_)) = &self.open_block
@@ -1673,7 +1698,9 @@ impl<'a> Reader<'a> {
             self.paper_blocks.push(paper);
             return Ok(());
         }
-        if let Some(OpenBlock::User(block)) = self.open_block.take() {
+        if let Some(OpenBlock::User(block)) = self.open_block.take()
+            && !(block.entities.is_empty() && self.tables.is_external(&block.name))
+        {
             self.tables
                 .add_block(block)
                 .map_err(|TableFull| self.too_many_rows("BLOCK"))?;
@@ -2530,6 +2557,12 @@ impl<'a> Reader<'a> {
                     .and_then(|name| self.tables.block(name));
                 match block {
                     Some(block) => reference.block = block,
+                    // Reported where it is defined.
+                    None if (pending.block.as_deref())
+                        .is_some_and(|name| self.tables.is_external(name)) =>
+                    {
+                        return None;
+                    }
                     None => {
                         self.report.count_unsupported(INSERT_UNDEFINED);
                         return None;
@@ -6004,6 +6037,74 @@ mod tests {
         assert_eq!(import.drawing.blocks().get(door).unwrap().entities.len(), 1);
         assert_eq!(import.report.blocks, 1);
         assert!(import.report.unsupported.is_empty());
+    }
+
+    /// #644: an external reference is content the file does not have. It is
+    /// said which, once however often it is inserted, and no reference to
+    /// nothing stays in the drawing.
+    #[test]
+    fn an_external_reference_is_reported_by_its_path() {
+        let read = |flags: &str, name: &str, path: &str, line: bool| {
+            let mut pairs = vec![
+                (0, "SECTION"),
+                (2, "BLOCKS"),
+                (0, "BLOCK"),
+                (2, name),
+                (70, flags),
+                (10, "0"),
+                (20, "0"),
+                (3, name),
+                (1, path),
+            ];
+            if line {
+                pairs.extend(LINE_0_0_TO_10_5);
+            }
+            pairs.extend([(0, "ENDBLK"), (0, "BLOCK"), (2, "HOUSE")]);
+            pairs.extend(LINE_0_0_TO_10_5);
+            // Inside a block, and twice in the drawing.
+            let insert = [(0, "INSERT"), (2, name), (10, "5"), (20, "5")];
+            pairs.extend(insert);
+            pairs.extend([
+                (0, "ENDBLK"),
+                (0, "ENDSEC"),
+                (0, "SECTION"),
+                (2, "ENTITIES"),
+            ]);
+            pairs.extend(insert);
+            pairs.extend(insert);
+            pairs.extend([(0, "INSERT"), (2, "HOUSE"), (10, "0"), (20, "0")]);
+            pairs.extend([(0, "ENDSEC"), (0, "EOF")]);
+            import(dxf(&pairs).as_bytes()).unwrap()
+        };
+        let reported = |import: &Import| -> Vec<(String, usize)> {
+            let unsupported = &import.report.unsupported;
+            unsupported.iter().map(|(k, n)| (k.clone(), *n)).collect()
+        };
+        let said = |of: &str| vec![(format!("(external reference to {of})"), 1)];
+        for (flags, name, path, of) in [
+            ("4", "site", r"C:\plans\site.dwg", r"C:\plans\site.dwg"),
+            // Laid over; loaded when it was saved; a name none may have.
+            ("12", "site", "site.dwg", "site.dwg"),
+            ("8", "site", "site.dwg", "site.dwg"),
+            ("36", "site=2", "site.dwg", "site.dwg"),
+            ("4", "site", "", "site"),
+        ] {
+            let read = read(flags, name, path, false);
+            assert_eq!(reported(&read), said(of), "{flags} {name}");
+            assert_eq!(read.drawing.len(), 1, "the house");
+            assert_eq!(read.drawing.blocks().len(), 2, "model space and the house");
+            assert_eq!(read.report.losses().len(), 1);
+        }
+        // What the file does have of it is drawn, and it is still said.
+        let kept = read("4", "site", "site.dwg", true);
+        assert_eq!(reported(&kept), said("site.dwg"));
+        assert_eq!(kept.drawing.len(), 3);
+        // Nor is a block one for the other flags: anonymous, attributes.
+        let own = read("2", "site", "", true);
+        assert!(own.report.unsupported.is_empty());
+        let long = "x".repeat(10_000);
+        let long = read("4", "site", &long, false);
+        assert_eq!(reported(&long), said(&"x".repeat(MAX_PATH_SHOWN)));
     }
 
     #[test]

@@ -41,7 +41,7 @@ A line that names a command this program does not have is refused by its number,
 | --- | --- |
 | `3DORBIT`, `EXTRUDE`, and the rest of 3D | Nothing. This is a 2D program, and means to stay one |
 | `UCS` | One coordinate system. `ALIGN` turns the drawing instead |
-| `XREF`, `XATTACH`, `XCLIP` | `INSERT` and then `~` places another drawing as a block. It does not follow the file when that changes |
+| `XREF`, `XATTACH`, `XCLIP` | `INSERT` and then `~` places another drawing as a block. It does not follow the file when that changes. A drawing you open that has external references opens without them, and names each one it could not show |
 | `BEDIT`, `REFEDIT` | `EXPLODE` one copy, change it, and make the `BLOCK` again under the same name |
 | Dynamic blocks | [Ready-made parts](constraints.md#ready-made-parts) and constraints, for shapes that come in sizes |
 | `TABLE`, `FIELD` | `BOMTABLE` for a parts list, `NOTES` for a block of notes |
