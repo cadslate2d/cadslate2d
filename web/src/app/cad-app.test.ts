@@ -124,9 +124,12 @@ class FakeFiles implements FileAccess {
 
   /** What a pick waits for before it is read: a large file, a slow drive. */
   reading: Promise<void> | undefined;
+  /** What the browser throws when the file picked cannot be read. */
+  unreadable: Error | undefined;
 
   open(): Promise<PickedFile | undefined> {
     this.picks += 1;
+    if (this.unreadable) return Promise.reject(this.unreadable);
     const file = this.fileToPick;
     return this.reading ? this.reading.then(() => file) : Promise.resolve(file);
   }
@@ -1713,6 +1716,52 @@ describe("open", () => {
 });
 
 // DESIGN §24.2: warn before a potentially lossy export.
+// #584: nothing asks for the file again, so a command left waiting for one
+// would take no answer but Escape.
+describe("a file a command waits for", () => {
+  const commands: [string, string[], string][] = [
+    ["INSERT", ["INSERT", "~"], "The file could not be inserted"],
+    ["FLOORPLAN", ["FLOORPLAN", "F"], "The brief could not be read"],
+    ["IMAGEATTACH", ["IAT"], "The picture could not be attached"],
+  ];
+
+  test.each(commands)("%s ends when it cannot be read, and says why", async (_, typed, what) => {
+    const { app, host, tick, enter } = harness();
+    const trace = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    host.files.unreadable = new DOMException("The file could not be found.", "NotFoundError");
+    enter(...typed);
+    await tick();
+    expect(host.files.picks).toBe(1);
+    expect(app.ui.getSnapshot().prompt).toBe("Command:");
+    expect(app.ui.getSnapshot().log.at(-1)).toBe(`${what}: The file could not be found.`);
+    expect(trace).toHaveBeenCalledTimes(1);
+    trace.mockRestore();
+    // The next command is taken as usual.
+    enter("L", "0,0", "1,1", "");
+    expect(app.ui.getSnapshot().canUndo).toBe(true);
+  });
+
+  test.each(commands)("%s ends when none is picked", async (_, typed) => {
+    const { app, tick, enter } = harness();
+    enter(...typed);
+    await tick();
+    expect(app.ui.getSnapshot().prompt).toBe("Command:");
+    expect(app.ui.getSnapshot().log.at(-1)).toBe("*Cancel*");
+  });
+
+  test("INSERT ends when the file is no drawing, and says why", async () => {
+    const { app, host, tick, enter } = harness();
+    host.files.fileToPick = { name: "bad.dxf", bytes: encode("not a drawing") };
+    enter("INSERT", "~");
+    await tick();
+    expect(app.ui.getSnapshot().prompt).toBe("Command:");
+    expect(app.ui.getSnapshot().log).toContain(
+      "Cannot insert bad.dxf: line 1: expected a DXF group code.",
+    );
+    expect(app.ui.getSnapshot().canUndo).toBe(false);
+  });
+});
+
 describe("unsupported content", () => {
   test("is reported on import and confirmed before export", async () => {
     const { app, host, tick, enter } = harness();

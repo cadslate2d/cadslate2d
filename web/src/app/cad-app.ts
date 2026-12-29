@@ -816,51 +816,54 @@ export class CadApp {
     }
   }
 
-  /** INSERT's file (#222): picked, read, and handed to the waiting command; none, and it gives up. */
-  async #insertFile(): Promise<void> {
-    const file = await this.#host.files.open(DXF_ACCEPT);
-    this.loop.invalidate(
-      file ? this.engine.insertDxf(file.bytes, file.name) : this.engine.key(KeyAction.Escape),
+  /**
+   * What the user picks for the command waiting for it, handed over with
+   * `hand`. None picked, or one the browser cannot read, and the command
+   * gives up: nothing will ask it for the file again (#584). The log then
+   * says what the browser refused.
+   */
+  async #forCommand<T>(
+    pick: () => Promise<T | undefined>,
+    hand: (picked: T) => number,
+  ): Promise<void> {
+    let picked: T | undefined;
+    try {
+      picked = await pick();
+    } finally {
+      this.loop.invalidate(picked === undefined ? this.engine.key(KeyAction.Escape) : hand(picked));
+      this.ui.refresh(this.engine);
+    }
+  }
+
+  /** INSERT's file (#222): picked, read, and handed to the waiting command. */
+  #insertFile(): Promise<void> {
+    return this.#forCommand(
+      () => this.#host.files.open(DXF_ACCEPT),
+      (file) => this.engine.insertDxf(file.bytes, file.name),
     );
-    this.ui.refresh(this.engine);
   }
 
   /**
    * FLOORPLAN's spec file (#281): picked, read, and typed in as the brief
-   * the command is waiting for, through the command line like any answer;
-   * none, and it gives up.
+   * the command is waiting for, through the command line like any answer.
    */
-  async #openBrief(): Promise<void> {
-    const file = await this.#host.files.open(BRIEF_ACCEPT);
-    this.loop.invalidate(
-      file
-        ? this.engine.submitText(new TextDecoder().decode(file.bytes))
-        : this.engine.key(KeyAction.Escape),
+  #openBrief(): Promise<void> {
+    return this.#forCommand(
+      () => this.#host.files.open(BRIEF_ACCEPT),
+      (file) => this.engine.submitText(new TextDecoder().decode(file.bytes)),
     );
-    this.ui.refresh(this.engine);
   }
 
   /**
    * IMAGEATTACH's or IMAGE Reload's picture (ADR-0042 §3, #525): picked,
    * made — at most the longest side the settings say, a JPEG or an opaque
-   * PNG — and handed to the waiting command; none, and it gives up. One the
-   * browser cannot read gives up too, and the log says why.
+   * PNG — and handed to the waiting command.
    */
-  async #attachPicture(): Promise<void> {
-    const giveUp = () => {
-      this.loop.invalidate(this.engine.key(KeyAction.Escape));
-      this.ui.refresh(this.engine);
-    };
-    let picture: MadePicture | undefined;
-    try {
-      picture = await this.pickPicture();
-    } catch (error) {
-      giveUp();
-      throw error;
-    }
-    if (!picture) return giveUp();
-    this.loop.invalidate(this.engine.attachPicture(picture.bytes, picture.name));
-    this.ui.refresh(this.engine);
+  #attachPicture(): Promise<void> {
+    return this.#forCommand(
+      () => this.pickPicture(),
+      (picture) => this.engine.attachPicture(picture.bytes, picture.name),
+    );
   }
 
   /**
