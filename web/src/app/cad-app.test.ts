@@ -25,7 +25,7 @@ import type {
 } from "./host-services";
 import type { CountedEvent } from "./counted-events";
 import { commands, DEFAULTS } from "../flange/flange";
-import { fileSystemAccessFiles, parseSettings, saveTypesFor } from "./host-services";
+import { downloadFiles, fileSystemAccessFiles, parseSettings, saveTypesFor } from "./host-services";
 import { PAUSE, SELECTION } from "./macro";
 import type { HostServices, PickedFile, Settings, SettingsStore, Theme } from "./host-services";
 import type { DecodedPicture, PdfDocument, PdfReader, PictureDecoder } from "./pictures";
@@ -1486,6 +1486,41 @@ describe("menu macros (ADR-0034)", () => {
 });
 
 describe("open", () => {
+  // #586: a plain file input, as in Firefox and Safari, whose read was let fail unsaid.
+  test("a file an input gives that cannot be read is said in the log, and the next one opens", async () => {
+    const input = Object.assign(new EventTarget(), {
+      files: [] as { name: string; arrayBuffer: () => Promise<ArrayBuffer> }[],
+      click: () => undefined,
+    });
+    vi.stubGlobal("document", { createElement: () => input });
+    const traced = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const gone = new DOMException("The requested file could not be read.", "NotReadableError");
+    try {
+      const { app, tick, enter, segmentCount } = harness(downloadFiles);
+      enter("L", "0,0", "10,0", "", "OPEN");
+      input.files = [{ name: "plan.dxf", arrayBuffer: () => Promise.reject(gone) }];
+      input.dispatchEvent(new Event("change"));
+      await tick();
+      expect(app.ui.getSnapshot().log.at(-1)).toBe(
+        "The file could not be opened: The requested file could not be read.",
+      );
+      expect(traced).toHaveBeenCalledWith(gone);
+      expect(segmentCount(), "the drawing stays").toBe(1);
+
+      enter("OPEN");
+      const bytes = encode(cleanFile);
+      input.files = [
+        { name: "plan.dxf", arrayBuffer: () => Promise.resolve(bytes.slice().buffer) },
+      ];
+      input.dispatchEvent(new Event("change"));
+      await tick();
+      expect(app.ui.getSnapshot().documentName).toBe("plan.dxf");
+    } finally {
+      traced.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   test("a file read slowly asks before it replaces what was drawn meanwhile", async () => {
     // What the user does while the file is read, and whether that is asked about.
     for (const [meanwhile, asks] of [
