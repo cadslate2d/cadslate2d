@@ -9,7 +9,7 @@ use cad_document::{
 };
 
 use crate::testing::Harness;
-use crate::{Dirty, OverlayItem};
+use crate::{Dirty, FileFormat, OverlayItem};
 
 fn p(x: f64, y: f64) -> Point2 {
     Point2::new(x, y)
@@ -145,6 +145,62 @@ fn escape_cancels_the_fence_and_not_the_command() {
     assert_eq!(h.prompt(), format!("Select objects or [{METHODS}/Remove]:"));
     h.escape();
     assert_eq!(h.prompt(), "Command:");
+}
+
+/// #564: a drawing opened, recovered, or begun in the middle of a fence or a
+/// polygon starts at an idle command line, with nothing of it left.
+#[test]
+fn another_drawing_ends_the_fence_or_polygon_being_drawn() {
+    type Replace = fn(&mut Harness) -> Dirty;
+    let open: Replace = |h| {
+        h.session
+            .open_drawing(Drawing::new(), "b.dxf", FileFormat::Dxf, vec![], vec![])
+    };
+    let recover: Replace = |h| {
+        h.session
+            .recover_drawing(Drawing::new(), "b.dxf", FileFormat::Dxf, vec![], vec![])
+    };
+    let new: Replace = |h| h.session.new_drawing();
+    for replace in [open, recover, new] {
+        for shape in ["F", "WP", "CP"] {
+            let (mut h, ..) = scene();
+            h.enter_all(&["ERASE", shape, "5,5"]);
+            replace(&mut h);
+            assert_eq!(h.prompt(), "Command:");
+            h.move_to_world(p(50.0, 50.0));
+            assert!(
+                !h.session
+                    .overlay()
+                    .iter()
+                    .any(|item| matches!(item, OverlayItem::SelectionPath { .. })),
+                "{shape}: no path is drawn"
+            );
+            h.enter("L");
+            assert_eq!(h.prompt(), "Specify first point:", "{shape}");
+            h.enter_all(&["0,0", "10,0", ""]);
+            assert_eq!(h.entities(), vec![line(0.0, 0.0, 10.0, 0.0)]);
+            h.undo();
+            assert!(h.entities().is_empty(), "{shape}: one undo");
+        }
+    }
+}
+
+/// #564: `Remove` mode belongs to the prompt it was given at, and goes with
+/// the drawing: an object clicked at the idle prompt is picked.
+#[test]
+fn another_drawing_ends_remove_mode() {
+    let (mut h, ..) = scene();
+    h.enter_all(&["ERASE", "ALL", "R"]);
+    let (other, _, circle, _) = scene();
+    h.session.open_drawing(
+        other.session.drawing().clone(),
+        "b.dxf",
+        FileFormat::Dxf,
+        vec![],
+        vec![],
+    );
+    h.click_world(p(30.0, 80.0));
+    assert_eq!(selected(&h), vec![circle], "picked, not taken out");
 }
 
 #[test]

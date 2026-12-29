@@ -1679,8 +1679,8 @@ impl Session {
             serial: self.imports,
             lines: messages.clone(),
         });
-        self.active = None;
-        self.selection_box = None;
+        // The command's undo group went with the old drawing.
+        self.drop_interaction();
         self.selection.clear();
         // The previous selection named the other drawing's objects (#372).
         self.previous_selection = Selection::default();
@@ -1691,7 +1691,6 @@ impl Session {
         self.through = None;
         self.previous_views.clear();
         self.isolation = None;
-        self.acquired.clear();
         if let Some(extents) = self.drawing.extents() {
             self.view.fit(&extents);
         }
@@ -2209,11 +2208,7 @@ impl Session {
     /// and what it made is its own step. One Escape cancels the innermost
     /// thing first, which may leave the command asking (#371).
     pub(crate) fn cancel_active(&mut self) -> Dirty {
-        self.selection_box = None;
-        self.selection_shape = None;
-        self.removing = false;
-        self.acquired.clear();
-        match self.active.take() {
+        match self.drop_interaction() {
             Some(_) => {
                 self.drawing.end_group();
                 self.log.push("*Cancel*".to_owned());
@@ -2221,6 +2216,19 @@ impl Session {
             }
             None => Dirty::NONE,
         }
+    }
+
+    /// Lets go of the active command and of all that is in progress at its
+    /// prompt — a box, a fence or polygon, `Remove` mode, the points
+    /// tracking runs from — and gives the command back, for the caller to
+    /// close its undo group. Everything that ends a command from outside
+    /// goes through here, so none of it is left behind (#564).
+    fn drop_interaction(&mut self) -> Option<ActiveCommand> {
+        self.selection_box = None;
+        self.selection_shape = None;
+        self.removing = false;
+        self.acquired.clear();
+        self.active.take()
     }
 
     /// Hands one input to the active command. Typed and pointer input both
