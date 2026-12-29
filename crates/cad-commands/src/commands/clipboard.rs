@@ -6,23 +6,46 @@
 //! row they refer to (`TransactionBuilder::bring_in`). So it outlives the
 //! drawing it came from, and a paste after `OPEN` brings the rows along,
 //! matched by name, as a paste within the drawing does. COPYCLIP and
-//! CUTCLIP take the lower left of what is copied as the base; COPYBASE
-//! asks for it. A cut is one undo, as is a paste.
+//! CUTCLIP take the lower left of what is copied as the base — construction
+//! lines, which have no bounds, counting only where there is nothing else,
+//! and then by their base points (#567); COPYBASE asks for it. A cut is one
+//! undo, as is a paste.
 
 use cad_core::{Aabb, EntityId, Point2, Vec2};
-use cad_document::{Drawing, EntityRecord};
+use cad_document::{Drawing, Entity, EntityRecord};
 use cad_input::ExpectedInput;
 
 use super::modify::{NOTHING_SELECTED, SELECT_OBJECTS, counted, selection_expected};
 use crate::{Command, CommandContext, CommandInput, OverlayItem, Prompt, Step};
 
 /// What was copied: the objects about their base point, in a drawing of
-/// their own that holds the rows they refer to, and how far they reach.
+/// their own that holds the rows they refer to, and the box of those that
+/// have bounds, if any does.
 #[derive(Debug)]
 pub(crate) struct Clipboard {
     drawing: Drawing,
     records: Vec<EntityRecord>,
-    extent: Aabb,
+    extent: Option<Aabb>,
+}
+
+/// The box of the `records` that have bounds, or `None` when none has: a
+/// construction line answers for its bounds with a stand-in a million units
+/// long (ADR-0031), which is not where it is.
+fn extent_of(drawing: &Drawing, records: &[EntityRecord]) -> Option<Aabb> {
+    records
+        .iter()
+        .filter(|record| !record.entity.is_unbounded())
+        .map(|record| drawing.bounds_of(&record.entity))
+        .reduce(|a, b| a.union(&b))
+}
+
+/// The lower left of the base points of the construction lines in `records`.
+fn lowest_base(records: &[EntityRecord]) -> Option<Point2> {
+    records
+        .iter()
+        .filter_map(|record| record.entity.construction())
+        .map(|(base, ..)| base)
+        .reduce(|a, b| Point2::new(a.x.min(b.x), a.y.min(b.y)))
 }
 
 /// How a copy is taken.
@@ -88,12 +111,11 @@ impl CopyClipCommand {
             .iter()
             .filter_map(|id| ctx.drawing.record(*id).cloned())
             .collect();
-        let extent = records
-            .iter()
-            .map(|record| ctx.drawing.bounds_of(&record.entity))
-            .reduce(|a, b| a.union(&b))
-            .expect("some objects");
-        let base = base.unwrap_or_else(|| extent.min());
+        let extent = extent_of(ctx.drawing, &records);
+        let base = base
+            .or_else(|| extent.map(|extent| extent.min()))
+            .or_else(|| lowest_base(&records))
+            .expect("an object has bounds or is a construction line");
         let offset: Vec2 = Point2::ORIGIN - base;
         let about: Vec<EntityRecord> = records
             .iter()
@@ -110,7 +132,8 @@ impl CopyClipCommand {
             }
         };
         transaction.commit();
-        let extent = Aabb::from_points(extent.min() + offset, extent.max() + offset);
+        let extent =
+            extent.map(|extent| Aabb::from_points(extent.min() + offset, extent.max() + offset));
         *ctx.clipboard = Some(Clipboard {
             drawing,
             records: brought,
@@ -172,13 +195,18 @@ impl Command for CopyClipCommand {
 /// PASTECLIP: what the clipboard holds, placed by its base point.
 #[derive(Debug)]
 pub(crate) struct PasteClipCommand {
-    /// What the clipboard covers, about its base point, for the preview.
+    /// What the clipboard covers, about its base point, for the preview: the
+    /// box of what has bounds, and the construction lines, which have none.
     extent: Option<Aabb>,
+    construction: Vec<Entity>,
 }
 
 impl PasteClipCommand {
     pub(crate) fn new() -> Self {
-        Self { extent: None }
+        Self {
+            extent: None,
+            construction: Vec::new(),
+        }
     }
 
     /// Puts what the clipboard holds over what is there, painted in the
@@ -218,7 +246,13 @@ impl Command for PasteClipCommand {
     fn start(&mut self, ctx: &mut CommandContext<'_>) -> Step {
         match ctx.clipboard.as_ref() {
             Some(clipboard) => {
-                self.extent = Some(clipboard.extent);
+                self.extent = clipboard.extent;
+                self.construction = clipboard
+                    .records
+                    .iter()
+                    .filter(|record| record.entity.is_unbounded())
+                    .map(|record| Entity::clone(&record.entity))
+                    .collect();
                 Step::Continue
             }
             None => {
@@ -244,12 +278,18 @@ impl Command for PasteClipCommand {
         }
     }
 
-    /// Where the objects would land: the box they cover, at the pointer.
+    /// Where the objects would land: the box they cover, at the pointer, and
+    /// the construction lines through it.
     fn preview(&self, cursor: Point2, out: &mut Vec<OverlayItem>) {
+        let offset = cursor - Point2::ORIGIN;
+        out.extend(
+            self.construction
+                .iter()
+                .map(|line| OverlayItem::PreviewEntity(line.translated(offset))),
+        );
         let Some(extent) = self.extent else {
             return;
         };
-        let offset = cursor - Point2::ORIGIN;
         let (low, high) = (extent.min() + offset, extent.max() + offset);
         let corners = [
             low,
