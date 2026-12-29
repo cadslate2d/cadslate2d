@@ -2114,21 +2114,152 @@ fn a_sheet_drawn_aside_leaves_what_is_about_the_drawing_where_it_is() {
     let (kind, circle) = boxes(&with_sheet, 0).pop().unwrap();
     assert_eq!(kind, "circle");
     assert!((circle.min().x - 240.0).abs() < 1e-9, "{circle:?}");
+}
 
-    // A section through a plan drawn before is cut where the plan is.
+/// #602: a section cuts a plan drawn before where the plan is, and goes on
+/// the sheet where the document puts it, as an elevation of it does.
+#[test]
+fn a_section_of_a_plan_drawn_before_goes_on_the_sheet_drawn_aside() {
+    let brief = r#"{"terrain": {"width": 15, "depth": 20}, "rooms": [{"name": "living", "area": 24, "entrance": true}, {"name": "kitchen", "area": 10}], "windows": 1.2}"#;
     let mut h = Harness::new();
     h.enter_all(&["UNITS", "M"]);
-    let brief = r#"{"terrain": {"width": 15, "depth": 20}, "rooms": [{"name": "living", "area": 24, "entrance": true}, {"name": "kitchen", "area": 10}], "windows": 1.2}"#;
     h.session
         .run_intent(&document(&format!(
             r#"{{"op": "floor_plan", "brief": {brief}}}"#
         )))
         .unwrap();
-    let ran = h.session.run_intent(&document(
-        r#"{"op": "title_block", "paper": "A3", "scale": 100, "title": "P", "at": [0, 0]},
-           {"op": "building_section", "plan": "PLAN-1", "from": [0, 2], "to": [15, 2], "at": [0, -12]}"#,
-    ));
-    assert!(ran.is_ok(), "{ran:?}: {:?}", h.log());
+    let views = |at: &str| {
+        document(&format!(
+            r#"{at}
+               {{"op": "elevation", "plan": "PLAN-1", "side": "front", "at": [20, 15]}},
+               {{"op": "building_section", "plan": "PLAN-1", "from": [7, 0], "to": [7, 20], "at": [20, 5]}}"#
+        ))
+    };
+    let of = |h: &Harness, name: &str| {
+        let drawing = h.session.drawing();
+        let (_, group) = drawing
+            .groups()
+            .iter()
+            .find(|(_, g)| g.name == name)
+            .unwrap_or_else(|| panic!("no {name}: {:?}", h.log()));
+        group
+            .members
+            .iter()
+            .map(|id| drawing.entity(*id).unwrap().bounds(drawing.tables()))
+            .reduce(|a, b| a.union(&b))
+            .unwrap()
+    };
+    let mut alone = Harness::with_drawing(h.session.drawing().clone());
+    alone.session.run_intent(&views("")).unwrap();
+    let held = h.session.drawing().extents().unwrap().max().x;
+    h.session
+        .run_intent(&views(
+            r#"{"op": "title_block", "paper": "A3", "scale": 100, "title": "P", "at": [0, 0]},"#,
+        ))
+        .unwrap_or_else(|e| panic!("{e:?}: {:?}", h.log()));
+    // Past the plan, and 50 mm of paper at 1:100.
+    let by = held + 5.0;
+    assert!((of(&h, "TITLE-1").min().x - by).abs() < 1e-6);
+    let drawn = |h: &Harness, layer: &str| {
+        let drawing = h.session.drawing();
+        let layer = drawing.layers().find(layer).unwrap();
+        drawing
+            .entities()
+            .filter(|(id, _)| drawing.properties(*id).unwrap().layer == layer)
+            .map(|(_, e)| e.bounds(drawing.tables()))
+            .reduce(|a, b| a.union(&b))
+            .unwrap()
+    };
+    for layer in ["ELEV-WALL", "SECT-CUT"] {
+        let (now, then) = (drawn(&h, layer), drawn(&alone, layer));
+        assert!((now.min().x - then.min().x - by).abs() < 1e-6, "{layer}");
+        assert!((now.min().y - then.min().y).abs() < 1e-6, "{layer}");
+    }
+    // The cut is marked on the plan, where it was.
+    assert_eq!(drawn(&h, "SECT-MARK"), drawn(&alone, "SECT-MARK"));
+}
+
+/// #602: what is given by points alone is about what they are on: a region
+/// or ends the drawing held, where the document draws none of its own.
+#[test]
+fn what_is_attached_by_points_to_what_the_drawing_held_stays_on_it() {
+    let sheet = r#"{"op": "title_block", "paper": "A3", "title": "P", "at": [0, 0]}"#;
+    let holding = || {
+        run(
+            r#"{"op": "rectangle", "corner": [0, 0], "opposite": [100, 100]},
+               {"op": "line", "points": [[0, 120], [100, 120]]}"#,
+        )
+    };
+    let held = holding().entities().len();
+    for (what, made) in [
+        (
+            r#"{"op": "hatch", "inside": [50, 50], "pattern": "ANSI31"}"#,
+            1,
+        ),
+        (
+            r#"{"op": "dim_linear", "from": [0, 0], "to": [100, 0], "at": [50, -10]}"#,
+            1,
+        ),
+        (
+            r#"{"op": "dim_aligned", "from": [0, 0], "to": [100, 100], "at": [40, 60]}"#,
+            1,
+        ),
+        (
+            r#"{"op": "dim_angular", "vertex": [0, 0], "first": [100, 0], "second": [0, 100], "at": [20, 20]}"#,
+            1,
+        ),
+        // Along two sides of it, the middle of one.
+        (
+            r#"{"op": "dim_chain", "points": [[0, 0], [50, 0], [100, 0]], "side": "below"}"#,
+            2,
+        ),
+        (
+            r#"{"op": "constrain_dimension", "measure": "horizontal", "points": [[0, 120], [100, 120]], "at": [50, 130]}"#,
+            0,
+        ),
+    ] {
+        let mut alone = holding();
+        alone.session.run_intent(&document(what)).unwrap();
+        for operations in [format!("{sheet}, {what}"), format!("{what}, {sheet}")] {
+            let mut h = holding();
+            h.session
+                .run_intent(&document(&operations))
+                .unwrap_or_else(|e| panic!("{e:?}: {operations}: {:?}", h.log()));
+            let now = h.entities();
+            let there = alone.entities();
+            assert_eq!(there.len(), held + made, "{what}");
+            for entity in &there[held..] {
+                assert!(
+                    now.contains(entity),
+                    "{operations}: {entity:?} is not there"
+                );
+            }
+            assert_eq!(
+                h.session.drawing().constraints().len(),
+                alone.session.drawing().constraints().len()
+            );
+        }
+        // The same over the document's own at the same place is the
+        // document's, and goes with it.
+        let own = format!(
+            r#"{sheet}, {{"op": "rectangle", "corner": [0, 0], "opposite": [100, 100]}},
+               {{"op": "line", "points": [[0, 120], [100, 120]]}}, {what}"#
+        );
+        let mut h = holding();
+        h.session.run_intent(&document(&own)).unwrap();
+        for entity in &alone.entities()[held..] {
+            assert!(!h.entities().contains(entity), "{own}");
+        }
+    }
+    // Copies of what the document drew, inside what the drawing held.
+    let desk = r#"{"op": "rectangle", "corner": [20, 20], "opposite": [30, 30]},
+                  {"op": "grid_array", "targets": "selection", "inside": [25, 25], "column_spacing": 30}"#;
+    let mut h = holding();
+    let ran = h
+        .session
+        .run_intent(&document(&format!("{desk}, {sheet}")))
+        .unwrap_or_else(|e| panic!("{e:?}: {:?}", h.log()));
+    assert!(!ran[1].made.is_empty());
 }
 
 /// #602: the sheets of one document lie to each other as it says, whichever

@@ -28,7 +28,7 @@ fn answers(steps: &[Step]) -> Vec<String> {
             }
             Step::Answer { answer, when } => {
                 let text = match answer {
-                    Answer::Point(p) => format!("{},{}", p.x, p.y),
+                    Answer::Point(p) | Answer::OnPlan(p) => format!("{},{}", p.x, p.y),
                     Answer::Length(v) | Answer::Number(v) | Answer::Angle(v) => v.to_string(),
                     Answer::Keyword(k) => (*k).to_string(),
                     Answer::Text(t) => t.clone(),

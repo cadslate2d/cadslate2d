@@ -8,6 +8,8 @@
 
 use std::fmt;
 
+mod aside;
+
 use cad_core::{EntityId, LengthUnit, Point2, Vec2};
 use cad_document::{ImageDef, Part};
 use cad_geometry::Transform;
@@ -16,6 +18,7 @@ use cad_intent::{Answer, Compiled, Intent, Pick, Step, Targets};
 use cad_input::InputKind;
 
 use crate::{Dirty, Modifiers, PointerButton, Session};
+use aside::Aside;
 
 /// What stopped an operation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -135,6 +138,8 @@ fn paper_of(paper: cad_intent::PaperSize) -> crate::settings::Paper {
 /// where each view of the document was drawn.
 struct Place<'a> {
     offset: Vec2,
+    /// The move of a point on the plan the operation names.
+    on_plan: Vec2,
     staging: &'a [(String, Vec2)],
     /// What the operation's commands before this one made (#529).
     made: &'a [EntityId],
@@ -277,14 +282,13 @@ impl Session {
         // sheet of the document, the furthest any of them needs, so that
         // they lie as they were written to each other.
         let sheets: Vec<(bool, f64)> = intent.operations.iter().filter_map(beside).collect();
-        let aside = sheets.iter().any(|(on_held, _)| *on_held).then(|| {
+        let mut aside = sheets.iter().any(|(on_held, _)| *on_held).then(|| {
             let by = sheets.iter().map(|(_, by)| *by).fold(0.0, f64::max);
-            Vec2::new(by, 0.0)
+            Aside::new(Vec2::new(by, 0.0), self.drawing().next_entity_id())
         });
-        // But for what is about objects that are not on the sheet: those
-        // the drawing held, and what was made of them where they are.
-        let first_new = self.drawing().next_entity_id();
-        let mut off_sheet: Vec<EntityId> = Vec::new();
+        // Whether the operation being run is about something that is not on
+        // the sheet, and stays there: decided once, before its first command.
+        let mut off_sheet: Option<(usize, bool)> = None;
         // What the operation being run has made so far, by its index.
         let mut made_by: (usize, Vec<EntityId>) = (0, Vec::new());
         for compiled in compiled_all {
@@ -294,20 +298,36 @@ impl Session {
             // A view's operations are drawn in its staging place, and
             // VIEWFRAME's points are the views' own.
             let loose = compiled.view.is_none() && compiled.command != "VIEWFRAME";
-            let stays = loose
-                && aside.is_some()
-                && self
-                    .named_by(&compiled, intent.operations.get(compiled.operation))
-                    .iter()
-                    .any(|id| id.raw() < first_new || off_sheet.contains(id));
-            let moved = aside.filter(|_| loose && !stays);
+            let source = &intent.operations[compiled.operation];
+            let stays = aside
+                .as_ref()
+                .filter(|_| loose)
+                .is_some_and(|aside| match off_sheet {
+                    Some((operation, stays)) if operation == compiled.operation => stays,
+                    _ => self.is_off_sheet(&compiled, source, scale, aside),
+                });
+            off_sheet = Some((compiled.operation, stays));
+            let moved = aside
+                .as_ref()
+                .filter(|_| loose && !stays)
+                .map(|aside| aside.by);
             let offset = compiled
                 .view
                 .as_ref()
                 .and_then(|v| staging.iter().find(|(id, _)| id == v))
                 .map_or(moved.unwrap_or(Vec2::new(0.0, 0.0)), |(_, at)| *at);
+            // A cut is on its plan, wherever the section it makes goes.
+            let on_plan = match (source, &aside) {
+                (cad_intent::Operation::BuildingSection { plan, .. }, Some(aside))
+                    if moved.is_some() && self.plan_is_off_sheet(plan, aside) =>
+                {
+                    Vec2::new(0.0, 0.0)
+                }
+                _ => offset,
+            };
             let place = Place {
                 offset,
+                on_plan,
                 staging: &staging,
                 made: &made_by.1,
                 picture,
@@ -338,8 +358,8 @@ impl Session {
             };
             let mut done = done;
             made_by.1.extend(&done.made);
-            if stays {
-                off_sheet.extend(&done.made);
+            if let Some(aside) = aside.as_mut().filter(|_| stays) {
+                aside.made_off_sheet(&done.made);
             }
             if moved.is_some() && compiled.command == "TITLEBLOCK" {
                 done.log.push(
@@ -356,36 +376,6 @@ impl Session {
             ran.push(done);
         }
         Ok(ran)
-    }
-
-    /// The objects an operation is about: those it selects or picks, and
-    /// the plan a building section cuts, whose points are the plan's.
-    fn named_by(
-        &self,
-        compiled: &Compiled,
-        operation: Option<&cad_intent::Operation>,
-    ) -> Vec<EntityId> {
-        let mut named: Vec<EntityId> = Vec::new();
-        for step in &compiled.steps {
-            match step {
-                Step::Select(Targets::Selection(_)) => named.extend(self.selection().iter()),
-                Step::Select(Targets::Ids(ids)) => {
-                    named.extend(ids.iter().map(|&id| EntityId::from_raw(id)));
-                }
-                Step::Pick(pick) => named.push(EntityId::from_raw(pick.id)),
-                _ => {}
-            }
-        }
-        if let Some(cad_intent::Operation::BuildingSection { plan, .. }) = operation
-            && let Some((_, group)) = self
-                .drawing()
-                .groups()
-                .iter()
-                .find(|(_, group)| cad_document::same_name(&group.name, plan))
-        {
-            named.extend(&group.members);
-        }
-        named
     }
 
     /// One operation: what it made is the selection afterwards, so the next
@@ -603,6 +593,10 @@ impl Session {
                     }
                     let text = match answer {
                         Answer::Point(p) => format_answer(&Answer::Point(drawn(*p)), 1.0),
+                        Answer::OnPlan(p) => {
+                            let at = Point2::new(p.x * scale, p.y * scale) + place.on_plan;
+                            format_answer(&Answer::Point(at), 1.0)
+                        }
                         Answer::Staging(view) => {
                             let at = place
                                 .staging
@@ -833,7 +827,9 @@ fn format_answer(answer: &Answer, scale: f64) -> String {
         Answer::Beyond { points, .. } => points.first().map_or_else(String::new, |p| {
             format!("{},{}", number(p.x * scale), number(p.y * scale))
         }),
-        Answer::Point(p) => format!("{},{}", number(p.x * scale), number(p.y * scale)),
+        Answer::Point(p) | Answer::OnPlan(p) => {
+            format!("{},{}", number(p.x * scale), number(p.y * scale))
+        }
         Answer::Length(v) => number(v * scale),
         Answer::Number(v) | Answer::Angle(v) => number(*v),
         Answer::Keyword(k) => (*k).to_string(),

@@ -161,14 +161,18 @@ pub(crate) struct Boundaries {
 impl Boundaries {
     /// Found when a command starts, from what the current space shows.
     pub(crate) fn of(ctx: &CommandContext<'_>) -> Self {
-        let tables = ctx.drawing.tables();
         let shown: Vec<&Entity> = ctx
             .drawing
             .shown_in(ctx.space)
             .map(|(_, entity)| entity)
             .collect();
+        Self::among(&shown, ctx.drawing.tables())
+    }
+
+    /// What `entities` make.
+    pub(crate) fn among(entities: &[&Entity], tables: Tables<'_>) -> Self {
         let mut edges: Vec<Segment> = Vec::new();
-        for entity in &shown {
+        for entity in entities {
             // What bounds a region is geometry: not a text, a dimension, a
             // leader, a hatch already drawn — its pattern lines would cut
             // the next one into strips — or what has no end.
@@ -199,7 +203,7 @@ impl Boundaries {
             }
         }
         Self {
-            loops: loops_of(&shown).into_iter().map(Candidate::new).collect(),
+            loops: loops_of(entities).into_iter().map(Candidate::new).collect(),
             faces: Faces::of(&edges),
         }
     }

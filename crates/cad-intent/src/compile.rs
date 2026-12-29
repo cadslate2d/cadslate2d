@@ -15,6 +15,9 @@ use crate::{
 pub enum Answer {
     /// A point of the drawing.
     Point(Point2),
+    /// A point on the plan the operation names, which is where the plan is:
+    /// not moved with a sheet the plan is not on (#602).
+    OnPlan(Point2),
     /// A length or distance.
     Length(f64),
     /// A plain number: a factor, a count.
@@ -1126,8 +1129,8 @@ fn steps_of(operation: &Operation, units: Option<crate::Unit>) -> (&'static str,
             vec![
                 keyword("Name"),
                 answer(Answer::Text(plan.clone())),
-                at(*from),
-                at(*to),
+                answer(Answer::OnPlan(point(*from))),
+                answer(Answer::OnPlan(point(*to))),
                 place.map_or_else(enter, at),
             ],
         ),
