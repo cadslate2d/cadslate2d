@@ -1606,8 +1606,9 @@ impl Writer {
     /// (40), and each leader line (304 to 305) from its tip (10). After
     /// it come the style (340), the leaders' look — straight (170), by
     /// block (91, 341, 171) — the landing and dogleg (290, 291, 41), the
-    /// arrowhead size (42), what the note is (172), and its text style
-    /// (343), which every multileader must name.
+    /// arrowhead size (42), what the note is (172), its text style (343),
+    /// which every multileader must name, and the overall scale again (45),
+    /// which a DWG holds beside the context data's.
     fn mleader(&mut self, mleader: &MLeaderEntity, drawing: &Drawing) {
         /// A colour by block, as a multileader's 90-something groups give
         /// one.
@@ -1763,6 +1764,7 @@ impl Writer {
         self.real(43, 0.0);
         self.int(176, 0);
         self.int(293, 0);
+        self.real(45, style.scale);
     }
 
     /// A LEADER (#205): its style (3), whether it has a note (73: 0 for

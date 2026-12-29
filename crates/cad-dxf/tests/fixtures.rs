@@ -3508,6 +3508,33 @@ fn a_multileader_is_drawn_at_its_overall_scale() {
     assert_eq!(blocks, [10.0]);
 
     let text = export(drawing);
+    // The object says its scale twice, in its context data (40) and among
+    // its own groups (45), which this reader does not look at and a DWG
+    // is written with: the two agree.
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let scales: Vec<(f64, f64)> = lines
+        .split(|line| *line == "MULTILEADER")
+        .skip(1)
+        .filter_map(|record| {
+            let (pairs, _) = record.as_chunks::<2>();
+            let start = pairs.iter().position(|pair| pair[1] == "CONTEXT_DATA{")?;
+            let end = start + pairs[start..].iter().position(|pair| pair[0] == "301")?;
+            let first = |pairs: &[[&str; 2]], code: &str| -> Option<f64> {
+                pairs.iter().find(|pair| pair[0] == code)?[1].parse().ok()
+            };
+            Some((first(&pairs[start..], "40")?, first(&pairs[end..], "45")?))
+        })
+        .collect();
+    assert_eq!(
+        scales,
+        [
+            (10.0, 10.0),
+            (3.0, 3.0),
+            (3.0, 3.0),
+            (10.0, 10.0),
+            (10.0, 10.0)
+        ]
+    );
     let back = cad_dxf::import(text.as_bytes()).unwrap();
     assert_eq!(drawn(&back.drawing), read);
     assert!(
