@@ -996,6 +996,9 @@ struct PolylineBuilder {
     /// vertices, zero where it says none — and one pair per vertex. One
     /// width when they all agree; anything else is dropped and counted.
     own_widths: [f64; 2],
+    /// The constant width (43) an LWPOLYLINE gave, which the widths of its
+    /// vertices override: counted as dropped when it is not the width read.
+    constant_width: Option<f64>,
     widths: Vec<Widths>,
     /// Not a 2D polyline at all (mesh, 3D polyline): already reported; its
     /// vertices are swallowed.
@@ -1541,6 +1544,7 @@ impl<'a> Reader<'a> {
                     unsupported: false,
                     properties: body.pending(),
                     own_widths: [body.constant_width.unwrap_or(0.0); 2],
+                    constant_width: body.constant_width,
                     widths: body.widths.clone(),
                     facing: body.facing(),
                 };
@@ -2424,8 +2428,13 @@ impl<'a> Reader<'a> {
             let segments = polyline.vertices.len() - usize::from(!polyline.closed);
             let widths = polyline.widths.get(..segments).unwrap_or(&polyline.widths);
             let (width, dropped) = polyline_width(polyline.own_widths, widths);
+            // A constant width of zero is none, and none is lost with it.
+            #[allow(clippy::float_cmp)] // The very same number, not one near it.
+            let overridden = polyline
+                .constant_width
+                .is_some_and(|given| given != 0.0 && given != width);
             let mut properties = polyline.properties;
-            properties.dropped |= dropped;
+            properties.dropped |= dropped || overridden;
             let entity = Entity::Polyline(
                 PolylineEntity::with_bulges(polyline.vertices, polyline.bulges, polyline.closed)
                     .with_width(width),
@@ -4912,11 +4921,14 @@ mod tests {
     /// it has none, as writers leave out a width that is zero. So a width at
     /// one vertex varies along the polyline and is dropped and counted, in
     /// either form; the last vertex of an open one starts no segment, and
-    /// its width is no width of the polyline.
+    /// its width is no width of the polyline. Vertices that all give a width
+    /// other than the constant one have theirs, and the constant one is
+    /// counted as dropped.
     #[test]
     fn a_vertex_without_a_width_has_the_polylines_own() {
         type Pairs = &'static [(i32, &'static str)];
         const FIVE: Pairs = &[(40, "5"), (41, "5")];
+        const ZERO: Pairs = &[(40, "0"), (41, "0")];
         const NONE: Pairs = &[];
         // Open or closed (70), the polyline's own widths, each vertex's; the
         // width read, and whether one was dropped.
@@ -4931,6 +4943,11 @@ mod tests {
             ("0", NONE, [&[(40, "5")], &[(40, "5")], NONE], 0.0, true),
             ("0", &[(43, "5")], [NONE, NONE, NONE], 5.0, false),
             ("0", &[(43, "-5")], [NONE, NONE, NONE], 0.0, true),
+            ("0", &[(43, "5")], [FIVE, FIVE, FIVE], 5.0, false),
+            ("0", &[(43, "5")], [ZERO, ZERO, ZERO], 0.0, true),
+            ("0", &[(43, "2")], [FIVE, FIVE, FIVE], 5.0, true),
+            ("0", &[(43, "5")], [ZERO, NONE, NONE], 0.0, true),
+            ("0", &[(43, "0")], [FIVE, FIVE, FIVE], 5.0, false),
         ];
         let heavy: &[Case] = &[
             ("0", FIVE, [NONE, NONE, NONE], 5.0, false),
