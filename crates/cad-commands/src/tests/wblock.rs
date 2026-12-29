@@ -2,10 +2,10 @@
 //! part played by the test: a file picked is a drawing handed back; a file
 //! written is a drawing taken.
 
-use cad_core::Point2;
+use cad_core::{LengthUnit, Point2};
 use cad_document::{
-    Block, BlockReferenceEntity, CircleEntity, Color, Drawing, Entity, EntityRecord, Layer,
-    LineEntity, Properties, XLineEntity,
+    Block, BlockReferenceEntity, CircleEntity, Color, Drawing, DrawingSettings, Entity,
+    EntityRecord, Layer, LineEntity, PointStyle, Properties, XLineEntity,
 };
 
 use crate::HostRequest;
@@ -211,4 +211,58 @@ fn wblock_writes_the_selection_about_a_base_point_and_leaves_it() {
     assert_eq!(written.records().count(), 2);
     assert_eq!(h.lines().len(), 2, "the objects stay");
     assert!(h.session.selection().is_empty());
+}
+
+/// #571: the file written says what its numbers are in, and its objects
+/// are drawn in it as they were: their dashes, their points, their frames.
+/// What a new object is given is not theirs, and stays a new drawing's.
+#[test]
+fn wblock_writes_the_unit_and_the_settings_its_objects_are_drawn_by() {
+    let mut h = Harness::new();
+    h.enter_all(&["UNITS", "mm", "LTSCALE", "20", "PTYPE", "X", "", "4"]);
+    h.enter_all(&["WIPEOUT", "F", "OFF", "IMAGEFRAME", "0"]);
+    h.enter_all(&["LAYER", "N", "walls", "S", "walls", ""]);
+    h.enter_all(&["L", "0,0", "10,0", ""]);
+    let source = h.session.drawing().settings();
+    let changed = DrawingSettings {
+        unit: Some(LengthUnit::Millimetres),
+        ltscale: 20.0,
+        point_style: PointStyle::new(3, 4.0),
+        wipeout_frame: false,
+        image_frame: false,
+        ..DrawingSettings::default()
+    };
+    assert_ne!(source.current_layer, changed.current_layer);
+    assert_eq!(
+        DrawingSettings {
+            current_layer: changed.current_layer,
+            ..source
+        },
+        changed
+    );
+
+    h.enter_all(&["WBLOCK", "", "ALL", "", "0,0", "out"]);
+    let (_, selection) = h.session.take_block_file().unwrap();
+    assert_eq!(selection.settings(), changed);
+
+    h.enter_all(&["BLOCK", "part", "0,0", "ALL", "", "WBLOCK", "part", ""]);
+    let (_, block) = h.session.take_block_file().unwrap();
+    assert_eq!(block.settings(), changed);
+}
+
+/// #571: what is drawn on a sheet is in the paper's unit, whatever the
+/// model is in; a block is in the drawing's wherever it is written from.
+#[test]
+fn wblock_from_a_layout_writes_the_papers_unit() {
+    let mut h = Harness::new();
+    h.enter_all(&["UNITS", "m", "L", "0,0", "10,0", ""]);
+    h.enter_all(&["BLOCK", "part", "0,0", "ALL", ""]);
+    h.enter_all(&["LAYOUT", "N", "Sheet", "LAYOUT", "S", "Sheet"]);
+    h.enter_all(&["L", "0,0", "50,0", ""]);
+    h.enter_all(&["WBLOCK", "", "ALL", "", "0,0", "out"]);
+    let (_, selection) = h.session.take_block_file().unwrap();
+    assert_eq!(selection.unit(), Some(LengthUnit::Millimetres));
+    h.enter_all(&["WBLOCK", "part", ""]);
+    let (_, block) = h.session.take_block_file().unwrap();
+    assert_eq!(block.unit(), Some(LengthUnit::Metres));
 }

@@ -3755,6 +3755,38 @@ impl TransactionBuilder<'_> {
         });
     }
 
+    /// Takes from `source`, another drawing's settings, what its objects
+    /// are read and drawn by: the unit, the linetype scale, how points are
+    /// drawn, and whether wipeouts and images show their frames (#571).
+    /// What a new object is given — the current layer, colour, linetype,
+    /// lineweight, and styles — stays this drawing's: the rows it names
+    /// are its own.
+    pub fn draw_as(&mut self, source: &DrawingSettings) {
+        // Every setting is named, so that a new one is put on one side.
+        let DrawingSettings {
+            current_layer: _,
+            current_color: _,
+            current_linetype: _,
+            current_lineweight: _,
+            current_dim_style: _,
+            current_text_style: _,
+            current_mleader_style: _,
+            ltscale,
+            unit,
+            point_style,
+            wipeout_frame,
+            image_frame,
+        } = *source;
+        self.set_settings(DrawingSettings {
+            ltscale,
+            unit,
+            point_style,
+            wipeout_frame,
+            image_frame,
+            ..self.settings_now()
+        });
+    }
+
     /// Says what the drawing's numbers are numbers of; `None` makes it
     /// unitless. No geometry changes: the unit is what the numbers mean.
     pub fn set_unit(&mut self, unit: Option<LengthUnit>) {
