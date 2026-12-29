@@ -65,10 +65,8 @@ function refusal(error: unknown): string {
   const words = error instanceof Error ? error.message || error.name : String(error);
   return words.trim().replace(/\.+$/, "");
 }
-/** What OPEN offers to pick (#318): the format is read from the bytes. */
+/** What OPEN and INSERT offer to pick (#318, #585): the format is read from the bytes. */
 const DRAWING_ACCEPT = ".dxf,.dwg";
-/** What INSERT offers to pick (#222). */
-const DXF_ACCEPT = ".dxf";
 /** What FLOORPLAN's File offers to pick (#281): a brief, as JSON. */
 const BRIEF_ACCEPT = ".json,application/json";
 const DXF_MIME_TYPE = "application/dxf";
@@ -818,9 +816,9 @@ export class CadApp {
 
   /** INSERT's file (#222): picked, read, and handed to the waiting command; none, and it gives up. */
   async #insertFile(): Promise<void> {
-    const file = await this.#host.files.open(DXF_ACCEPT);
+    const file = await this.#host.files.open(DRAWING_ACCEPT);
     this.loop.invalidate(
-      file ? this.engine.insertDxf(file.bytes, file.name) : this.engine.key(KeyAction.Escape),
+      file ? this.engine.insertDrawing(file.bytes, file.name) : this.engine.key(KeyAction.Escape),
     );
     this.ui.refresh(this.engine);
   }
