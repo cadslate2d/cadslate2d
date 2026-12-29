@@ -7,9 +7,7 @@ import { elapsed, Problem } from "./AiPanel";
 /** The panel's error box for a snapshot holding the given error. */
 function problemOf(error: AiSnapshot["error"]): string {
   const snapshot = { error, busy: false } as unknown as AiSnapshot;
-  return renderToStaticMarkup(
-    createElement(Problem, { assistant: {} as AiAssistant, snapshot }),
-  );
+  return renderToStaticMarkup(createElement(Problem, { assistant: {} as AiAssistant, snapshot }));
 }
 
 test("a refusal of a suspended account shows its message and no upgrade offer", () => {
