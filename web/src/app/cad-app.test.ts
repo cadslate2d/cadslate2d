@@ -1715,7 +1715,6 @@ describe("open", () => {
   });
 });
 
-// DESIGN §24.2: warn before a potentially lossy export.
 // #584: nothing asks for the file again, so a command left waiting for one
 // would take no answer but Escape.
 describe("a file a command waits for", () => {
@@ -1762,6 +1761,7 @@ describe("a file a command waits for", () => {
   });
 });
 
+// DESIGN §24.2: warn before a potentially lossy export.
 describe("unsupported content", () => {
   test("is reported on import and confirmed before export", async () => {
     const { app, host, tick, enter } = harness();
