@@ -248,3 +248,75 @@ fn explode_keeps_the_pieces_in_the_exploded_objects_tier() {
     h.undo();
     assert_eq!(orders(&h), [-1, 0, 0], "one undo");
 }
+
+/// A line at y = 5 with a wipeout over its middle: tiers 0 and 1.
+fn masked_line() -> Harness {
+    let mut h = Harness::new();
+    h.enter_all(&["L", "0,5", "20,5", ""]);
+    h.enter_all(&["WIPEOUT", "5,0", "15,0", "15,10", "5,10", ""]);
+    assert_eq!(orders(&h), [0, 1]);
+    h
+}
+
+/// #568: a copy pasted is painted as the original is, over what is there.
+#[test]
+fn a_paste_keeps_the_order_of_what_was_copied_over_what_is_there() {
+    let mut h = masked_line();
+    h.enter_all(&["COPYCLIP", "ALL", "", "PASTECLIP", "50,50"]);
+    assert_eq!(orders(&h), [0, 1, 1, 2], "the wipeout over the line");
+    h.enter_all(&["PASTECLIP", "50,80"]);
+    assert_eq!(orders(&h)[4..], [2, 3]);
+    h.undo();
+    h.undo();
+    assert_eq!(orders(&h), [0, 1], "one undo each");
+    // In another drawing, whose tiers are its own.
+    h.session.new_drawing();
+    h.enter_all(&["PASTECLIP", "0,0"]);
+    assert_eq!(orders(&h), [0, 1]);
+    assert_eq!(wipeouts(&h).len(), 1);
+}
+
+/// #568: what `DRAWORDER` put in order comes out in it, its tiers one apart
+/// whatever they were.
+#[test]
+fn a_paste_keeps_an_order_given_with_draworder() {
+    let mut h = three_lines();
+    // The first line in front, the last at the back: 1, 0, and -1.
+    h.click_world(p(50.0, 0.0));
+    h.enter_all(&["DRAWORDER", "F"]);
+    h.click_world(p(50.0, 40.0));
+    h.enter_all(&["DRAWORDER", "B"]);
+    assert_eq!(orders(&h), [1, 0, -1]);
+    h.click_world(p(50.0, 0.0));
+    h.click_world(p(50.0, 40.0));
+    h.enter_all(&["COPYCLIP", "PASTECLIP", "0,100"]);
+    assert_eq!(orders(&h)[3..], [2, 1]);
+}
+
+/// #568: a wipeout cut and pasted by itself still hides what it is put on:
+/// it goes over the top tier, as one newly made does.
+#[test]
+fn a_wipeout_pasted_alone_goes_over_everything() {
+    let mut h = masked_line();
+    let line = h.ids()[0];
+    h.click_world(p(5.0, 2.0));
+    assert_eq!(h.session.selection().len(), 1);
+    h.enter("CUTCLIP");
+    assert_eq!(h.ids(), [line]);
+    h.enter_all(&["PASTECLIP", "5,0"]);
+    assert_eq!(orders(&h), [0, 1]);
+    assert_eq!(wipeouts(&h).len(), 1);
+}
+
+/// #568: the file WBLOCK writes is painted as the objects were.
+#[test]
+fn wblock_writes_the_order_of_its_objects() {
+    let mut h = masked_line();
+    h.enter_all(&["WBLOCK", "", "ALL", "", "0,0", "tag"]);
+    let (_, file) = h.session.take_block_file().expect("a file to write");
+    let written: Vec<(i16, bool)> = file
+        .records()
+        .map(|(_, record)| (record.order, record.entity.is_fill()))
+        .collect();
+    assert_eq!(written, [(0, false), (1, true)]);
+}

@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 
 use super::{TransactionBuilder, TransactionError};
+use crate::draw_order::stacked;
 use crate::{
     Block, BlockId, DimStyleId, Drawing, Entity, EntityRecord, LayerId, Linetype, LinetypeId,
     MLeaderStyleId, Properties, TableRef, TextStyleId,
@@ -31,8 +32,8 @@ struct Rows {
 impl TransactionBuilder<'_> {
     /// `records`, which are `source`'s, as this drawing's: every row they
     /// refer to matched by name, the ones this drawing lacks added. The
-    /// records come back in the model, for the caller to insert or to put
-    /// in a block.
+    /// records come back in the model, in the draw-order tiers they had, for
+    /// the caller to insert ([`Self::insert_brought`]) or to put in a block.
     pub fn bring_in(
         &mut self,
         source: &Drawing,
@@ -43,6 +44,26 @@ impl TransactionBuilder<'_> {
             .iter()
             .map(|record| self.bring_record(source, record, &mut rows))
             .collect()
+    }
+
+    /// Adds `records`, brought in, over what the drawing holds, in the order
+    /// they had among them (ADR-0032, #568): the lowest of their tiers goes
+    /// to the drawing's top one, where new objects go, and the rest above it.
+    /// A wipeout in the lowest would hide nothing there, so they start a tier
+    /// higher then, as one is made ([`Self::insert_on_top`]).
+    pub fn insert_brought(&mut self, records: Vec<EntityRecord>) -> Result<(), TransactionError> {
+        let tiers: Vec<i16> = records.iter().map(|record| record.order).collect();
+        let lowest = tiers.iter().min().copied();
+        let masks = records.iter().any(|record| {
+            Some(record.order) == lowest && matches!(&*record.entity, Entity::Wipeout(_))
+        });
+        let top = self.drawing.top_order();
+        let from = if masks { top.saturating_add(1) } else { top };
+        for (record, tier) in records.into_iter().zip(stacked(&tiers, from)) {
+            let entity = Entity::clone(&record.entity);
+            self.insert_ordered(self.space, entity, record.properties, tier)?;
+        }
+        Ok(())
     }
 
     fn bring_record(
@@ -57,7 +78,7 @@ impl TransactionBuilder<'_> {
             ..record.properties
         };
         let entity = self.bring_entity(source, &record.entity, rows)?;
-        Ok(EntityRecord::new(entity, properties))
+        Ok(EntityRecord::new(entity, properties).in_order(record.order))
     }
 
     fn bring_entity(
