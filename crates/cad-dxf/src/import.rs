@@ -495,6 +495,8 @@ struct Pending {
     block: Option<String>,
     /// A multileader's style, by the handle of its MLEADERSTYLE (#240).
     mleader_style: Option<String>,
+    /// The sizes a multileader is drawn at, its style's or its own (#640).
+    mleader_sizes: crate::mleader::Sizes,
     /// It carried something the drawing cannot hold.
     dropped: bool,
     /// Group 67: the entity is in paper space (#191).
@@ -523,6 +525,7 @@ impl Default for Pending {
             dim_style: None,
             block: None,
             mleader_style: None,
+            mleader_sizes: crate::mleader::Sizes::default(),
             dropped: false,
             paper: false,
             viewport_number: None,
@@ -898,6 +901,10 @@ struct Reader<'a> {
     mleader_style_records: Vec<Vec<RawGroup>>,
     /// Each multileader style's handle, upper case, to the ID it takes.
     mleader_style_ids: HashMap<String, MLeaderStyleId>,
+    /// The multileader styles by ID, `Standard` first; and each one's ID by
+    /// its name, upper case.
+    mleader_styles: Vec<MLeaderStyle>,
+    mleader_style_names: HashMap<String, MLeaderStyleId>,
 }
 
 /// An angle in degrees brought into (−180, 180]: a slant of 345° is one of
@@ -1051,6 +1058,8 @@ impl<'a> Reader<'a> {
             views: Vec::new(),
             mleader_style_records: Vec::new(),
             mleader_style_ids: HashMap::new(),
+            mleader_styles: Vec::new(),
+            mleader_style_names: HashMap::new(),
         }
     }
 
@@ -2151,6 +2160,7 @@ impl<'a> Reader<'a> {
         }
         let mut pending = body.pending();
         pending.mleader_style = read.style;
+        pending.mleader_sizes = read.sizes;
         // A block note's block, by name, found as a reference's is.
         pending.block = match read.block {
             Some(handle) => match self.block_record_names.get(&handle) {
@@ -2176,10 +2186,12 @@ impl<'a> Reader<'a> {
     /// order. One with no name, values no multileader can be drawn by, or
     /// a name taken already is reported and its multileaders drawn by
     /// `Standard`.
-    fn mleader_styles(&mut self) -> Result<Vec<MLeaderStyle>, DxfError> {
-        let mut styles: Vec<MLeaderStyle> = Vec::new();
+    fn read_mleader_styles(&mut self) -> Result<(), DxfError> {
+        let standard = MLeaderStyle::named(MLeaderStyle::STANDARD);
+        self.mleader_styles = vec![standard];
+        let mut restyled = false;
         for raw in std::mem::take(&mut self.mleader_style_records) {
-            if styles.len() >= self.limits.max_table_rows {
+            if self.mleader_styles.len() > self.limits.max_table_rows {
                 return Err(self.too_many_rows("MLEADERSTYLE"));
             }
             let Some(handle) = raw
@@ -2200,24 +2212,61 @@ impl<'a> Reader<'a> {
             };
             if same_name(&style.name, MLeaderStyle::STANDARD) {
                 self.mleader_style_ids.insert(handle, MLeaderStyleId::FIRST);
-                if !styles.iter().any(|kept| same_name(&kept.name, &style.name)) {
-                    styles.push(style);
+                if !std::mem::replace(&mut restyled, true) {
+                    self.mleader_styles[0] = style;
                 }
                 continue;
             }
-            if styles.iter().any(|kept| same_name(&kept.name, &style.name)) {
-                self.report.count_unsupported(BAD_MLEADER_STYLE);
-                continue;
+            match self.add_mleader_style(style) {
+                Some(id) => {
+                    self.mleader_style_ids.insert(handle, id);
+                }
+                None => self.report.count_unsupported(BAD_MLEADER_STYLE),
             }
-            let after_standard = styles
-                .iter()
-                .filter(|kept| !same_name(&kept.name, MLeaderStyle::STANDARD))
-                .count();
-            self.mleader_style_ids
-                .insert(handle, MLeaderStyleId::from_raw(after_standard as u32 + 1));
-            styles.push(style);
         }
-        Ok(styles)
+        Ok(())
+    }
+
+    /// Another multileader style, by the ID it takes; none when its name is
+    /// taken.
+    fn add_mleader_style(&mut self, style: MLeaderStyle) -> Option<MLeaderStyleId> {
+        let id = MLeaderStyleId::from_raw(self.mleader_styles.len() as u32);
+        let name = style.name.to_uppercase();
+        if self.mleader_style_names.contains_key(&name) {
+            return None;
+        }
+        self.mleader_style_names.insert(name, id);
+        self.mleader_styles.push(style);
+        Some(id)
+    }
+
+    /// The style a multileader of `style` is drawn by at the sizes it has
+    /// (#640): that one, or where its own overall scale or text height is
+    /// another, a style made for it — one for all of the same sizes, a file
+    /// written here naming it. One no style can be made for is drawn by the
+    /// style it names, and reported.
+    fn mleader_style_at(
+        &mut self,
+        style: MLeaderStyleId,
+        sizes: crate::mleader::Sizes,
+    ) -> MLeaderStyleId {
+        let Some(own) = sizes.own_style(&self.mleader_styles[style.raw() as usize]) else {
+            return style;
+        };
+        if let Some(made) = self.mleader_style_names.get(&own.name.to_uppercase()) {
+            let row = &self.mleader_styles[made.raw() as usize];
+            if row.scaled().renamed("") == own.scaled().renamed("") {
+                return *made;
+            }
+        } else if self.mleader_styles.len() <= self.limits.max_table_rows
+            && check_name(&own.name).is_ok()
+            && own.check().is_ok()
+            && let Some(made) = self.add_mleader_style(own)
+        {
+            return made;
+        }
+        self.report.count_unsupported(crate::mleader::OWN_SIZES);
+        style
     }
 
     /// An entity read in its object's coordinate system, in the world's
@@ -2514,6 +2563,7 @@ impl<'a> Reader<'a> {
                     .and_then(|handle| self.mleader_style_ids.get(handle))
                     .copied()
                     .unwrap_or(MLeaderStyleId::FIRST);
+                mleader.style = self.mleader_style_at(mleader.style, pending.mleader_sizes);
                 if let MLeaderContent::Block { block, .. } = &mut mleader.content {
                     match pending
                         .block
@@ -3178,7 +3228,7 @@ impl<'a> Reader<'a> {
 
     fn finish(mut self) -> Result<Import, DxfError> {
         // The multileader styles first: the multileaders name them.
-        let mleader_styles = self.mleader_styles()?;
+        self.read_mleader_styles()?;
         // The pictures before the blocks and entities whose images show
         // them (ADR-0042).
         let image_defs = self.image_defs();
@@ -3269,6 +3319,7 @@ impl<'a> Reader<'a> {
         let linetypes = std::mem::take(&mut self.tables.linetypes);
         let text_styles = std::mem::take(&mut self.tables.text_styles);
         let dim_styles = std::mem::take(&mut self.tables.dim_styles);
+        let mleader_styles = std::mem::take(&mut self.mleader_styles);
 
         let mut drawing = Drawing::assemble(DrawingParts {
             layers,
@@ -3874,6 +3925,7 @@ impl RecordBody {
             dim_style: None,
             block: None,
             mleader_style: None,
+            mleader_sizes: crate::mleader::Sizes::default(),
             dropped: self.has_dropped_properties || true_colour_dropped,
             paper: self.paper,
         }

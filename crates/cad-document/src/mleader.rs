@@ -32,6 +32,11 @@ pub struct MLeaderStyle {
     pub block: Option<String>,
     /// The scale a new multileader's block note is placed at. Positive.
     pub block_scale: f64,
+    /// What every size here is multiplied by when it is drawn, as a
+    /// dimension style's scale does (#640): a style made for paper reads on
+    /// a drawing at 1:10 with a scale of 10. Positive; 1 by default. What
+    /// lays a multileader out reads the style through [`Self::scaled`].
+    pub scale: f64,
 }
 
 /// Why a multileader style cannot be as given.
@@ -68,6 +73,32 @@ impl MLeaderStyle {
             text_height: 2.5,
             block: None,
             block_scale: 1.0,
+            scale: 1.0,
+        }
+    }
+
+    /// The style as a multileader is drawn by it: every size multiplied by
+    /// its scale, and the scale 1.
+    #[must_use]
+    pub fn scaled(&self) -> Self {
+        let k = self.scale;
+        Self {
+            arrow_size: self.arrow_size * k,
+            landing_gap: self.landing_gap * k,
+            dogleg_length: self.dogleg_length * k,
+            text_height: self.text_height * k,
+            block_scale: self.block_scale * k,
+            scale: 1.0,
+            ..self.clone()
+        }
+    }
+
+    /// The same style under another name.
+    #[must_use]
+    pub fn renamed(&self, name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            ..self.clone()
         }
     }
 
@@ -89,6 +120,7 @@ impl MLeaderStyle {
         not_negative(self.landing_gap, "landing gap")?;
         not_negative(self.dogleg_length, "dogleg length")?;
         positive(self.block_scale, "block scale")?;
+        positive(self.scale, "overall scale")?;
         Ok(())
     }
 }
@@ -337,8 +369,10 @@ impl MLeaderEntity {
     /// an arrowhead at its tip, the dogleg, and the note — a text past the
     /// gap, its middle on the dogleg's line, or a block from `tables`, the
     /// middle of its nearer side at the dogleg's end, as other programs
-    /// place one.
+    /// place one. Every size is the style's at its scale; a block's scale is
+    /// the multileader's own.
     pub fn layout(&self, style: &MLeaderStyle, tables: Tables<'_>) -> MLeaderLayout {
+        let style = &style.scaled();
         let mut lines = Vec::new();
         let mut arrowheads = Vec::new();
         for leader in &self.leaders {
