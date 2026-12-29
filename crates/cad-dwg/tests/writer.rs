@@ -148,6 +148,7 @@ const READER_LOSSES: &[(&str, &str)] = &[
     // overrides the constant width (43) it also writes; LibreDWG reads
     // the constant width from our file.
     ("wide-polylines", "Polyline("),
+    ("dropped-formatting", "_ARCHTICK"),
     ("multileaders", "_ARCHTICK"),
     ("multileader-scales", "_ARCHTICK"),
     ("ordinate-dimensions", "_ARCHTICK"),

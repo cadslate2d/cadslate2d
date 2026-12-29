@@ -4134,6 +4134,151 @@ fn a_fill_behind_a_dimensions_or_a_multileaders_text_is_reported() {
     assert_eq!(export(&again.drawing), text, "export → import → export");
 }
 
+/// #646: what makes the drawing look otherwise than it did is said, thing by
+/// thing — and what does not is not: a transparency that hides nothing, a
+/// line spacing of 1, extension lines at 90°.
+#[test]
+fn formatting_the_drawing_does_not_hold_is_reported() {
+    let import = load("valid", "ezdxf-r2010-dropped-formatting.dxf").unwrap();
+    let report = &import.report;
+    let unsupported: Vec<(&str, usize)> = report
+        .unsupported
+        .iter()
+        .map(|(key, count)| (key.as_str(), *count))
+        .collect();
+    assert_eq!(
+        unsupported,
+        [
+            ("(DIMENSION text background)", 1),
+            ("(DIMENSION with oblique extension lines)", 1),
+            ("(DIMENSION with style overrides)", 1),
+            ("(MTEXT background)", 1),
+            ("(MTEXT line spacing)", 1),
+            // An arrowhead's block, which the dimensions are drawn without.
+            ("SOLID", 1),
+        ]
+    );
+    assert_eq!(
+        report.with_dropped_properties, 1,
+        "the one half transparent"
+    );
+    assert_eq!((report.dimensions, report.texts, report.lines), (5, 3, 3));
+    let back = cad_dxf::import(export(&import.drawing).as_bytes()).unwrap();
+    assert!(!back.report.has_unsupported_content());
+}
+
+/// The groups of an entity that are known, by its kind, besides those any
+/// entity has: read, reported when they say something the drawing does not
+/// hold, or passed over because they say nothing more than the others do.
+/// Not here are the kinds a module of their own walks group by group.
+const KNOWN_GROUPS: &[(&str, &[i32])] = &[
+    ("", &[5, 6, 8, 48, 60, 62, 67, 100, 102, 330, 370, 420, 440]),
+    ("ARC", &[10, 20, 30, 40, 50, 51]),
+    // 74 the vertical justification; 280 the version.
+    (
+        "ATTDEF",
+        &[
+            1, 2, 3, 7, 10, 11, 20, 21, 30, 31, 40, 41, 50, 51, 70, 71, 72, 74, 280,
+        ],
+    ),
+    (
+        "ATTRIB",
+        &[
+            1, 2, 7, 10, 11, 20, 21, 30, 31, 40, 41, 50, 51, 70, 71, 72, 74, 280,
+        ],
+    ),
+    ("CIRCLE", &[10, 20, 30, 40]),
+    // 2 its block and 11 its text's place, both laid out again; 280 the
+    // version; 1000 to 1070 its overrides.
+    (
+        "DIMENSION",
+        &[
+            1, 2, 3, 10, 11, 13, 14, 15, 16, 20, 21, 23, 24, 25, 26, 30, 31, 33, 34, 35, 36, 42,
+            50, 52, 53, 70, 71, 280, 1000, 1001, 1002, 1004, 1040, 1070,
+        ],
+    ),
+    ("ELLIPSE", &[10, 11, 20, 21, 30, 31, 40, 41, 42]),
+    (
+        "INSERT",
+        &[2, 10, 20, 30, 41, 42, 43, 44, 45, 50, 66, 70, 71],
+    ),
+    // 72 straight or spline, 73 and 340 its note, 76 the count of vertices.
+    (
+        "LEADER",
+        &[3, 10, 20, 30, 40, 41, 71, 72, 73, 74, 75, 76, 340],
+    ),
+    ("LINE", &[10, 11, 20, 21, 30, 31]),
+    ("LWPOLYLINE", &[10, 20, 40, 41, 42, 43, 70, 90]),
+    // 42, 43, and 46 the size its words come to; 45 and 63 the background's
+    // scale and colour, which 90 says is there; 72 the direction it reads
+    // in; 73 whether the spacing (44) is exact.
+    (
+        "MTEXT",
+        &[
+            1, 3, 7, 10, 11, 20, 21, 30, 31, 40, 41, 42, 43, 44, 45, 46, 50, 63, 71, 72, 73, 90,
+        ],
+    ),
+    ("POINT", &[10, 20, 30]),
+    ("POLYLINE", &[10, 20, 30, 40, 41, 66, 70]),
+    ("RAY", &[10, 11, 20, 21, 30, 31]),
+    // 71 to 74 the degree and the counts of what follows.
+    (
+        "SPLINE",
+        &[10, 11, 20, 21, 30, 31, 40, 41, 70, 71, 72, 73, 74],
+    ),
+    (
+        "TEXT",
+        &[1, 7, 10, 11, 20, 21, 30, 31, 40, 41, 50, 51, 72, 73],
+    ),
+    ("VERTEX", &[10, 20, 30, 40, 41, 42, 70]),
+    ("XLINE", &[10, 11, 20, 21, 30, 31]),
+];
+
+/// The reader passes over a group it does not know, so what one says is
+/// lost without a word (#646). Every group of every entity of the fixtures
+/// is therefore one somebody has looked at: a fixture with another fails
+/// here, until the reader reads it, reports it, or it is found to say
+/// nothing, and it is put above.
+#[test]
+fn every_group_of_the_fixtures_entities_is_a_known_one() {
+    let known = |kind: &str| {
+        let of = |name: &str| KNOWN_GROUPS.iter().find(|(kind, _)| *kind == name);
+        of(kind).map(|(_, own)| (own, of("").unwrap().1))
+    };
+    let mut unknown = std::collections::BTreeMap::new();
+    let mut checked = 0;
+    for entry in fs::read_dir(fixtures("valid")).unwrap() {
+        let path = entry.unwrap().path();
+        let bytes = fs::read(&path).unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        let lines: Vec<&str> = text.lines().map(str::trim).collect();
+        let (mut entities, mut kind, mut embedded) = (false, "", false);
+        for pair in lines.as_chunks::<2>().0 {
+            let (code, value) = (pair[0].parse::<i32>().unwrap_or(-1), pair[1]);
+            match code {
+                0 => (kind, embedded) = (value, false),
+                2 if kind == "SECTION" => entities = matches!(value, "ENTITIES" | "BLOCKS"),
+                // A multiline text's columns or an attribute's paragraph.
+                101 => embedded = true,
+                // An object's normal, read for all (#391), and comments.
+                210 | 220 | 230 | 999 => {}
+                _ if entities && !embedded => {
+                    if let Some((own, common)) = known(kind) {
+                        checked += 1;
+                        if !own.contains(&code) && !common.contains(&code) {
+                            let name = path.file_name().unwrap().to_owned();
+                            unknown.insert((kind.to_owned(), code), name);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(checked > 5000, "{checked}");
+    assert!(unknown.is_empty(), "{unknown:#?}");
+}
+
 /// Before R2007 a style has no DIMTFILL: AutoCAD keeps it as extended data,
 /// of the style and of the dimension that overrides it.
 #[test]

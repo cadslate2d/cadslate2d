@@ -412,10 +412,13 @@ pub fn decode(
 }
 
 /// The groups every entity carries (§20.4.1): its handle, colour,
-/// lineweight, linetype scale, invisibility, and space.
+/// transparency, lineweight, linetype scale, invisibility, and space.
 fn common_groups(groups: &mut Groups, handle: u64, common: &EntityCommon) {
     groups.handle(5, handle);
     color_groups(groups, common.color, false);
+    if let Some(transparency) = common.color.transparency {
+        groups.int(440, i64::from(transparency));
+    }
     let lineweight = lineweight_code(common.lineweight);
     if lineweight != -1 {
         groups.int(370, lineweight);
