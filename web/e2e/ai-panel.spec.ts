@@ -479,6 +479,41 @@ test("a service away when the page opens signs no one out", async ({ page }) => 
   await expect(panel(page).getByTestId("ai-sign-in")).toBeVisible();
 });
 
+test("a spent sign-in link leaves the session kept from before", async ({ page }) => {
+  const service = await fakeAiService(page);
+  await openApp(page);
+  await signIn(page, service);
+
+  // The email's link opened a second time: refused, and still signed in.
+  const spent = `./?debug#ai-sign-in=${service.tokenFor("drafter@example.com")}`;
+  await page.goto("about:blank");
+  await page.goto(spent);
+  await loaded(page);
+  const error = panel(page).getByTestId("ai-error");
+  await expect(error).toContainText("That sign-in link has expired or was already used.");
+  await expect(error).toContainText("You are still signed in as drafter@example.com.");
+  await expect(page.getByTestId("ai-email")).toHaveText("drafter@example.com");
+  await expect(panel(page).getByTestId("ai-sign-in")).toHaveCount(0);
+  expect(page.url()).not.toContain("ai-sign-in");
+  await ask(page, CIRCLE);
+  await expect(panel(page).getByTestId("ai-proposal")).toContainText("Adds 1 object");
+  await expect(error).toHaveCount(0);
+
+  // And the next visit, without a link, finds it.
+  await page.reload();
+  await loaded(page);
+  await expect(page.getByTestId("ai-email")).toHaveText("drafter@example.com");
+
+  // With nothing kept, the link's refusal is over the form.
+  await page.evaluate(() => localStorage.removeItem("cadslate2d.ai.session"));
+  await page.goto("about:blank");
+  await page.goto(spent);
+  await loaded(page);
+  await expect(panel(page).getByTestId("ai-sign-in")).toBeVisible();
+  await expect(error).toContainText("That sign-in link has expired or was already used.");
+  await expect(error).not.toContainText("still signed in");
+});
+
 test("signing out and deleting the account; everything else works signed out", async ({ page }) => {
   const service = await fakeAiService(page);
   await openApp(page);

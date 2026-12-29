@@ -497,6 +497,97 @@ describe("the AI assistant (#260)", () => {
     expect(store.value).toBeUndefined();
   });
 
+  // A refusal of the link is about its token, not about the session kept.
+  describe("a link the service refuses", () => {
+    const LINK = "That sign-in link has expired.";
+    const start = async (client: FakeClient, store: SessionStore) => {
+      const assistant = new AiAssistant(new FakeHost(), client, store);
+      expect(await assistant.start("#ai-sign-in=spent&tab=ai")).toBe("#tab=ai");
+      return assistant;
+    };
+
+    test("leaves a good kept session signed in, and says so", async () => {
+      const { store } = await signedIn();
+      const kept = store.value;
+      const assistant = await start(new FakeClient(), store);
+      const error = {
+        kind: "invalid",
+        message: `${LINK} You are still signed in as me@example.com.`,
+      };
+      expect(assistant.getSnapshot()).toMatchObject({
+        status: "signed-in",
+        email: "me@example.com",
+        allowance: { remaining: 100 },
+        busy: false,
+        error,
+      });
+      expect(store.value).toBe(kept);
+      // Coming back to the window does not take the news away; asking does.
+      await assistant.refresh();
+      expect(assistant.getSnapshot()).toMatchObject({ status: "signed-in", error });
+      await assistant.ask("a circle");
+      expect(assistant.getSnapshot().proposal).toBeDefined();
+      expect(assistant.getSnapshot().error).toBeUndefined();
+    });
+
+    test("with a kept session refused too, or expired, signs out with the link's error", async () => {
+      const sessions = [
+        { session: "over", email: "me@example.com", expiresAt: "2999-01-01T00:00:00Z" },
+        { session: "s1", email: "me@example.com", expiresAt: "2000-01-01T00:00:00Z" },
+      ];
+      for (const session of sessions) {
+        const store = new MemoryStore();
+        store.value = JSON.stringify(session);
+        const client = new FakeClient();
+        const checked: string[] = [];
+        const account = client.account.bind(client);
+        client.account = (asked) => {
+          checked.push(asked);
+          return account(asked);
+        };
+        const assistant = await start(client, store);
+        expect(checked).toEqual(session.session === "over" ? ["over"] : []);
+        expect(assistant.getSnapshot()).toMatchObject({
+          status: "signed-out",
+          email: undefined,
+          busy: false,
+          error: { kind: "signed-out", message: LINK },
+        });
+        expect(store.value).toBeUndefined();
+      }
+    });
+
+    test("with no kept session, signs out with the link's error", async () => {
+      const store = new MemoryStore();
+      const assistant = await start(new FakeClient(), store);
+      expect(assistant.getSnapshot()).toMatchObject({
+        status: "signed-out",
+        busy: false,
+        error: { kind: "signed-out", message: LINK },
+      });
+      expect(store.value).toBeUndefined();
+    });
+
+    test("with the service away before the kept session is checked, keeps it to ask again", async () => {
+      const { store } = await signedIn();
+      const kept = store.value;
+      const client = new FakeClient();
+      const account = client.account.bind(client);
+      client.account = () => Promise.reject(new AiError("offline", "Not reached."));
+      const assistant = await start(client, store);
+      expect(assistant.getSnapshot()).toMatchObject({
+        status: "unreached",
+        email: "me@example.com",
+        busy: false,
+        error: { kind: "offline", message: `${LINK} Not reached.` },
+      });
+      expect(store.value).toBe(kept);
+      client.account = account;
+      await assistant.refresh();
+      expect(assistant.getSnapshot()).toMatchObject({ status: "signed-in", error: undefined });
+    });
+  });
+
   test("asks for a link and waits for the email", async () => {
     const client = new FakeClient();
     const assistant = new AiAssistant(new FakeHost(), client, new MemoryStore());
