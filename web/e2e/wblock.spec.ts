@@ -64,6 +64,25 @@ test("WBLOCK writes a selection as a file and INSERT ~ brings it into another dr
   expect(group(tableRow(file.text, "LAYER", "FRAME"), 62)).toBe("3");
 });
 
+test("INSERT ~ with a file that is no drawing says why, and the command line goes on", async ({
+  page,
+}) => {
+  await openApp(page);
+  await chooseFile(page, () => enter(page, "INSERT", "~"), {
+    name: "bad.dxf",
+    mimeType: "application/dxf",
+    buffer: Buffer.from("not a drawing"),
+  });
+  await expect(
+    logLines(page).filter({ hasText: "Cannot insert bad.dxf: line 1: expected a DXF group code." }),
+  ).toHaveCount(1);
+  await expect(prompt(page)).toHaveText("Command:");
+  await enter(page, "L", "0,0", "50,0", "");
+  await expect(prompt(page)).toHaveText("Command:");
+  const file = await downloadFrom(page, () => enter(page, "DXFOUT"));
+  expect(entities(file.text, "LINE")).toHaveLength(1);
+});
+
 test("INSERT ~ places a DWG as a block", async ({ page }) => {
   await openApp(page);
   await chooseFile(page, () => enter(page, "INSERT", "~"), {

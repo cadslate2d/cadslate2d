@@ -65,6 +65,26 @@ fn placed(h: &Harness) -> Vec<String> {
         .collect()
 }
 
+/// #584: nothing asks for the file again, so the command does not go on
+/// waiting for one.
+#[test]
+fn insert_ends_when_its_file_is_no_drawing() {
+    let mut h = Harness::new();
+    h.enter_all(&["INSERT", "~"]);
+    assert_eq!(h.prompt(), "Choose the file to insert:");
+    h.session
+        .refuse_drawing("bad.dxf", "line 1: expected a DXF group code");
+    assert_eq!(h.prompt(), "Command:");
+    assert!(said(
+        &h,
+        "Cannot insert bad.dxf: line 1: expected a DXF group code."
+    ));
+    assert!(!h.session.drawing().can_undo());
+    // What is typed next is the next command's.
+    h.enter_all(&["L", "0,0", "10,0", ""]);
+    assert_eq!(h.entities().len(), 1);
+}
+
 #[test]
 fn insert_takes_a_file_as_a_block_with_its_rows_and_places_it() {
     let mut h = Harness::new();

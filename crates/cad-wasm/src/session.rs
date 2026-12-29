@@ -598,17 +598,16 @@ impl CadSession {
     }
 
     /// The file `INSERT ~` asked for (#222), read as `load_drawing` reads
-    /// one (#585) and handed to the command as a drawing; what the file held that the drawing cannot
-    /// goes to the log. A file that is not a drawing is said so.
+    /// one (#585) and handed to the command as a drawing; what the file
+    /// held that the drawing cannot goes to the log. A file that is not a
+    /// drawing is said so, and the command ends.
     pub fn insert_drawing(&mut self, bytes: &[u8], name: &str) -> u32 {
         let dirty = match open_drawing_file(bytes) {
             Ok((import, _)) => {
                 let messages = import.report.unsupported_line().into_iter().collect();
                 self.session.insert_drawing(import.drawing, name, messages)
             }
-            Err(error) => self
-                .session
-                .notify(format!("Cannot insert {name}: {error}.")),
+            Err(error) => self.session.refuse_drawing(name, &error),
         };
         self.report(dirty)
     }
