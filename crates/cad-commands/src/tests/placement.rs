@@ -468,30 +468,35 @@ fn arraypath_places_construction_lines_by_the_rest_or_their_base_points() {
     }
 }
 
-/// A copy of a construction line lies wholly inside no boundary, whatever
-/// the spacing.
+/// A copy of a construction line lies wholly inside no boundary: a selection
+/// with one is refused before anything more is asked, whether it was made
+/// beforehand or at the prompt.
 #[test]
-fn arraygrid_makes_no_copy_of_a_construction_line() {
+fn arraygrid_refuses_a_construction_line_at_once() {
     for (command, line) in [
         ("XLINE", ["V", "10,40", ""]),
         ("RAY", ["10,40", "10,90", ""]),
     ] {
-        for spacing in ["5", "20", "2000"] {
+        for beforehand in [true, false] {
             let mut h = Harness::new();
             h.enter_all(&["CIRCLE", "10,10", "3", command]);
             h.enter_all(&line);
-            h.enter_all(&["LINE", "0,0", "100,0", "100,60", "0,60", "C"]);
             let before = h.entities();
-            h.click_world(p(13.0, 10.0));
-            h.click_world(p(10.0, 50.0));
-            assert_eq!(h.session.selection().len(), 2);
-            h.enter_all(&["ARRAYGRID", "50,30", spacing, ""]);
+            if beforehand {
+                h.click_world(p(13.0, 10.0));
+                h.click_world(p(10.0, 50.0));
+                assert_eq!(h.session.selection().len(), 2);
+                h.enter("ARRAYGRID");
+            } else {
+                h.enter_all(&["ARRAYGRID", "ALL", ""]);
+            }
             assert_eq!(
                 h.log().last().map(String::as_str),
                 Some("A construction line has no end, so no copy of it fits inside a boundary."),
-                "{command} every {spacing}"
+                "{command}, selected beforehand: {beforehand}"
             );
             assert_eq!(h.prompt(), "Command:");
+            assert!(h.session.selection().is_empty());
             assert_eq!(h.entities(), before);
         }
     }

@@ -546,6 +546,33 @@ fn a_constraint_on_a_point_holds_the_object_named() {
     }
 }
 
+/// A grid of a construction line is refused with ARRAYGRID's reason, though
+/// the command ends before the answers the intent has for it.
+#[test]
+fn a_grid_of_a_construction_line_is_refused_with_its_reason() {
+    let mut h = Harness::new();
+    h.enter_all(&["RECTANG", "0,0", "100,60", "CIRCLE", "10,10", "3"]);
+    h.enter_all(&["XLINE", "V", "10,40", ""]);
+    let ids = h.ids();
+    let before = h.session.drawing().revision();
+    let outcome = h.session.run_intent(&document(&format!(
+        r#"{{"op": "grid_array", "targets": [{}, {}], "inside": [50, 30], "column_spacing": 20}}"#,
+        ids[1].raw(),
+        ids[2].raw()
+    )));
+    assert_eq!(
+        outcome,
+        Err(RunError::Refused {
+            operation: 0,
+            command: "ARRAYGRID",
+            reason: "A construction line has no end, so no copy of it fits inside a boundary."
+                .to_owned(),
+        })
+    );
+    assert_eq!(h.prompt(), "Command:");
+    assert_eq!(h.session.drawing().revision(), before);
+}
+
 /// #593: what a click would not find — on a layer that is off — an ID does
 /// not reach either.
 #[test]

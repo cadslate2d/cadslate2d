@@ -657,6 +657,17 @@ impl ArrayGridCommand {
     fn adopt(&mut self, ctx: &mut CommandContext<'_>) -> Step {
         match adopt_selection(ctx) {
             Some(edit) => {
+                let mut entities = edit
+                    .sources()
+                    .iter()
+                    .filter_map(|id| ctx.drawing.entity(*id));
+                if entities.any(Entity::is_unbounded) {
+                    ctx.message(
+                        "A construction line has no end, so no copy of it fits inside a boundary.",
+                    );
+                    ctx.selection.clear();
+                    return Step::Finished;
+                }
                 self.sources = edit.sources().to_vec();
                 self.state = GridState::Inside;
                 Step::Continue
@@ -735,14 +746,7 @@ impl ArrayGridCommand {
 
     fn commit(&self, up: f64, ctx: &mut CommandContext<'_>) -> Step {
         let entities = self.sources.iter().filter_map(|id| ctx.drawing.entity(*id));
-        let endless = entities.clone().any(Entity::is_unbounded);
-        let bounds = extent_of(ctx.drawing, entities);
-        if endless {
-            ctx.message("A construction line has no end, so no copy of it fits inside a boundary.");
-            ctx.selection.clear();
-            return Step::Finished;
-        }
-        let Some(bounds) = bounds else {
+        let Some(bounds) = extent_of(ctx.drawing, entities) else {
             return Step::Finished;
         };
         let offsets = match self.offsets(bounds, self.column_spacing, up) {
