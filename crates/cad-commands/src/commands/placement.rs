@@ -20,7 +20,7 @@ use cad_input::{ExpectedInput, InputKind, Keyword};
 
 use super::constrain::edge_at;
 use super::hatch::{candidates_without, region_at, rings_of};
-use super::modify::{SELECT_OBJECTS, adopt_selection, selection_expected};
+use super::modify::{SELECT_OBJECTS, adopt_selection, extent_of, placing_box, selection_expected};
 use super::points::{from_end_nearest, path_of};
 use crate::{Command, CommandContext, CommandInput, OverlayItem, Prompt, Step};
 
@@ -374,7 +374,7 @@ impl Command for ConcentricCommand {
 // ── ARRAYPATH and ARRAYGRID ──
 
 /// The point a selection is placed by: a lone circle's or arc's centre, a
-/// lone point's place, otherwise the middle of its bounds.
+/// lone point's place, otherwise the middle of the box it is placed by.
 fn reference_point(ctx: &CommandContext<'_>, sources: &[EntityId]) -> Option<Point2> {
     if let [id] = sources {
         match ctx.drawing.entity(*id)? {
@@ -384,15 +384,8 @@ fn reference_point(ctx: &CommandContext<'_>, sources: &[EntityId]) -> Option<Poi
             _ => {}
         }
     }
-    bounds_of(ctx, sources).map(|bounds| bounds.center())
-}
-
-fn bounds_of(ctx: &CommandContext<'_>, sources: &[EntityId]) -> Option<Aabb> {
-    sources
-        .iter()
-        .filter_map(|id| ctx.drawing.entity(*id))
-        .map(|entity| ctx.drawing.bounds_of(entity))
-        .reduce(|a, b| a.union(&b))
+    let entities = sources.iter().filter_map(|id| ctx.drawing.entity(*id));
+    placing_box(ctx.drawing, entities).map(|placing| placing.center())
 }
 
 /// A whole number of items, from `least` to the limit.
@@ -664,6 +657,17 @@ impl ArrayGridCommand {
     fn adopt(&mut self, ctx: &mut CommandContext<'_>) -> Step {
         match adopt_selection(ctx) {
             Some(edit) => {
+                let mut entities = edit
+                    .sources()
+                    .iter()
+                    .filter_map(|id| ctx.drawing.entity(*id));
+                if entities.any(Entity::is_unbounded) {
+                    ctx.message(
+                        "A construction line has no end, so no copy of it fits inside a boundary.",
+                    );
+                    ctx.selection.clear();
+                    return Step::Finished;
+                }
                 self.sources = edit.sources().to_vec();
                 self.state = GridState::Inside;
                 Step::Continue
@@ -741,7 +745,8 @@ impl ArrayGridCommand {
     }
 
     fn commit(&self, up: f64, ctx: &mut CommandContext<'_>) -> Step {
-        let Some(bounds) = bounds_of(ctx, &self.sources) else {
+        let entities = self.sources.iter().filter_map(|id| ctx.drawing.entity(*id));
+        let Some(bounds) = extent_of(ctx.drawing, entities) else {
             return Step::Finished;
         };
         let offsets = match self.offsets(bounds, self.column_spacing, up) {

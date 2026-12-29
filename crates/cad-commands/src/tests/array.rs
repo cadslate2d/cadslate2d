@@ -435,6 +435,102 @@ fn a_fill_clicked_at_no_angle_is_refused_and_not_previewed() {
     }
 }
 
+/// An xline and a ray, neither with its base point level with what the tests
+/// draw beside it, and that base point.
+const CONSTRUCTION: [(&str, [&str; 3], Point2); 2] = [
+    ("XLINE", ["V", "5,40", ""], Point2::new(5.0, 40.0)),
+    ("RAY", ["5,40", "5,90", ""], Point2::new(5.0, 40.0)),
+];
+
+/// The copies ARRAY makes of everything drawn, each the one previewed at
+/// `at`, where the last number asked for is clicked.
+fn arrayed_as_previewed(h: &mut Harness, inputs: &[&str], at: Point2) -> Vec<Entity> {
+    let sources = h.ids();
+    h.enter_all(&["ARRAY", "ALL", ""]);
+    h.enter_all(inputs);
+    h.move_to_world(at);
+    let preview = previewed(h);
+    h.click_world(at);
+    assert_eq!(h.prompt(), "Command:");
+    let made: Vec<Entity> = copies(h, &sources).into_iter().map(|(_, e)| e).collect();
+    assert_eq!(made, expected_copies(h, &sources, &preview), "as previewed");
+    made
+}
+
+/// A construction line has no bounds, so it is no part of the corner the
+/// spacings are measured from: that is the rest of the selection's.
+#[test]
+fn a_spacing_clicked_with_a_construction_line_is_measured_from_the_rest() {
+    for (command, line, _) in CONSTRUCTION {
+        let mut h = Harness::new();
+        h.enter_all(&["L", "0,0", "10,0", "", command]);
+        h.enter_all(&line);
+        let drawn = h.entities();
+        let moved = |by: Vec2| drawn.iter().map(|e| e.translated(by)).collect::<Vec<_>>();
+        let made = arrayed_as_previewed(&mut h, &["R", "2", "1"], p(0.0, 20.0));
+        assert_eq!(made, moved(Vec2::new(0.0, 20.0)), "{command}: rows");
+        h.undo();
+        let made = arrayed_as_previewed(&mut h, &["R", "1", "2"], p(-30.0, 20.0));
+        assert_eq!(made, moved(Vec2::new(-30.0, 0.0)), "{command}: columns");
+    }
+}
+
+/// Construction lines alone go by their base points: the lower left of
+/// several's.
+#[test]
+fn a_spacing_clicked_for_construction_lines_alone_is_measured_from_their_base_points() {
+    for (command, line, base) in CONSTRUCTION {
+        let mut h = Harness::new();
+        h.enter(command);
+        h.enter_all(&line);
+        let drawn = h.entities()[0].clone();
+        let up = Vec2::new(0.0, -25.0);
+        let made = arrayed_as_previewed(&mut h, &["R", "2", "1"], base + up);
+        assert_eq!(made, vec![drawn.translated(up)], "{command}: rows");
+        h.undo();
+        let across = Vec2::new(30.0, 0.0);
+        let made = arrayed_as_previewed(&mut h, &["R", "1", "2"], base + across);
+        assert_eq!(made, vec![drawn.translated(across)], "{command}: columns");
+    }
+    let mut h = Harness::new();
+    h.enter_all(&["XLINE", "V", "5,40", "", "RAY", "20,10", "30,10", ""]);
+    let drawn = h.entities();
+    let made = arrayed_as_previewed(&mut h, &["R", "2", "1"], p(5.0, 60.0));
+    let up = Vec2::new(0.0, 50.0);
+    assert_eq!(
+        made,
+        drawn.iter().map(|e| e.translated(up)).collect::<Vec<_>>()
+    );
+}
+
+/// An array kept upright is placed by the centre of what has bounds, or of
+/// the base points where nothing has.
+#[test]
+fn an_upright_polar_array_of_construction_lines_is_placed_by_the_rest_or_their_base_points() {
+    for (command, line, base) in CONSTRUCTION {
+        for alone in [false, true] {
+            let mut h = Harness::new();
+            if !alone {
+                h.enter_all(&["L", "0,0", "10,0", ""]);
+            }
+            h.enter(command);
+            h.enter_all(&line);
+            let drawn = h.entities();
+            let reference = if alone { base } else { p(5.0, 0.0) };
+            // Two items a quarter turn apart about (-45, 0).
+            let center = p(-45.0, 0.0);
+            let sources = h.ids();
+            h.enter_all(&["ARRAY", "ALL", "", "P", "-45,0", "2", "90", "N"]);
+            let made: Vec<Entity> = copies(&h, &sources).into_iter().map(|(_, e)| e).collect();
+            let by = Transform::rotation(center, 90.0).apply(reference) - reference;
+            assert_eq!(made.len(), drawn.len());
+            for (made, source) in made.iter().zip(&drawn) {
+                assert_eq!(made, &source.translated(by), "{command}, alone: {alone}");
+            }
+        }
+    }
+}
+
 #[test]
 fn counts_spacings_and_fills_are_checked_and_an_array_of_one_is_nothing() {
     let mut h = Harness::with_entities([LineEntity::new(p(0.0, 0.0), p(10.0, 0.0)).into()]);

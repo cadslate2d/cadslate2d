@@ -431,6 +431,77 @@ fn arraypath_by_spacing_from_the_end_picked_and_round_a_circle() {
     assert!(h.session.drawing().constraints().is_empty());
 }
 
+/// A construction line has no bounds: a selection with one is placed on the
+/// path by the middle of the rest, and construction lines alone by their
+/// base points.
+#[test]
+fn arraypath_places_construction_lines_by_the_rest_or_their_base_points() {
+    for (command, line) in [
+        ("XLINE", ["V", "-50,40", ""]),
+        ("RAY", ["-50,40", "-50,90", ""]),
+    ] {
+        for alone in [false, true] {
+            let mut h = Harness::new();
+            if !alone {
+                h.enter_all(&["LINE", "-60,-50", "-40,-50", ""]);
+            }
+            h.enter(command);
+            h.enter_all(&line);
+            let drawn = h.entities();
+            h.enter_all(&["LINE", "0,0", "100,0", ""]);
+            h.click_world(p(-50.0, 60.0));
+            if !alone {
+                h.click_world(p(-55.0, -50.0));
+            }
+            h.enter("ARRAYPATH");
+            h.click_world(p(10.0, 0.0));
+            h.enter("2");
+            let reference = p(-50.0, if alone { 40.0 } else { -50.0 });
+            let mut made = h.entities();
+            made.remove(drawn.len());
+            let expected: Vec<Entity> = [p(0.0, 0.0), p(100.0, 0.0)]
+                .iter()
+                .flat_map(|at| drawn.iter().map(move |e| e.translated(*at - reference)))
+                .collect();
+            assert_eq!(made, expected, "{command}, alone: {alone}");
+        }
+    }
+}
+
+/// A copy of a construction line lies wholly inside no boundary: a selection
+/// with one is refused before anything more is asked, whether it was made
+/// beforehand or at the prompt.
+#[test]
+fn arraygrid_refuses_a_construction_line_at_once() {
+    for (command, line) in [
+        ("XLINE", ["V", "10,40", ""]),
+        ("RAY", ["10,40", "10,90", ""]),
+    ] {
+        for beforehand in [true, false] {
+            let mut h = Harness::new();
+            h.enter_all(&["CIRCLE", "10,10", "3", command]);
+            h.enter_all(&line);
+            let before = h.entities();
+            if beforehand {
+                h.click_world(p(13.0, 10.0));
+                h.click_world(p(10.0, 50.0));
+                assert_eq!(h.session.selection().len(), 2);
+                h.enter("ARRAYGRID");
+            } else {
+                h.enter_all(&["ARRAYGRID", "ALL", ""]);
+            }
+            assert_eq!(
+                h.log().last().map(String::as_str),
+                Some("A construction line has no end, so no copy of it fits inside a boundary."),
+                "{command}, selected beforehand: {beforehand}"
+            );
+            assert_eq!(h.prompt(), "Command:");
+            assert!(h.session.selection().is_empty());
+            assert_eq!(h.entities(), before);
+        }
+    }
+}
+
 #[test]
 fn arraygrid_fills_a_boundary_but_its_islands() {
     let mut h = Harness::new();

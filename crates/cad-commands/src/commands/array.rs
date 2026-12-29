@@ -11,7 +11,7 @@ use cad_geometry::Transform;
 use cad_input::{ExpectedInput, InputKind, Keyword};
 
 use super::ltscale::display;
-use super::modify::{SELECT_OBJECTS, adopt_selection, selection_expected};
+use super::modify::{SELECT_OBJECTS, adopt_selection, placing_box, selection_expected};
 use super::placement::ITEM_LIMIT;
 use crate::command::angle_degrees;
 use crate::{Command, CommandContext, CommandInput, OverlayItem, Prompt, Step, TransientEdit};
@@ -113,8 +113,8 @@ enum State {
 pub(crate) struct ArrayCommand {
     state: State,
     edit: TransientEdit,
-    /// The selection's bounds, for the preview's spacings and the polar
-    /// array's reference point.
+    /// The box the selection is placed by ([`placing_box`]): its corner for
+    /// the spacings, its centre for the polar array's reference point.
     bounds: Aabb,
     kind: Kind,
     rectangular: Rectangular,
@@ -147,13 +147,11 @@ impl ArrayCommand {
     fn adopt(&mut self, ctx: &mut CommandContext<'_>) -> Step {
         match adopt_selection(ctx) {
             Some(edit) => {
-                self.bounds = edit
+                let entities = edit
                     .sources()
                     .iter()
-                    .filter_map(|id| ctx.drawing.entity(*id))
-                    .map(|entity| ctx.drawing.bounds_of(entity))
-                    .reduce(|a, b| a.union(&b))
-                    .unwrap_or(self.bounds);
+                    .filter_map(|id| ctx.drawing.entity(*id));
+                self.bounds = placing_box(ctx.drawing, entities).unwrap_or(self.bounds);
                 self.polar.reference = self.bounds.center();
                 self.edit = edit;
                 self.state = State::Kind;

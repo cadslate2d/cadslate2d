@@ -5,7 +5,8 @@
 //! crossing boxes work the same at the idle prompt and at `Select objects:` —
 //! so these state machines only say when they want one.
 
-use cad_core::EntityId;
+use cad_core::{Aabb, EntityId};
+use cad_document::{Drawing, Entity};
 use cad_input::{ExpectedInput, InputKind};
 
 use crate::{Command, CommandContext, CommandInput, Prompt, Step, TransientEdit};
@@ -32,6 +33,36 @@ pub(super) fn adopt_selection(ctx: &mut CommandContext<'_>) -> Option<TransientE
         return None;
     }
     Some(edit)
+}
+
+/// The box of those of `entities` that have bounds, or `None` when none has:
+/// a construction line answers for its bounds with a stand-in a million units
+/// long (ADR-0031), which is not where it is.
+pub(super) fn extent_of<'a>(
+    drawing: &Drawing,
+    entities: impl IntoIterator<Item = &'a Entity>,
+) -> Option<Aabb> {
+    entities
+        .into_iter()
+        .filter(|entity| !entity.is_unbounded())
+        .map(|entity| drawing.bounds_of(entity))
+        .reduce(|a, b| a.union(&b))
+}
+
+/// The box `entities` are placed by, its corner or its centre: that of those
+/// with bounds, or where none has, of the construction lines' base points.
+/// `None` only for no entities.
+pub(super) fn placing_box<'a>(
+    drawing: &Drawing,
+    entities: impl IntoIterator<Item = &'a Entity> + Clone,
+) -> Option<Aabb> {
+    extent_of(drawing, entities.clone()).or_else(|| {
+        entities
+            .into_iter()
+            .filter_map(Entity::construction)
+            .map(|(base, ..)| Aabb::from_points(base, base))
+            .reduce(|a, b| a.union(&b))
+    })
 }
 
 // ── ERASE ──
