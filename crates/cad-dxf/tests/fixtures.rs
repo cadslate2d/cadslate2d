@@ -1323,6 +1323,39 @@ fn leaders_from_another_writer_take_their_notes_and_round_trip() {
     assert_eq!(export(&back.drawing), text, "stable on the second pass");
 }
 
+/// #643: a dimension whose text is one space has none, and does not show the
+/// value its drafter took out; it is written back as it was. One that says
+/// `<>` shows the value.
+#[test]
+fn a_dimension_whose_text_was_suppressed_shows_no_value() {
+    let shown = |import: &Import| -> Vec<(String, Option<String>)> {
+        let drawing = &import.drawing;
+        drawing
+            .shown()
+            .filter_map(|(_, entity)| match entity {
+                Entity::Dimension(dimension) => Some((
+                    dimension.content(drawing.tables().dim_style(dimension.style)),
+                    dimension.text_override.clone(),
+                )),
+                _ => None,
+            })
+            .collect()
+    };
+    let import = load("valid", "ezdxf-r2010-suppressed-dimension-text.dxf").unwrap();
+    let read = shown(&import);
+    let none = (String::new(), Some(" ".to_owned()));
+    assert_eq!(read[..3], [none.clone(), none.clone(), none]);
+    // The style measures in centimetres (DIMLFAC 100).
+    assert_eq!(read[3], ("10000.00".to_owned(), None));
+    assert_eq!(import.report.formatting_dropped, 0);
+    let text = export(&import.drawing);
+    // Of their four blocks, only that of the one that says its value holds
+    // a text.
+    assert_eq!(text.matches("\nTEXT\n").count(), 1);
+    let back = cad_dxf::import(text.as_bytes()).unwrap();
+    assert_eq!(shown(&back), read);
+}
+
 /// #204: a polyline's constant width from another writer — an
 /// LWPOLYLINE's (43), a POLYLINE's defaults (40, 41), VERTEX widths that
 /// all agree — is read as the width; one that varies along the polyline
@@ -2659,7 +2692,7 @@ fn a_dimension_style_scale_from_another_writer_scales_its_sizes() {
         })
         .expect("the dimension");
     let layout = dimension.layout(drawing.tables().dim_style(dimension.style));
-    assert_eq!(layout.text.height, 10.0);
+    assert_eq!(layout.text.unwrap().height, 10.0);
     assert!(
         (layout.value - 1200.0).abs() < 1e-9,
         "the value is not scaled"
@@ -2695,11 +2728,8 @@ fn a_dimension_style_linear_factor_from_another_writer_scales_the_value_shown() 
         })
         .expect("the dimension");
     let layout = dimension.layout(drawing.tables().dim_style(dimension.style));
-    assert!(
-        layout.text.content.starts_with("30"),
-        "{}",
-        layout.text.content
-    );
+    let shown = layout.text.unwrap().content;
+    assert!(shown.starts_with("30"), "{shown}");
     let text = export(drawing);
     assert!(text.contains("144\n0.5\n"), "DIMLFAC written as group 144");
     let back = cad_dxf::import(text.as_bytes()).unwrap();

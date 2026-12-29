@@ -61,7 +61,7 @@ impl Entity {
                 Ok(lines
                     .chain(arcs)
                     .chain(arrowheads)
-                    .chain(std::iter::once(Entity::from(layout.text)))
+                    .chain(layout.text.map(Entity::from))
                     .map(|part| (part, properties))
                     .collect())
             }

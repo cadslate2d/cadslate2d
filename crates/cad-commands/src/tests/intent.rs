@@ -746,7 +746,7 @@ fn dim_scale_draws_the_dimensions_that_follow_legibly() {
         })
         .unwrap();
     let layout = dimension.layout(drawing.tables().dim_style(dimension.style));
-    assert_eq!(layout.text.height, 10.0);
+    assert_eq!(layout.text.as_ref().unwrap().height, 10.0);
     assert!((layout.value - 1200.0).abs() < 1e-9);
 }
 
@@ -1424,7 +1424,10 @@ fn a_detail_view_by_intent_is_drawn_at_its_ratio() {
     });
     assert!((line.unwrap() - 60.0).abs() < 1e-9);
     let shown = drawing.entities().find_map(|(_, e)| match e {
-        Entity::Dimension(d) => Some(d.layout(drawing.tables().dim_style(d.style)).text.content),
+        Entity::Dimension(d) => d
+            .layout(drawing.tables().dim_style(d.style))
+            .text
+            .map(|text| text.content),
         _ => None,
     });
     assert!(shown.unwrap().starts_with("10.00"));
@@ -1479,9 +1482,10 @@ fn a_detail_view_is_at_its_ratio_in_any_unit() {
         let shown = drawing
             .entities()
             .find_map(|(_, e)| match e {
-                Entity::Dimension(d) => {
-                    Some(d.layout(drawing.tables().dim_style(d.style)).text.content)
-                }
+                Entity::Dimension(d) => d
+                    .layout(drawing.tables().dim_style(d.style))
+                    .text
+                    .map(|text| text.content),
                 _ => None,
             })
             .unwrap();

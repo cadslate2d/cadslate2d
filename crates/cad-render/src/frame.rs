@@ -805,7 +805,9 @@ pub fn walk_entity(entity: &Entity, tables: Tables<'_>, sink: &mut impl Geometry
             for arc in &layout.arcs {
                 sink.arc(arc, 0.0, true);
             }
-            walk_strokes(sink, layout.text.strokes());
+            if let Some(text) = &layout.text {
+                walk_strokes(sink, text.strokes());
+            }
         }
         // A construction line has no bounds to draw within: the overlay
         // draws it clipped to the view, the page clipped to the sheet

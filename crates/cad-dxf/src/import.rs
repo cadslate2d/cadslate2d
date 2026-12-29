@@ -1926,7 +1926,8 @@ impl<'a> Reader<'a> {
             self.report.count_unsupported(INVALID);
             return Ok(());
         };
-        let (words, dropped) = plain_mtext(body.text.as_deref().unwrap_or(""));
+        let text = body.text.as_deref().unwrap_or("");
+        let (words, dropped) = plain_mtext(text);
         let lines: Vec<&str> = words
             .lines()
             .map(str::trim)
@@ -1939,16 +1940,17 @@ impl<'a> Reader<'a> {
         if dropped || split {
             self.report.formatting_dropped += 1;
         }
-        if !words.is_empty() && words != "<>" {
+        // No text of its own is the value's; one of nothing but spaces is
+        // no text, written so to take the value out (#643).
+        if words.is_empty() && !text.is_empty() {
+            dimension.text_override = Some(DimensionEntity::NO_TEXT.to_owned());
+        } else if !words.is_empty() && words != "<>" {
             dimension.text_override = Some(words);
         }
         if let Some(turn) = body.text_rotation
             && turn != 0.0
         {
-            let on_its_own = dimension
-                .layout(&DimStyle::named(DimStyle::STANDARD))
-                .text
-                .rotation;
+            let (_, on_its_own) = dimension.text_place(&DimStyle::named(DimStyle::STANDARD));
             dimension.text_angle = Some(on_its_own + turn.to_radians());
         }
         if dimension.check().is_err() {
@@ -4430,6 +4432,10 @@ mod tests {
         assert_eq!(shown("{\\H2;BIG} <>"), ("BIG 100.00".to_owned(), 1));
         assert_eq!(shown("a \\\\ b"), ("a \\ b".to_owned(), 0));
         assert_eq!(shown("<>"), ("100.00".to_owned(), 0));
+        // #643: nothing but spaces is no text; nothing at all is the value.
+        assert_eq!(shown(" "), (String::new(), 0));
+        assert_eq!(shown("   "), (String::new(), 0));
+        assert_eq!(shown(""), ("100.00".to_owned(), 0));
     }
 
     const LINE_0_0_TO_10_5: [(i32, &str); 6] = [
