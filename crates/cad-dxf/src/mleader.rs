@@ -81,6 +81,8 @@ pub(crate) struct Read {
     pub style: Option<String>,
     /// Report keys for what was left out.
     pub dropped: Vec<&'static str>,
+    /// Whether the note's formatting (a height, a colour) was left out.
+    pub formatting_dropped: bool,
     /// A block note's BLOCK_RECORD handle, upper case, to be found among
     /// the file's blocks; its content holds the scale until then.
     pub block: Option<String>,
@@ -94,6 +96,7 @@ pub(crate) fn read(raw: &[(i32, String)]) -> Option<Read> {
     let number = |value: &str| value.trim().parse::<f64>().ok();
     let positive = |value| number(value).filter(|size| size.is_finite() && *size > 0.0);
     let mut dropped = Vec::new();
+    let mut formatting_dropped = false;
     let mut leaders: Vec<Vec<Point2>> = Vec::new();
     let mut landing: Option<Point2> = None;
     let mut text: Option<String> = None;
@@ -153,7 +156,9 @@ pub(crate) fn read(raw: &[(i32, String)]) -> Option<Read> {
                 has_text = flag == "1";
             }
             (304, _) if context && !root && has_text && text.is_none() => {
-                text = Some(plain_mtext(value).0);
+                let (words, dropped_here) = plain_mtext(value);
+                formatting_dropped |= dropped_here;
+                text = Some(words);
             }
             (292, flag) if context && !root => has_fill = flag == "1",
             (296, "1") if context && !root => has_block = true,
@@ -205,6 +210,7 @@ pub(crate) fn read(raw: &[(i32, String)]) -> Option<Read> {
         mleader,
         style,
         dropped,
+        formatting_dropped,
         block,
         sizes,
     })
@@ -265,6 +271,26 @@ mod tests {
 
     use super::{OWN_SIZES, Sizes};
     use crate::{export, import};
+
+    /// #647: formatting dropped from a multileader's note (here a height and
+    /// a colour) is counted in the import report, as an MTEXT's is, and its
+    /// words are kept.
+    #[test]
+    fn formatting_dropped_from_a_note_is_reported() {
+        let note = MLeaderEntity::new(
+            Point2::ORIGIN,
+            Point2::new(5.0, 5.0),
+            cad_document::MLeaderContent::Text("NOTE".to_owned()),
+        );
+        let text = export(&Drawing::from_entities([Entity::MLeader(note)]));
+        let formatted = text.replacen("\nNOTE\n", "\n{\\H2x;\\C1;NOTE}\n", 1);
+        assert_ne!(formatted, text, "the note is in the file");
+        let back = import(formatted.as_bytes()).expect("a readable file");
+        assert_eq!(
+            back.report.formatting_dropped, 1,
+            "formatting of the note is reported as dropped"
+        );
+    }
 
     #[test]
     fn a_multileader_of_other_sizes_than_its_styles_gets_a_style_for_them() {
