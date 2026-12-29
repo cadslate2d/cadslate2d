@@ -190,6 +190,7 @@ struct UiStateDto {
     selection: SelectionSummaryDto,
     text_editor: Option<String>,
     text_editor_line: bool,
+    text_request: u32,
 }
 
 /// The last import's account: lines for the host to show (#157).
@@ -320,6 +321,7 @@ impl From<UiState> for UiStateDto {
             selection: state.selection.into(),
             text_editor: state.text_editor,
             text_editor_line: state.text_editor_line,
+            text_request: state.text_request,
         }
     }
 }

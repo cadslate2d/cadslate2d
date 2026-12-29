@@ -103,6 +103,10 @@ pub struct UiState {
     /// Whether that editor takes one line, Enter finishing it: a text's
     /// words rather than a paragraph.
     pub text_editor_line: bool,
+    /// Which request for text this is: it rises each time a command opens the
+    /// editor, and at nothing else, so the host tells a new draft from the one
+    /// being typed (#580).
+    pub text_request: u32,
 }
 
 /// One row of the Layers panel.

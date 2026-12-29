@@ -199,6 +199,8 @@ export interface UiState {
   readonly textEditor?: string;
   /** Whether that editor takes one line, Enter finishing it: a text's words. */
   readonly textEditorLine?: boolean;
+  /** Which request for text it is: another number is another draft (#580). */
+  readonly textRequest?: number;
 }
 
 /** What an import did and did not bring in, as lines for the shell. */

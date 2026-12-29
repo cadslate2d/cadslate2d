@@ -100,6 +100,8 @@ export interface UiSnapshot {
   readonly textEditor: string | undefined;
   /** Whether the editor takes one line: a text's words, Enter finishing them. */
   readonly textEditorLine: boolean;
+  /** Which request for text it is: another number is another draft. */
+  readonly textRequest: number;
 }
 
 const NO_SELECTION: SelectionSummary = {
@@ -158,6 +160,7 @@ const INITIAL: UiSnapshot = {
   selection: NO_SELECTION,
   textEditor: undefined,
   textEditorLine: false,
+  textRequest: 0,
 };
 
 export class UiStore {
@@ -268,6 +271,7 @@ export class UiStore {
       selection: state.selection,
       textEditor: state.textEditor,
       textEditorLine: state.textEditorLine ?? false,
+      textRequest: state.textRequest ?? 0,
     };
     this.#listeners.forEach((listener) => listener());
   }

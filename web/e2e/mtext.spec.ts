@@ -79,4 +79,48 @@ test.describe("MTEXT", () => {
     expect(file.text).not.toContain("three");
     expect(file.text).not.toContain("changed");
   });
+
+  // A line logged while the editor is open used to start the draft again (#580).
+  test("a draft stays while an aid is toggled; the next request starts afresh", async ({
+    page,
+  }) => {
+    const canvas = await openApp(page);
+    const ortho = page
+      .getByRole("contentinfo", { name: "Status bar" })
+      .getByRole("button", { name: "ORTHO", exact: true });
+    await enter(page, "MTEXT", "-100,40", "60,-40");
+    await field(page).pressSequentially("A long general note");
+    await ortho.click();
+    await expect(ortho).toHaveAttribute("aria-pressed", "true");
+    await expect(field(page)).toHaveValue("A long general note");
+    // Typing goes on where it was.
+    await expect(field(page)).toBeFocused();
+    await page.keyboard.type(", typed with care.");
+    await page.keyboard.press("Control+Enter");
+    await expect(logLines(page).last()).toHaveText(
+      "Enter text in the editor: A long general note, typed with care.",
+    );
+
+    await enter(page, "MTEXT", "-100,-60", "60,-90");
+    await expect(field(page)).toHaveValue("");
+    await field(page).fill("dropped");
+    await page.keyboard.press("Escape");
+    await enter(page, "MTEXT", "-100,-60", "60,-90");
+    await expect(field(page)).toHaveValue("");
+    await page.keyboard.press("Escape");
+
+    // The one-line editor of a text's words keeps its draft too.
+    await enter(page, "TEXT", "-100,60", "10", "0", "Hall");
+    await enter(page, "TEXTEDIT");
+    await clickWorld(page, canvas, -98, 65);
+    const line = editor(page).getByRole("textbox", { name: "Text", exact: true });
+    await expect(line).toHaveValue("Hall");
+    await line.fill("Great hall");
+    await ortho.click();
+    await expect(ortho).toHaveAttribute("aria-pressed", "false");
+    await expect(line).toHaveValue("Great hall");
+    await page.keyboard.press("Enter");
+    await expect(editor(page)).toHaveCount(0);
+    await expect(logLines(page).last()).toContainText("Great hall");
+  });
 });

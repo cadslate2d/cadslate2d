@@ -41,6 +41,7 @@ class FakeSource implements UiSource {
     },
     textEditor: undefined,
     textEditorLine: false,
+    textRequest: 0,
   };
   logReads = 0;
 
