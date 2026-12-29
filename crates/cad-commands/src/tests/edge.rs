@@ -5,8 +5,11 @@
 
 use std::f64::consts::PI;
 
-use cad_core::{EntityId, Point2};
-use cad_document::{ArcEntity, CircleEntity, Entity, LineEntity, PolylineEntity};
+use cad_core::{EntityId, Point2, Vec2};
+use cad_document::{
+    ArcEntity, CircleEntity, Entity, LineEntity, PolylineEntity, RayEntity, XLineEntity,
+};
+use cad_geometry::Transform;
 
 use crate::OverlayItem;
 use crate::testing::Harness;
@@ -574,6 +577,95 @@ fn extend_grows_an_arc_along_its_circle() {
     let arc = arc.arc();
     assert!(arc.start_point().distance_to(p(50.0, 0.0)) < 1e-9);
     assert!(arc.end_point().distance_to(p(-50.0, 0.0)) < 1e-9);
+}
+
+/// An xline through (100, 0), upright, and a ray up from (100, -50).
+fn upright_construction_lines() -> [Entity; 2] {
+    let up = Vec2::new(0.0, 1.0);
+    [
+        XLineEntity::new(p(100.0, 0.0), up).unwrap().into(),
+        RayEntity::new(p(100.0, -50.0), up).unwrap().into(),
+    ]
+}
+
+/// EXTEND with every object an edge, the object picked at `pick`: what is
+/// previewed, which the click then makes.
+fn extend_against_all(h: &mut Harness, pick: Point2) -> Option<Entity> {
+    h.enter_all(&["EXTEND", ""]);
+    h.move_to_world(pick);
+    let previewed = h.session.overlay().into_iter().find_map(|item| match item {
+        OverlayItem::PreviewEntity(entity) => Some(entity),
+        _ => None,
+    });
+    h.click_world(pick);
+    h.enter("");
+    previewed
+}
+
+/// #565: the extents leave construction lines out, and one beyond them is a
+/// boundary all the same when every object is an edge.
+#[test]
+fn every_object_as_an_edge_includes_construction_lines_beyond_the_extents() {
+    for construction in upright_construction_lines() {
+        let mut h = Harness::with_entities([line(0.0, 0.0, 10.0, 0.0), construction.clone()]);
+        let longer = line(0.0, 0.0, 100.0, 0.0);
+        let previewed = extend_against_all(&mut h, p(9.0, 0.0));
+        assert_eq!(previewed, Some(longer.clone()), "{construction:?}");
+        assert_eq!(h.entities()[0], longer, "{construction:?}");
+        h.undo();
+        assert_eq!(h.entities()[0], line(0.0, 0.0, 10.0, 0.0));
+
+        // An open polyline goes on as its last segment would.
+        let open = PolylineEntity::new(vec![p(0.0, 20.0), p(0.0, 0.0), p(10.0, 0.0)], false);
+        let mut h = Harness::with_entities([open.into(), construction.clone()]);
+        extend_against_all(&mut h, p(9.0, 0.0));
+        let Entity::Polyline(polyline) = &h.entities()[0] else {
+            panic!("an extended polyline is a polyline");
+        };
+        assert_eq!(polyline.vertices.last(), Some(&p(100.0, 0.0)));
+
+        // An arc goes round its circle to it: from (0, 0) up to the top of
+        // the circle about (60, 0), then on to x = 100.
+        let arc = ArcEntity::new(p(60.0, 0.0), 60.0, PI / 2.0, PI);
+        let mut h = Harness::with_entities([arc.into(), construction.clone()]);
+        extend_against_all(&mut h, p(58.0, 60.0));
+        let Entity::Arc(arc) = &h.entities()[0] else {
+            panic!("an extended arc is an arc");
+        };
+        let met = p(100.0, (60.0_f64.powi(2) - 40.0_f64.powi(2)).sqrt());
+        assert!(
+            arc.arc().start_point().distance_to(met) < 1e-9,
+            "{construction:?}"
+        );
+    }
+}
+
+/// #565: a construction line is one boundary among the others — the first
+/// met stops the extension — and only where it is and is shown.
+#[test]
+fn a_construction_line_as_an_edge_is_met_in_its_turn_where_it_is_and_if_shown() {
+    let [xline, ray] = upright_construction_lines();
+    // A nearer line comes first, and a farther one after.
+    for (x, end) in [(40.0, 40.0), (200.0, 100.0)] {
+        let mut h = Harness::with_entities([line(0.0, 0.0, 10.0, 0.0), xline.clone(), upright(x)]);
+        extend_against_all(&mut h, p(9.0, 0.0));
+        assert_eq!(h.entities()[0], line(0.0, 0.0, end, 0.0));
+    }
+    // A ray that starts above the line's way is not met.
+    let above = ray.transformed(&Transform::translation(Vec2::new(0.0, 80.0)));
+    let short = line(0.0, 0.0, 10.0, 0.0);
+    let mut h = Harness::with_entities([short.clone(), above]);
+    assert_eq!(extend_against_all(&mut h, p(9.0, 0.0)), None);
+    assert_eq!(h.entities()[0], short);
+    // Nor is one on a layer that is off.
+    let mut h = Harness::with_entities([short.clone()]);
+    h.enter_all(&["LAYER", "New", "Setting out", "Set", "Setting out", ""]);
+    h.enter_all(&["XLINE", "V", "100,0", ""]);
+    h.enter_all(&["LAYER", "Set", "0", "OFF", "Setting out", ""]);
+    assert_eq!(extend_against_all(&mut h, p(9.0, 0.0)), None);
+    h.enter_all(&["LAYER", "ON", "Setting out", ""]);
+    extend_against_all(&mut h, p(9.0, 0.0));
+    assert_eq!(h.entities()[0], line(0.0, 0.0, 100.0, 0.0));
 }
 
 /// When the extension would not meet the boundary, a message is shown and
