@@ -882,3 +882,82 @@ fn an_image_and_a_fitted_spline_in_a_block_are_named_lost() {
         assert!(!block_kinds(&back).contains(&"Image"), "{version:?}");
     }
 }
+
+/// The handles the control object under `control` lists in a file, read by
+/// acadrust from the object itself. `DwgReader::read` proves nothing of it:
+/// it finds the rows of these tables by their type.
+fn listed_by_control(dwg: Vec<u8>, version: Version, control: u64) -> Vec<u64> {
+    use acadrust::io::dwg::dwg_stream_readers::handle_reader::read_handles;
+    use acadrust::io::dwg::dwg_stream_readers::object_reader::{DwgObjectReader, tables};
+    let mut file = acadrust::DwgReader::from_stream(Cursor::new(dwg));
+    let info = file.read_file_header().unwrap();
+    let map = read_handles(&file.get_section_buffer("AcDb:Handles", &info).unwrap()).unwrap();
+    let objects = file.get_section_buffer("AcDb:AcDbObjects", &info).unwrap();
+    let version = acadrust::DxfVersion::parse(version.id()).unwrap();
+    let reader = DwgObjectReader::new(objects, version, Default::default()).unwrap();
+    // R2000's offsets are the file's, not the section's.
+    let at = usize::try_from(map[&control] - info.objects_base_offset).unwrap();
+    let (type_code, mut record) = reader.read_record_at(at).unwrap();
+    reader.read_common_non_entity_data(&mut record, type_code);
+    let read = tables::read_table_control(&mut record);
+    assert_eq!(read.entry_count as usize, read.entry_handles.len());
+    read.entry_handles
+}
+
+/// A table of more than 255 rows is listed whole by its control object, in
+/// every version: its count is a bit long, and a bit short is coded otherwise
+/// from 256 on. The rows go in as records, under names and handles of their
+/// own.
+#[test]
+fn a_table_of_more_than_255_rows_is_listed_whole_in_every_version() {
+    let drawn = cad_dxf::export_records(&Drawing::default());
+    let handle_of = |record: &cad_dxf::Record| {
+        let own = record.groups.iter().find(|(c, _)| matches!(c, 5 | 105));
+        u64::from_str_radix(&own.unwrap().1, 16).unwrap()
+    };
+    // The linetype control counts ByBlock and ByLayer apart.
+    let counted = |record: &cad_dxf::Record| {
+        !record
+            .groups
+            .iter()
+            .any(|(c, name)| *c == 2 && ["BYBLOCK", "BYLAYER"].contains(&&*name.to_uppercase()))
+    };
+    for table in ["LTYPE", "VPORT", "APPID", "DIMSTYLE"] {
+        let head = |r: &&cad_dxf::Record| r.kind == "TABLE" && r.groups[0].1 == table;
+        let control = handle_of(drawn.iter().find(head).unwrap());
+        for count in [255, 256, 300] {
+            let mut records = drawn.clone();
+            let last = records.iter().rposition(|r| r.kind == table).unwrap();
+            let own = records.iter().filter(|r| r.kind == table && counted(r));
+            let more: Vec<_> = (own.count()..count)
+                .map(|n| {
+                    let mut row = drawn[last].clone();
+                    for (code, value) in &mut row.groups {
+                        match code {
+                            2 => *value = format!("ROW{n}"),
+                            5 | 105 => *value = format!("{:X}", 0xF_0000 + n),
+                            _ => {}
+                        }
+                    }
+                    row
+                })
+                .collect();
+            records.splice(last + 1..last + 1, more);
+            let rows: Vec<u64> = records
+                .iter()
+                .filter(|r| r.kind == table && counted(r))
+                .map(handle_of)
+                .collect();
+            assert_eq!(rows.len(), count);
+            for version in VERSIONS {
+                let bytes = cad_dwg::write_records(&records, version).unwrap();
+                let listed = listed_by_control(bytes, version, control);
+                assert!(
+                    listed == rows,
+                    "{version:?} {table}: {count} rows, {} listed",
+                    listed.len()
+                );
+            }
+        }
+    }
+}
