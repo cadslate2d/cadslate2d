@@ -2163,17 +2163,21 @@ impl Session {
         let Some(active) = &self.active else {
             return Ok(Dirty::NONE);
         };
-        let from_base = active.command.base_point().map(|base| point - base);
-        let input = match (active.command.expected().kind, from_base) {
-            (InputKind::Point, _) => CommandInput::Point(point),
-            (InputKind::Distance, Some(offset)) => CommandInput::Distance(offset.length()),
-            (InputKind::Angle, Some(offset)) => CommandInput::Angle(angle_degrees(offset)),
-            (InputKind::Distance | InputKind::Angle, None) => return Err("A number is required."),
-            (InputKind::Object, _) => return Err("Pick an object with the pointer."),
-            (InputKind::Nothing | InputKind::Command | InputKind::Selection, _) => {
+        let command = &active.command;
+        let input = match command.expected().kind {
+            InputKind::Point => CommandInput::Point(point),
+            InputKind::Distance => {
+                CommandInput::Distance(command.distance_at(point).ok_or("A number is required.")?)
+            }
+            InputKind::Angle => {
+                let base = command.base_point().ok_or("A number is required.")?;
+                CommandInput::Angle(angle_degrees(point - base))
+            }
+            InputKind::Object => return Err("Pick an object with the pointer."),
+            InputKind::Nothing | InputKind::Command | InputKind::Selection => {
                 return Err("An option keyword is required.");
             }
-            (InputKind::Text, _) => return Err("Type the text and press Enter."),
+            InputKind::Text => return Err("Type the text and press Enter."),
         };
         Ok(self.feed(input))
     }
