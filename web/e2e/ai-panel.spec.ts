@@ -441,6 +441,45 @@ test("a session that expires takes its proposal off the canvas", async ({ page }
   }
 });
 
+test("a service away when the page opens signs no one out", async ({ page }) => {
+  const service = await fakeAiService(page);
+  await openApp(page);
+  await signIn(page, service);
+
+  service.down = true;
+  await page.reload();
+  await loaded(page);
+  const unreached = panel(page).getByTestId("ai-unreached");
+  await expect(unreached).toContainText("The AI service cannot be reached.");
+  await expect(unreached).toContainText("You are still signed in as drafter@example.com.");
+  await expect(panel(page).getByTestId("ai-sign-in")).toHaveCount(0);
+  await unreached.getByRole("button", { name: "Try again" }).click();
+  await expect(unreached).toContainText("The AI service cannot be reached.");
+
+  // Back at the window once it answers, the session goes on.
+  service.down = false;
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(panel(page).getByTestId("ai-allowance")).toContainText("left");
+  await expect(unreached).toHaveCount(0);
+  await ask(page, CIRCLE);
+  await expect(panel(page).getByTestId("ai-proposal")).toContainText("Adds 1 object");
+
+  // Or by the button.
+  service.down = true;
+  await page.reload();
+  await loaded(page);
+  await expect(unreached).toBeVisible();
+  service.down = false;
+  await unreached.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByTestId("ai-email")).toHaveText("drafter@example.com");
+  // Or signs out, though the service hears nothing of it.
+  service.down = true;
+  await page.reload();
+  await loaded(page);
+  await unreached.getByRole("button", { name: "Sign out" }).click();
+  await expect(panel(page).getByTestId("ai-sign-in")).toBeVisible();
+});
+
 test("signing out and deleting the account; everything else works signed out", async ({ page }) => {
   const service = await fakeAiService(page);
   await openApp(page);

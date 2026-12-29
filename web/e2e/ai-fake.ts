@@ -170,6 +170,8 @@ export class FakeAiService {
   readonly #requests = new Map<number, string>();
   /** How long an interpret request takes to answer, in milliseconds. */
   latency = 0;
+  /** Whether the service cannot be reached: every request to it fails, as when offline. */
+  down = false;
   /** Free's allowance, and Pro's. */
   allowance = 100;
   proAllowance = 2000;
@@ -244,6 +246,7 @@ export class FakeAiService {
 
   /** Answers one request. */
   async handle(route: Route): Promise<void> {
+    if (this.down) return route.abort("connectionrefused");
     const request = route.request();
     const cors = {
       "Access-Control-Allow-Origin": request.headers()["origin"] ?? "*",

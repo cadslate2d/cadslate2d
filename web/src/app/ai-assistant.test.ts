@@ -387,6 +387,104 @@ describe("the AI assistant (#260)", () => {
     expect(store.value).toBeUndefined();
   });
 
+  // #590: only the service's word that a session is over signs anyone out.
+  test("a service that does not answer at the start signs no one out", async () => {
+    const failures = [
+      new AiError("offline", "The AI service cannot be reached. Check the connection."),
+      new AiError("unavailable", "The AI service is not available right now."),
+      new SyntaxError("a gateway's page, not JSON"),
+    ];
+    for (const failure of failures) {
+      const { store } = await signedIn();
+      const kept = store.value;
+      const client = new FakeClient();
+      const account = client.account.bind(client);
+      client.account = () => Promise.reject(failure);
+      const assistant = new AiAssistant(new FakeHost(), client, store);
+      await assistant.start("");
+      expect(assistant.getSnapshot()).toMatchObject({
+        status: "unreached",
+        email: "me@example.com",
+        error: { kind: failure instanceof AiError ? failure.kind : "unavailable" },
+      });
+      expect(store.value).toBe(kept);
+      // Back at the window with the service still away: the same.
+      await assistant.refresh();
+      expect(assistant.getSnapshot()).toMatchObject({ status: "unreached", busy: false });
+      // And once it answers, the session goes on, with nothing left of the problem.
+      client.account = account;
+      await assistant.refresh();
+      expect(assistant.getSnapshot()).toMatchObject({
+        status: "signed-in",
+        email: "me@example.com",
+        allowance: { remaining: 100 },
+        error: undefined,
+      });
+      await assistant.ask("a circle");
+      expect(assistant.getSnapshot().proposal).toBeDefined();
+    }
+  });
+
+  test("a link spent just before the service went away is not asked for again", async () => {
+    const client = new FakeClient();
+    const account = client.account.bind(client);
+    client.account = () => Promise.reject(new AiError("offline", "Not reached."));
+    const store = new MemoryStore();
+    const assistant = new AiAssistant(new FakeHost(), client, store);
+    expect(await assistant.start("#ai-sign-in=good-token")).toBe("");
+    expect(assistant.getSnapshot()).toMatchObject({ status: "unreached", busy: false });
+    client.account = account;
+    await assistant.refresh();
+    expect(assistant.getSnapshot().status).toBe("signed-in");
+  });
+
+  test("a kept session the service refuses is over, at the start or after", async () => {
+    const over = () => Promise.reject(new AiError("signed-out", "Sign in to use the AI."));
+    const first = await signedIn();
+    const client = new FakeClient();
+    client.account = over;
+    const refused = new AiAssistant(new FakeHost(), client, first.store);
+    await refused.start("");
+    expect(refused.getSnapshot()).toMatchObject({ status: "signed-out" });
+    expect(first.store.value).toBeUndefined();
+
+    const second = await signedIn();
+    const later = new FakeClient();
+    later.account = () => Promise.reject(new AiError("offline", "Not reached."));
+    const assistant = new AiAssistant(new FakeHost(), later, second.store);
+    await assistant.start("");
+    later.account = over;
+    await assistant.refresh();
+    expect(assistant.getSnapshot().status).toBe("signed-out");
+    expect(second.store.value).toBeUndefined();
+  });
+
+  test("while the service does not answer, one can sign out, and a link leaves a kept session", async () => {
+    const { store } = await signedIn();
+    const kept = store.value;
+    const client = new FakeClient();
+    client.account = () => Promise.reject(new AiError("offline", "Not reached."));
+    const away = new FakeClient();
+    away.openSession = () => Promise.reject(new AiError("offline", "Not reached."));
+    const linked = new AiAssistant(new FakeHost(), away, store);
+    await linked.start("#ai-sign-in=good-token");
+    expect(linked.getSnapshot()).toMatchObject({
+      status: "signed-out",
+      error: { kind: "offline" },
+    });
+    expect(store.value).toBe(kept);
+
+    const assistant = new AiAssistant(new FakeHost(), client, store);
+    await assistant.start("");
+    await assistant.signOut();
+    expect(assistant.getSnapshot()).toMatchObject({
+      status: "signed-out",
+      email: undefined,
+      error: undefined,
+    });
+    expect(store.value).toBeUndefined();
+  });
+
   test("asks for a link and waits for the email", async () => {
     const client = new FakeClient();
     const assistant = new AiAssistant(new FakeHost(), client, new MemoryStore());
