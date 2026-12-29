@@ -15,7 +15,9 @@ use cad_core::{Aabb, EntityId, Point2, Vec2};
 use cad_document::{Drawing, Entity, EntityRecord};
 use cad_input::ExpectedInput;
 
-use super::modify::{NOTHING_SELECTED, SELECT_OBJECTS, counted, selection_expected};
+use super::modify::{
+    NOTHING_SELECTED, SELECT_OBJECTS, counted, extent_of, placing_box, selection_expected,
+};
 use crate::{Command, CommandContext, CommandInput, OverlayItem, Prompt, Step};
 
 /// What was copied: the objects about their base point, in a drawing of
@@ -26,26 +28,6 @@ pub(crate) struct Clipboard {
     drawing: Drawing,
     records: Vec<EntityRecord>,
     extent: Option<Aabb>,
-}
-
-/// The box of the `records` that have bounds, or `None` when none has: a
-/// construction line answers for its bounds with a stand-in a million units
-/// long (ADR-0031), which is not where it is.
-fn extent_of(drawing: &Drawing, records: &[EntityRecord]) -> Option<Aabb> {
-    records
-        .iter()
-        .filter(|record| !record.entity.is_unbounded())
-        .map(|record| drawing.bounds_of(&record.entity))
-        .reduce(|a, b| a.union(&b))
-}
-
-/// The lower left of the base points of the construction lines in `records`.
-fn lowest_base(records: &[EntityRecord]) -> Option<Point2> {
-    records
-        .iter()
-        .filter_map(|record| record.entity.construction())
-        .map(|(base, ..)| base)
-        .reduce(|a, b| Point2::new(a.x.min(b.x), a.y.min(b.y)))
 }
 
 /// How a copy is taken.
@@ -111,10 +93,10 @@ impl CopyClipCommand {
             .iter()
             .filter_map(|id| ctx.drawing.record(*id).cloned())
             .collect();
-        let extent = extent_of(ctx.drawing, &records);
+        let entities = records.iter().map(|record| &*record.entity);
+        let extent = extent_of(ctx.drawing, entities.clone());
         let base = base
-            .or_else(|| extent.map(|extent| extent.min()))
-            .or_else(|| lowest_base(&records))
+            .or_else(|| placing_box(ctx.drawing, entities).map(|placing| placing.min()))
             .expect("an object has bounds or is a construction line");
         let offset: Vec2 = Point2::ORIGIN - base;
         let about: Vec<EntityRecord> = records
