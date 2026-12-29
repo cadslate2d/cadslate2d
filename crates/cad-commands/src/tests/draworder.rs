@@ -134,6 +134,68 @@ fn texttofront_brings_every_text_or_dimension_in_front() {
     assert_eq!(order(&h, ids[2]), 0);
 }
 
+/// #569: a multileader is a leader here as a leader is, by `Leaders` and by
+/// `All`, and is no text or dimension.
+#[test]
+fn texttofront_brings_multileaders_with_the_leaders() {
+    for (option, moves) in [("L", true), ("", true), ("T", false), ("D", false)] {
+        let mut h = Harness::new();
+        h.enter_all(&["MLEADER", "0,0", "10,10", "NOTE"]);
+        h.enter_all(&["L", "0,5", "20,5", ""]);
+        h.click_world(p(18.0, 5.0));
+        h.enter_all(&["DRAWORDER", "F"]);
+        assert_eq!(orders(&h), [0, 1], "{:?}", h.log());
+        h.enter_all(&["TEXTTOFRONT", option]);
+        if moves {
+            assert_eq!(
+                h.log().last().unwrap(),
+                "1 object brought to the front.",
+                "{option:?}"
+            );
+            assert_eq!(orders(&h), [2, 1], "{option:?}");
+            h.undo();
+        }
+        assert_eq!(orders(&h), [0, 1], "{option:?}");
+    }
+}
+
+/// #570: what is on a locked layer keeps its place, and is counted as the
+/// selection counts it.
+#[test]
+fn texttofront_leaves_what_is_on_a_locked_layer() {
+    let mut h = Harness::new();
+    h.enter_all(&["TEXT", "0,10", "5", "0", "one"]);
+    h.enter_all(&["LAYER", "New", "A", "Set", "A", "Lock", "0", ""]);
+    h.enter_all(&["LINE", "0,0", "50,0", ""]);
+    h.click_world(p(12.0, 0.0));
+    h.enter_all(&["DRAWORDER", "F"]);
+    assert_eq!(orders(&h), [0, 1], "{:?}", h.log());
+
+    // Nothing but the locked text: nothing changes.
+    let revision = h.session.drawing().revision();
+    h.enter_all(&["TEXTTOFRONT", ""]);
+    assert_eq!(h.log().last().unwrap(), "1 was on a locked layer.");
+    assert_eq!(h.prompt(), "Command:");
+    assert_eq!(h.session.drawing().revision(), revision);
+
+    // One on another layer goes, and is the only one counted.
+    h.enter_all(&["TEXT", "0,30", "5", "0", "two"]);
+    h.enter_all(&["TEXTTOFRONT", "Text"]);
+    let log = h.log();
+    assert_eq!(
+        log[log.len() - 2..],
+        ["1 was on a locked layer.", "1 object brought to the front."]
+    );
+    assert_eq!(orders(&h), [0, 1, 2]);
+
+    // The locks the other way round: the first goes, the second stays.
+    h.enter_all(&["LAYER", "Unlock", "0", ""]);
+    h.enter_all(&["LAYER", "Lock", "A", ""]);
+    h.enter_all(&["TEXTTOFRONT", ""]);
+    assert_eq!(h.log().last().unwrap(), "1 object brought to the front.");
+    assert_eq!(orders(&h), [3, 1, 2]);
+}
+
 fn wipeouts(h: &Harness) -> Vec<WipeoutEntity> {
     h.entities()
         .into_iter()
