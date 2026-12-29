@@ -1082,7 +1082,7 @@ impl Session {
         if self.active_grip().is_some() && self.grip_press.is_none() {
             // The second click took the text's grip and nothing was moved:
             // let it go quietly, as no cancel the user made.
-            self.active = None;
+            self.drop_interaction();
             self.drawing.end_group();
             dirty |= Dirty::OVERLAY | Dirty::UI;
         }

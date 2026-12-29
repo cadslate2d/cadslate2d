@@ -199,7 +199,8 @@ fn another_drawing_ends_remove_mode() {
         vec![],
         vec![],
     );
-    h.click_world(p(30.0, 80.0));
+    // The bottom of the circle, where nothing else is.
+    h.click_world(p(0.0, 50.0));
     assert_eq!(selected(&h), vec![circle], "picked, not taken out");
 }
 
