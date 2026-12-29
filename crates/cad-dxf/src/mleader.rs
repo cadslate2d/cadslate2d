@@ -290,6 +290,19 @@ mod tests {
             back.report.formatting_dropped, 1,
             "formatting of the note is reported as dropped"
         );
+        let contents: Vec<MLeaderContent> = back
+            .drawing
+            .entities()
+            .filter_map(|(_, entity)| match entity {
+                Entity::MLeader(mleader) => Some(mleader.content.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            contents,
+            vec![MLeaderContent::Text("NOTE".to_owned())],
+            "the words of the note are kept, without their formatting"
+        );
     }
 
     #[test]
