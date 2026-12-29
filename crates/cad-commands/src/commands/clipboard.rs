@@ -97,7 +97,7 @@ impl CopyClipCommand {
         let offset: Vec2 = Point2::ORIGIN - base;
         let about: Vec<EntityRecord> = records
             .iter()
-            .map(|record| EntityRecord::new(record.entity.translated(offset), record.properties))
+            .map(|record| record.with_entity(record.entity.translated(offset)))
             .collect();
         let mut drawing = Drawing::new();
         let mut transaction = drawing.transaction();
@@ -181,6 +181,8 @@ impl PasteClipCommand {
         Self { extent: None }
     }
 
+    /// Puts what the clipboard holds over what is there, painted in the
+    /// order it was among itself (#568).
     fn paste(ctx: &mut CommandContext<'_>, at: Point2) -> Step {
         let Some(clipboard) = ctx.clipboard.take() else {
             return Step::Finished;
@@ -190,11 +192,11 @@ impl PasteClipCommand {
         let pasted = transaction
             .bring_in(&clipboard.drawing, &clipboard.records)
             .and_then(|brought| {
-                brought.iter().try_for_each(|record| {
-                    transaction
-                        .insert_with(record.entity.translated(offset), record.properties)
-                        .map(|_| ())
-                })
+                let placed = brought
+                    .iter()
+                    .map(|record| record.with_entity(record.entity.translated(offset)))
+                    .collect();
+                transaction.insert_brought(placed)
             });
         let count = clipboard.records.len();
         match pasted {
