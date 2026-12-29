@@ -357,9 +357,9 @@ fn a_two_to_one_detail_on_a_one_to_three_sheet_is_drawn_six_times_and_reads_true
     assert!((style.linear_factor - 1.0 / 6.0).abs() < 1e-12);
     assert_eq!(style.scale, 3.0);
     assert!(
-        d.layout(style).text.content.starts_with("10.00"),
+        d.layout(style).text.unwrap().content.starts_with("10.00"),
         "{}",
-        d.layout(style).text.content
+        d.layout(style).text.unwrap().content
     );
     match text {
         cad_document::Entity::Text(t) => assert_eq!(t.height, 2.5, "a text keeps its height"),

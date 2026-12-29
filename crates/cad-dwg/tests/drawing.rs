@@ -576,6 +576,33 @@ fn all_windows(drawing: &Drawing) -> Vec<cad_document::ViewportEntity> {
         })
         .collect()
 }
+/// #644: a DWG names the drawings it shows and does not hold, attached or
+/// laid over, as a DXF does. From R2004 on such a block says nothing of
+/// what it owns, where every other says how much.
+#[test]
+fn an_external_reference_is_reported_by_its_path_in_every_version() {
+    for version in ["AC1015", "AC1018", "AC1021"] {
+        let name = format!("acadrust-external-references.{version}.dwg");
+        let bytes = fs::read(root().join("test-data/dwg/valid").join(&name)).unwrap();
+        let import = cad_dwg::import(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let reported: Vec<(&str, usize)> = import
+            .report
+            .unsupported
+            .iter()
+            .map(|(key, count)| (key.as_str(), *count))
+            .collect();
+        assert_eq!(
+            reported,
+            [
+                (r"(external reference to ..\survey.dwg)", 1),
+                (r"(external reference to C:\plans\site.dwg)", 1),
+            ],
+            "{name}"
+        );
+        assert_eq!(import.drawing.len(), 1, "{name}: the line alone");
+        assert_eq!(import.report.blocks, 0, "{name}");
+    }
+}
 
 /// #631: sheets made in acadrust and written by it, nothing of ours in
 /// between. Its files do not say which viewport is a paper's own, so every

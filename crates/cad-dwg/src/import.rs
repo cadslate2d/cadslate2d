@@ -506,10 +506,15 @@ pub fn records(file: &File<'_>) -> Result<Vec<Record>, DwgError> {
         groups.text(2, &block.name);
         groups.int(
             70,
-            i64::from(block.anonymous) | if block.is_xref { 4 } else { 0 },
+            i64::from(block.anonymous)
+                | i64::from(block.is_xref) << 2
+                | i64::from(block.overlaid) << 3,
         );
         groups.point(10, block.base);
         groups.text(3, &block.name);
+        if !block.xref_path.is_empty() {
+            groups.text(1, &block.xref_path);
+        }
         groups.handle(5, block.handle);
         out.push(Record {
             section: Section::Blocks,

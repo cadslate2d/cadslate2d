@@ -49,6 +49,12 @@ Six sheets are made in acadrust 0.6.9 and written by it, by the same example, wi
 | `acadrust-paper-alone` | A sheet of A3 with the viewport `add_layout` gives it, the paper's own, laid over the paper; no window. |
 | `acadrust-paper-and-window` | The same with a window, which is the active one. |
 
+One more is made the same way, for the drawings a drawing shows and does not hold (#644):
+
+| File | What it covers |
+| --- | --- |
+| `acadrust-external-references` | `site`, an external reference to `C:\plans\site.dwg`, and `survey`, one laid over, to `..\survey.dwg`, each inserted once. |
+
 Two sources are written a second time with what AutoCAD writes and acadrust does not of itself, by a name ending in `.autocad` (`fixtures -- ezdxf-r2010-mtext.autocad`), through acadrust 0.6.9, in `AC1018` and `AC1021`, which is where these came in. They make the same drawing as their source, but for what the table says they lose:
 
 | Files | What they cover |

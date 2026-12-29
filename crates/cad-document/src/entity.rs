@@ -851,7 +851,12 @@ impl Entity {
                     .segments()
                     .map(Primitive::Segment)
                     .chain(layout.arcs.iter().copied().map(Primitive::Arc))
-                    .chain(frame_edges(&layout.text.frame()))
+                    .chain(
+                        layout
+                            .text
+                            .iter()
+                            .flat_map(|text| frame_edges(&text.frame())),
+                    )
                     .collect()
             }
             Entity::Hatch(hatch) => hatch.boundary(),
@@ -920,8 +925,7 @@ impl Entity {
             Entity::Dimension(dimension) => dimension
                 .layout(tables.dim_style(dimension.style))
                 .text
-                .frame()
-                .contains(point),
+                .is_some_and(|text| text.frame().contains(point)),
             Entity::Hatch(hatch) => hatch.contains(point),
             Entity::Viewport(viewport) => viewport.contains(point),
             Entity::Point(_) => false,
@@ -1177,7 +1181,7 @@ impl Entity {
             Entity::Dimension(dimension) => {
                 !matches!(dimension.check(), Err(DimensionError::NotFinite)) && {
                     let layout = dimension.layout(tables.dim_style(dimension.style));
-                    layout.value.is_finite() && text(&layout.text) && laid_out()
+                    layout.value.is_finite() && layout.text.as_ref().is_none_or(text) && laid_out()
                 }
             }
             Entity::Hatch(hatch) => {

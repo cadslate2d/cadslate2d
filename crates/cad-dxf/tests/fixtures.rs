@@ -172,6 +172,7 @@ fn the_matrix_names_only_tests_and_fixtures_that_exist() {
         "src/wipeout.rs",
         "src/image.rs",
         "src/text_codes.rs",
+        "src/mleader.rs",
         "tests/fixtures.rs",
         // The drawing order's tiers, which the reader and the writer share.
         "../cad-document/src/draw_order.rs",
@@ -1320,6 +1321,39 @@ fn leaders_from_another_writer_take_their_notes_and_round_trip() {
         .collect();
     assert_eq!(again, vec![Some("See detail".to_owned()), None, None]);
     assert_eq!(export(&back.drawing), text, "stable on the second pass");
+}
+
+/// #643: a dimension whose text is one space has none, and does not show the
+/// value its drafter took out; it is written back as it was. One that says
+/// `<>` shows the value.
+#[test]
+fn a_dimension_whose_text_was_suppressed_shows_no_value() {
+    let shown = |import: &Import| -> Vec<(String, Option<String>)> {
+        let drawing = &import.drawing;
+        drawing
+            .shown()
+            .filter_map(|(_, entity)| match entity {
+                Entity::Dimension(dimension) => Some((
+                    dimension.content(drawing.tables().dim_style(dimension.style)),
+                    dimension.text_override.clone(),
+                )),
+                _ => None,
+            })
+            .collect()
+    };
+    let import = load("valid", "ezdxf-r2010-suppressed-dimension-text.dxf").unwrap();
+    let read = shown(&import);
+    let none = (String::new(), Some(" ".to_owned()));
+    assert_eq!(read[..3], [none.clone(), none.clone(), none]);
+    // The style measures in centimetres (DIMLFAC 100).
+    assert_eq!(read[3], ("10000.00".to_owned(), None));
+    assert_eq!(import.report.formatting_dropped, 0);
+    let text = export(&import.drawing);
+    // Of their four blocks, only that of the one that says its value holds
+    // a text.
+    assert_eq!(text.matches("\nTEXT\n").count(), 1);
+    let back = cad_dxf::import(text.as_bytes()).unwrap();
+    assert_eq!(shown(&back), read);
 }
 
 /// #204: a polyline's constant width from another writer — an
@@ -2658,7 +2692,7 @@ fn a_dimension_style_scale_from_another_writer_scales_its_sizes() {
         })
         .expect("the dimension");
     let layout = dimension.layout(drawing.tables().dim_style(dimension.style));
-    assert_eq!(layout.text.height, 10.0);
+    assert_eq!(layout.text.unwrap().height, 10.0);
     assert!(
         (layout.value - 1200.0).abs() < 1e-9,
         "the value is not scaled"
@@ -2694,11 +2728,8 @@ fn a_dimension_style_linear_factor_from_another_writer_scales_the_value_shown() 
         })
         .expect("the dimension");
     let layout = dimension.layout(drawing.tables().dim_style(dimension.style));
-    assert!(
-        layout.text.content.starts_with("30"),
-        "{}",
-        layout.text.content
-    );
+    let shown = layout.text.unwrap().content;
+    assert!(shown.starts_with("30"), "{shown}");
     let text = export(drawing);
     assert!(text.contains("144\n0.5\n"), "DIMLFAC written as group 144");
     let back = cad_dxf::import(text.as_bytes()).unwrap();
@@ -3486,6 +3517,105 @@ fn named_views_from_another_writer_round_trip() {
     assert_eq!(back.report.views, 3);
     assert!(!back.report.has_unsupported_content());
     assert_eq!(export(&back.drawing), text, "export → import → export");
+}
+
+/// #640: a multileader is as large as it was drawn — by its style's overall
+/// scale (142), or by a scale or a text height of its own, for which it gets
+/// a style — and comes back from the file written here.
+#[test]
+fn a_multileader_is_drawn_at_its_overall_scale() {
+    let import = load("valid", "ezdxf-r2010-multileader-scales.dxf").unwrap();
+    let drawing = &import.drawing;
+    let drawn = |drawing: &Drawing| -> Vec<(String, f64, f64, f64)> {
+        in_file_order(drawing)
+            .into_iter()
+            .filter_map(|entity| match entity {
+                Entity::MLeader(mleader) => {
+                    let style = drawing.tables().mleader_style(mleader.style);
+                    let layout = mleader.layout(style, drawing.tables());
+                    Some((
+                        style.name.clone(),
+                        layout.text.as_ref().map_or(0.0, |text| text.height),
+                        layout.arrowheads[0]
+                            .tip
+                            .distance_to(layout.arrowheads[0].base[0]),
+                        (layout.note_at.x - mleader.landing.x).abs(),
+                    ))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let read = drawn(drawing);
+    let names: Vec<&str> = read.iter().map(|(name, ..)| name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "Tenfold",
+            "Standard at 3",
+            "Standard at 3",
+            "Tenfold with text 5",
+            "Tenfold"
+        ]
+    );
+    let heights: Vec<f64> = read.iter().map(|(_, height, ..)| *height).collect();
+    assert_eq!(heights, [25.0, 12.0, 12.0, 50.0, 0.0]);
+    // The arrowheads and the way to the note grow with the text: the file's
+    // Standard has an arrowhead of 4, a gap of 2, and a dogleg of 8.
+    let (_, _, tenfold, _) = read[0];
+    let (_, _, threefold, note) = read[1];
+    assert!((tenfold / threefold - 25.0 / 12.0).abs() < 1e-9);
+    assert!((note - 30.0).abs() < 1e-9, "{note}");
+    // A block note's scale is as drawn already.
+    let blocks: Vec<f64> = drawing
+        .entities()
+        .filter_map(|(_, entity)| match entity {
+            Entity::MLeader(MLeaderEntity {
+                content: MLeaderContent::Block { scale, .. },
+                ..
+            }) => Some(*scale),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(blocks, [10.0]);
+
+    let text = export(drawing);
+    // The object says its scale twice, in its context data (40) and among
+    // its own groups (45), which this reader does not look at and a DWG
+    // is written with: the two agree.
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let scales: Vec<(f64, f64)> = lines
+        .split(|line| *line == "MULTILEADER")
+        .skip(1)
+        .filter_map(|record| {
+            let (pairs, _) = record.as_chunks::<2>();
+            let start = pairs.iter().position(|pair| pair[1] == "CONTEXT_DATA{")?;
+            let end = start + pairs[start..].iter().position(|pair| pair[0] == "301")?;
+            let first = |pairs: &[[&str; 2]], code: &str| -> Option<f64> {
+                pairs.iter().find(|pair| pair[0] == code)?[1].parse().ok()
+            };
+            Some((first(&pairs[start..], "40")?, first(&pairs[end..], "45")?))
+        })
+        .collect();
+    assert_eq!(
+        scales,
+        [
+            (10.0, 10.0),
+            (3.0, 3.0),
+            (3.0, 3.0),
+            (10.0, 10.0),
+            (10.0, 10.0)
+        ]
+    );
+    let back = cad_dxf::import(text.as_bytes()).unwrap();
+    assert_eq!(drawn(&back.drawing), read);
+    assert!(
+        back.drawing
+            .mleader_styles()
+            .iter()
+            .eq(drawing.mleader_styles().iter()),
+        "no style is made of a file written here"
+    );
 }
 
 #[test]

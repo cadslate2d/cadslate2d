@@ -449,7 +449,14 @@ pub(crate) fn geometry_of(entity: &Entity, drawing: &Drawing) -> Vec<(String, St
                         number(value)
                     },
                 ),
-                row("Text", dimension.content(style)),
+                row("Text", {
+                    let words = dimension.content(style);
+                    if words.is_empty() {
+                        "None".to_owned()
+                    } else {
+                        words
+                    }
+                }),
                 row("Style", style.name.clone()),
             ]
         }
