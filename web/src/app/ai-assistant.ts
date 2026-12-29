@@ -277,8 +277,9 @@ export class AiAssistant {
         this.#set({ status: "unreached", email: this.#kept.email });
         this.#fail(error);
       } else {
-        // A session the service refuses is over; one not come to, for the
-        // link's token could not be spent, is there for the next visit.
+        // A session the service refuses is over. One kept from before a
+        // link that could not be spent is there for the next visit, unless
+        // the service refused the link: `#fail` then forgets it too.
         if (this.#kept) this.#forget();
         this.#set({ status: "signed-out" });
         if (token) this.#fail(error);
