@@ -9,6 +9,7 @@ import {
   type KeyboardEvent,
   type PointerEvent,
 } from "react";
+import { keptByBrowser } from "../app/browser-storage";
 
 /** The panels that share the column, top to bottom. */
 export type DockedPanel = "layers" | "properties" | "ai";
@@ -37,7 +38,7 @@ interface Sizes {
 
 function load(): Sizes {
   try {
-    const kept = JSON.parse(localStorage.getItem(KEY) ?? "null") as Partial<Sizes> | null;
+    const kept = JSON.parse(keptByBrowser.read(KEY) ?? "null") as Partial<Sizes> | null;
     const shares = { ...DEFAULT_SHARES };
     for (const panel of Object.keys(DEFAULT_SHARES) as DockedPanel[]) {
       const share = kept?.shares?.[panel];
@@ -53,13 +54,8 @@ function load(): Sizes {
   }
 }
 
-function save(sizes: Sizes) {
-  try {
-    localStorage.setItem(KEY, JSON.stringify(sizes));
-  } catch {
-    // A browser that keeps nothing keeps the sizes for this visit alone.
-  }
-}
+// A browser that keeps nothing keeps the sizes for this visit alone.
+const save = (sizes: Sizes) => keptByBrowser.write(KEY, JSON.stringify(sizes));
 
 /** The widest the column may be in a window `windowWidth` wide. */
 export const maxWidth = (windowWidth: number) =>

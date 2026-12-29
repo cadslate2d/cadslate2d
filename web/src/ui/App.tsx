@@ -28,6 +28,7 @@ import { PropertiesPanel } from "./PropertiesPanel";
 import { ShortcutMenu } from "./ShortcutMenu";
 import { AiPanel } from "./AiPanel";
 import { Divider, sizeStyle, usePanelSizes, WidthHandle, type DockedPanel } from "./PanelSizes";
+import { keptByBrowser } from "../app/browser-storage";
 import { AiAssistant, browserSessionStore } from "../app/ai-assistant";
 import { httpAiClient, REQUEST_IMAGE_SIDE } from "../app/ai-client";
 import { AI_SERVICE_URL } from "../app/ai-service";
@@ -79,16 +80,16 @@ export interface Visibility {
 /** Whether the toolbar or a panel is shown is a UI preference: it lives in the browser, not in the drawing. */
 function useVisibilityPreference(key: string, shownAtFirst = true): Visibility {
   const [visible, setVisible] = useState(() => {
-    const kept = localStorage.getItem(key);
+    const kept = keptByBrowser.read(key);
     return kept === null ? shownAtFirst : kept !== "hidden";
   });
   const toggle = () =>
     setVisible((current) => {
-      localStorage.setItem(key, current ? "hidden" : "shown");
+      keptByBrowser.write(key, current ? "hidden" : "shown");
       return !current;
     });
   const show = useCallback(() => {
-    localStorage.setItem(key, "shown");
+    keptByBrowser.write(key, "shown");
     setVisible(true);
   }, [key]);
   return { visible, toggle, show };

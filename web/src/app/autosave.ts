@@ -4,6 +4,7 @@
 // what a start offers back; one that is claimed is another tab's, and is
 // neither offered nor cleared (#579).
 
+import { keptByTab } from "./browser-storage";
 import type { AutosaveRecord, AutosaveStore } from "./host-services";
 
 /** The records by slot. */
@@ -217,7 +218,7 @@ export const webLockClaims: SlotClaims = {
   // a copy of it: the claims are the other's then, and are not given.
   remembered() {
     try {
-      const slots: unknown = JSON.parse(sessionStorage.getItem(REMEMBERED_KEY) ?? "[]");
+      const slots: unknown = JSON.parse(keptByTab.read(REMEMBERED_KEY) ?? "[]");
       return Array.isArray(slots) ? slots.filter((slot) => typeof slot === "string") : [];
     } catch {
       return [];
@@ -225,29 +226,19 @@ export const webLockClaims: SlotClaims = {
   },
 
   remember(slots) {
-    try {
-      sessionStorage.setItem(REMEMBERED_KEY, JSON.stringify(slots));
-    } catch {
-      // Storage that refuses: a reload may not wait for the page before it.
-    }
+    // Storage that refuses: a reload may not wait for the page before it.
+    keptByTab.write(REMEMBERED_KEY, JSON.stringify(slots));
   },
 
   // This tab's alone: what one tab is done with may be all another has.
   answered(slot, savedAt) {
     if (answers.get(slot) === savedAt) return true;
-    try {
-      return sessionStorage.getItem(`${ANSWERED_KEY}.${slot}`) === String(savedAt);
-    } catch {
-      return false;
-    }
+    return keptByTab.read(`${ANSWERED_KEY}.${slot}`) === String(savedAt);
   },
 
   answer(slot, savedAt) {
     answers.set(slot, savedAt);
-    try {
-      sessionStorage.setItem(`${ANSWERED_KEY}.${slot}`, String(savedAt));
-    } catch {
-      // Storage that refuses: it is offered again after a reload, and not before.
-    }
+    // Storage that refuses: it is offered again after a reload, and not before.
+    keptByTab.write(`${ANSWERED_KEY}.${slot}`, String(savedAt));
   },
 };
