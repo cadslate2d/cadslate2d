@@ -21,6 +21,7 @@ import {
   enter,
   entities,
   group,
+  litPixelsAround,
   num,
   openApp,
   pixelsAround,
@@ -413,6 +414,31 @@ test("the allowance shows what remains, and at the limit what to do", async ({ p
   await expect(panel(page).getByTestId("ai-allowance")).toContainText(
     /resets (1 November|November 1)/,
   );
+});
+
+test("a session that expires takes its proposal off the canvas", async ({ page }) => {
+  const service = await fakeAiService(page);
+  const canvas = await openApp(page);
+  await signIn(page, service);
+  /** The proposed circle at its right quadrant, as it is drawn. */
+  const drawn = () => litPixelsAround(page, canvas, { x: 125, y: 100 }, { width: 6, height: 6 });
+  expect(await drawn()).toBe(0);
+
+  const endings = [
+    () => page.evaluate(() => void window.dispatchEvent(new Event("focus"))),
+    () => ask(page, BIGGER),
+  ];
+  for (const [index, end] of endings.entries()) {
+    if (index > 0) await signIn(page, service);
+    await ask(page, CIRCLE);
+    await expect(panel(page).getByTestId("ai-proposal")).toContainText("Adds 1 object");
+    await expect.poll(drawn).toBeGreaterThan(0);
+    service.expireSessions();
+    await end();
+    await expect(panel(page).getByTestId("ai-sign-in")).toBeVisible();
+    await expect(panel(page).getByTestId("ai-error")).toContainText("Sign in to use the AI.");
+    await expect.poll(drawn).toBe(0);
+  }
 });
 
 test("signing out and deleting the account; everything else works signed out", async ({ page }) => {
