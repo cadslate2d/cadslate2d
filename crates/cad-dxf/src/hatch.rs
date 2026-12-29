@@ -8,13 +8,25 @@
 
 use std::f64::consts::TAU;
 
-use cad_core::Point2;
-use cad_document::{HatchStyle, Path, hatch_pattern};
+use cad_core::{Point2, Vec2};
+use cad_document::{HatchPattern, HatchStyle, Path, hatch_pattern};
 
 /// What could not be held of a HATCH, by report key.
 pub(crate) const SPLINE_OR_ELLIPSE: &str = "(HATCH boundary with an ellipse)";
 pub(crate) const UNKNOWN_PATTERN: &str = "(HATCH pattern not in the table)";
 pub(crate) const GRADIENT: &str = "(gradient HATCH)";
+/// The file's lines are not those of the table's pattern of that name, at
+/// any scale: it is drawn with the table's, as far apart as the file's.
+pub(crate) const OTHER_LINES: &str = "(HATCH pattern with other lines)";
+
+/// Millimetres in an inch: a pattern's distances in the table, which is
+/// metric, over the same pattern's in an inch drawing's (#634).
+const MM_PER_INCH: f64 = 25.4;
+
+/// How far the file's lines may be from the table's and still be them, as a
+/// part of the distance between lines: pattern files give their distances
+/// to six digits.
+const SAME_LINES: f64 = 1e-3;
 
 /// A HATCH as read: its loops and fill, and what was not held.
 #[derive(Debug, Default)]
@@ -126,7 +138,7 @@ pub(crate) fn read(groups: &[(i32, String)]) -> Option<ReadHatch> {
     // a pattern its angle (52), scale (41), and lines (78 …).
     let mut angle = 0.0;
     let mut scale = 1.0;
-    let mut first_line: Option<(Point2, usize)> = None;
+    let mut lines: Vec<PatternLine> = Vec::new();
     let rest = &groups[end..];
     let mut tail = Groups {
         groups: rest,
@@ -136,10 +148,9 @@ pub(crate) fn read(groups: &[(i32, String)]) -> Option<ReadHatch> {
         match code {
             52 => angle = tail.real(52).unwrap_or(0.0).to_radians(),
             41 => scale = tail.real(41).unwrap_or(1.0),
-            53 if first_line.is_none() => {
-                tail.at += 1;
-                if let Some(origin) = tail.point_pair(43) {
-                    first_line = Some((origin, 0));
+            53 => {
+                if let Some(line) = tail.pattern_line() {
+                    lines.push(line);
                 }
             }
             450 => {
@@ -155,18 +166,14 @@ pub(crate) fn read(groups: &[(i32, String)]) -> Option<ReadHatch> {
     } else {
         match hatch_pattern(&name) {
             Some(pattern) => {
+                let (scale, same) = scale_of(pattern, angle, scale, &lines);
+                if !same {
+                    out.dropped.push(OTHER_LINES);
+                }
                 // Where the pattern starts: its first line's point, as the
                 // file placed it, less where that line starts in the table.
-                let origin = first_line.map_or(Point2::ORIGIN, |(placed, _)| {
-                    pattern.families.first().map_or(placed, |family| {
-                        let local = family.origin - Point2::ORIGIN;
-                        let (sin, cos) = angle.sin_cos();
-                        let turned = cad_core::Vec2::new(
-                            local.x * cos - local.y * sin,
-                            local.x * sin + local.y * cos,
-                        );
-                        placed - turned * scale
-                    })
+                let origin = lines.first().map_or(Point2::ORIGIN, |line| {
+                    origin_of(pattern, angle, scale, line)
                 });
                 HatchStyle::Pattern {
                     name: pattern.name.clone(),
@@ -184,7 +191,118 @@ pub(crate) fn read(groups: &[(i32, String)]) -> Option<ReadHatch> {
     Some(out)
 }
 
+/// One family of a pattern's lines, as the file has it: turned and scaled
+/// as the hatch is.
+struct PatternLine {
+    /// Radians from +X (53).
+    angle: f64,
+    /// A point on the first line (43, 44).
+    origin: Point2,
+    /// From one line to the next (45, 46); none where the file is short.
+    step: Option<Vec2>,
+    /// The dashes (49, 79 of them).
+    dashes: Vec<f64>,
+}
+
+/// Where a hatch's pattern starts: its first line's point, as the file
+/// placed it, less where that line starts in the table.
+fn origin_of(pattern: &HatchPattern, angle: f64, scale: f64, first: &PatternLine) -> Point2 {
+    pattern.families.first().map_or(first.origin, |family| {
+        let local = family.placed(angle, scale, Point2::ORIGIN).origin;
+        first.origin - (local - Point2::ORIGIN)
+    })
+}
+
+/// The scale the file's lines have against the table's (#634), and whether
+/// they are the table's lines at that scale.
+///
+/// A file's scale (41) is against the pattern file its writer drew with,
+/// and an inch drawing's has distances 25.4 times less than the table's; the
+/// lines it carries (53 …) are what was drawn. So the scale is the one they
+/// have: the file's own where the lines agree with it, to the last digit,
+/// for a file is read back as it was written; the file's for inches; or
+/// else the first line's distance to the next over the table's. A file
+/// with no lines says no more than its scale.
+fn scale_of(pattern: &HatchPattern, angle: f64, scale: f64, lines: &[PatternLine]) -> (f64, bool) {
+    let (Some(first), Some(family)) = (lines.first(), pattern.families.first()) else {
+        return (scale, true);
+    };
+    let Some(step) = first.step else {
+        return (scale, true);
+    };
+    let along = Vec2::from_polar(1.0, first.angle);
+    let measured = (along.x * step.y - along.y * step.x).abs() / family.spacing.abs();
+    if !(measured.is_finite() && measured > 0.0) {
+        return (scale, false);
+    }
+    let scale = [scale, scale / MM_PER_INCH]
+        .into_iter()
+        .find(|named| (named - measured).abs() <= SAME_LINES * measured)
+        .unwrap_or(measured);
+    (scale, are_lines_of(pattern, angle, scale, lines))
+}
+
+/// Whether `lines` are the pattern's, at `angle` and `scale`: as many
+/// families, each in its direction, as far apart, dashed alike, and one
+/// of its lines where one of the file's is.
+fn are_lines_of(pattern: &HatchPattern, angle: f64, scale: f64, lines: &[PatternLine]) -> bool {
+    if lines.len() != pattern.families.len() {
+        return false;
+    }
+    let origin = origin_of(pattern, angle, scale, &lines[0]);
+    pattern.families.iter().zip(lines).all(|(family, line)| {
+        let family = family.placed(angle, scale, origin);
+        let near = SAME_LINES * family.spacing.abs();
+        let direction = Vec2::from_polar(1.0, family.angle) - Vec2::from_polar(1.0, line.angle);
+        let step = family.step();
+        if direction.length() > SAME_LINES
+            || line.step.is_none_or(|other| (other - step).length() > near)
+            || line.dashes.len() != family.dashes.len()
+            || !(line.dashes.iter().zip(&family.dashes)).all(|(a, b)| (a - b).abs() <= near)
+        {
+            return false;
+        }
+        // Any of the family's lines may be the first, and any repeat of its
+        // dashes: where the file's point is from the nearest.
+        let away = line.origin - family.origin;
+        let along = Vec2::from_polar(1.0, family.angle);
+        let across = along.x * away.y - along.y * away.x;
+        let count = (across / family.spacing).round();
+        let shifted = along.x * away.x + along.y * away.y - count * family.shift;
+        let period: f64 = family.dashes.iter().map(|dash| dash.abs()).sum();
+        let off_dash = if period > 0.0 {
+            shifted - (shifted / period).round() * period
+        } else {
+            0.0
+        };
+        // Far from the origin a coordinate has fewer digits to spare.
+        let near = near + 1e-9 * (line.origin.x.abs() + line.origin.y.abs());
+        (across - count * family.spacing).abs() <= near && off_dash.abs() <= near
+    })
+}
+
 impl Groups<'_> {
+    /// One line of a pattern: its angle (53), a point on it (43, 44), the
+    /// offset to the next (45, 46), and its dashes (79, 49). `None` for one
+    /// with no point.
+    fn pattern_line(&mut self) -> Option<PatternLine> {
+        let angle = self.take(53)?.trim().parse::<f64>().unwrap_or(0.0);
+        let origin = self.point_pair(43)?;
+        let step = self.point_pair(45).map(|step| step - Point2::ORIGIN);
+        let count = self.int(79).unwrap_or(0);
+        let mut dashes = Vec::new();
+        for _ in 0..count {
+            let Some(dash) = self.real(49) else { break };
+            dashes.push(dash);
+        }
+        Some(PatternLine {
+            angle: angle.to_radians(),
+            origin,
+            step,
+            dashes,
+        })
+    }
+
     /// A point in groups `x` and `x + 1` (43 and 44): the pattern lines'
     /// own pairing, unlike every other point's.
     fn point_pair(&mut self, x: i32) -> Option<Point2> {
@@ -376,5 +494,110 @@ fn skip_sources(g: &mut Groups<'_>) {
                 break;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A hatch named `name` at `scale` on a square of 10, with these lines:
+    /// angle, point, offset, dashes.
+    fn hatch(name: &str, scale: &str, lines: &[(f64, [f64; 4], &[f64])]) -> ReadHatch {
+        let mut groups: Vec<(i32, String)> = [
+            (2, name),
+            (70, "0"),
+            (91, "1"),
+            (92, "2"),
+            (72, "0"),
+            (73, "1"),
+            (93, "4"),
+            (10, "0"),
+            (20, "0"),
+            (10, "10"),
+            (20, "0"),
+            (10, "10"),
+            (20, "10"),
+            (10, "0"),
+            (20, "10"),
+            (97, "0"),
+            (75, "0"),
+            (76, "1"),
+            (52, "0"),
+            (41, scale),
+            (77, "0"),
+        ]
+        .map(|(code, value)| (code, value.to_owned()))
+        .to_vec();
+        groups.push((78, lines.len().to_string()));
+        for (angle, places, dashes) in lines {
+            groups.push((53, angle.to_string()));
+            for (code, value) in (43..).zip(places) {
+                groups.push((code, value.to_string()));
+            }
+            groups.push((79, dashes.len().to_string()));
+            groups.extend(dashes.iter().map(|dash| (49, dash.to_string())));
+        }
+        read(&groups).unwrap()
+    }
+
+    fn scale(read: &ReadHatch) -> f64 {
+        match &read.style {
+            Some(HatchStyle::Pattern { scale, .. }) => *scale,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// 1/8 inch between lines at 45°, and the same in millimetres.
+    const INCH: f64 = 0.0883883476;
+    const MM: f64 = 2.2450640303;
+
+    /// #634: a scale is against the pattern file the hatch was drawn with;
+    /// the lines say which.
+    #[test]
+    fn a_hatch_is_scaled_as_the_lines_in_the_file_are() {
+        let ansi31 = |named: &str, step: f64| {
+            let read = hatch("ANSI31", named, &[(45.0, [0.0, 0.0, -step, step], &[])]);
+            assert!(read.dropped.is_empty(), "{:?}", read.dropped);
+            scale(&read)
+        };
+        // Exactly the file's, or the file's in inches: neither is measured
+        // off lines of ten digits.
+        assert_eq!(ansi31("1", MM), 1.0);
+        assert_eq!(ansi31("1", INCH), 1.0 / 25.4);
+        assert_eq!(ansi31("4", 4.0 * INCH), 4.0 / 25.4);
+        // A scale that is not what the lines have, or none a hatch can have.
+        assert!((ansi31("1", 7.0 * MM) - 7.0).abs() < 1e-6);
+        assert!((ansi31("0", MM) - 1.0).abs() < 1e-6);
+        // Nothing to go by but the scale.
+        let bare = hatch("ANSI31", "3", &[]);
+        assert_eq!((scale(&bare), bare.dropped.len()), (3.0, 0));
+    }
+
+    /// #634: lines that are not the table's at any scale are reported, and
+    /// the table's drawn as far apart.
+    #[test]
+    fn a_hatch_with_other_lines_than_the_tables_is_reported() {
+        let line = (45.0, [0.0, 0.0, -INCH, INCH], &[][..]);
+        let turned = (0.0, [0.0, 0.0, 0.0, 0.125], &[][..]);
+        let dashed = (45.0, [0.0, 0.0, -INCH, INCH], &[0.1, -0.1][..]);
+        let shifted = (45.0, [0.0, 0.0, 0.0, 2.0 * INCH], &[][..]);
+        for other in [&[line, line][..], &[turned], &[dashed], &[shifted]] {
+            let read = hatch("ANSI31", "1", other);
+            assert_eq!(read.dropped, [OTHER_LINES], "{other:?}");
+            assert_eq!(scale(&read), 1.0 / 25.4, "{other:?}");
+        }
+        // Lines on top of each other are apart by nothing.
+        let heap = (45.0, [0.0, 0.0, 0.0, 0.0], &[][..]);
+        let read = hatch("ANSI31", "1", &[heap]);
+        assert_eq!((read.dropped.len(), scale(&read)), (1, 1.0));
+        // The second family of ANSI32 half way between the first's, not a
+        // third of it: another pattern. Three lines along, the same one.
+        let first = (45.0, [0.0, 0.0, -3.0 * MM, 3.0 * MM], &[][..]);
+        let second = |x: f64| (45.0, [x, 0.0, -3.0 * MM, 3.0 * MM], &[][..]);
+        let read = |x: f64| hatch("ANSI32", "1", &[first, second(x)]).dropped;
+        assert_eq!(read(6.7352), [OTHER_LINES]);
+        assert!(read(4.49013).is_empty());
+        assert!(read(4.49013 + 18.0 * MM).is_empty());
     }
 }
