@@ -4,7 +4,8 @@
 //! objects` picked as a reference, to the `Front`, or to the `Back`. What
 //! moves keeps its own order; what the tiers decide is
 //! `cad_document::draw_order::reordered` (ADR-0032). `TEXTTOFRONT` brings
-//! every text, dimension, or leader of the drawing in front of the rest.
+//! every text, dimension, or leader of the drawing in front of the rest, but
+//! for those on a locked layer.
 //! One transaction, one undo each.
 
 use std::collections::HashSet;
@@ -218,12 +219,22 @@ impl Command for TextToFrontCommand {
             | Entity::XLine(_)
             | Entity::Ray(_) => false,
         };
-        let chosen: HashSet<EntityId> = ctx
+        // The command finds these itself, so the session has not kept what
+        // a locked layer holds from it (#570).
+        let (locked, chosen): (HashSet<EntityId>, HashSet<EntityId>) = ctx
             .drawing
             .entities()
             .filter(|(_, entity)| takes(entity))
             .map(|(id, _)| id)
-            .collect();
+            .partition(|id| ctx.drawing.is_locked(*id));
+        match locked.len() {
+            0 => {}
+            1 => ctx.message("1 was on a locked layer."),
+            several => ctx.message(format!("{several} were on a locked layer.")),
+        }
+        if chosen.is_empty() && !locked.is_empty() {
+            return Step::Finished;
+        }
         let moved = reorder(ctx, &chosen, Placement::Front);
         ctx.message(match moved {
             0 if chosen.is_empty() => {
