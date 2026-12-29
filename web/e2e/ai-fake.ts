@@ -237,12 +237,12 @@ export class FakeAiService {
     });
   }
 
-  /** Answers one request. */
   /** Every session is over, as when they expire: the next call of each is answered as signed out. */
   expireSessions(): void {
     this.#sessions.clear();
   }
 
+  /** Answers one request. */
   async handle(route: Route): Promise<void> {
     const request = route.request();
     const cors = {
