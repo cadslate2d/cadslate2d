@@ -2160,13 +2160,7 @@ impl TransactionBuilder<'_> {
             .record(source)
             .ok_or(TransactionError::UnknownEntity(source))?;
         let (space, order) = (record.space, record.order);
-        self.known_layer(properties.layer)?;
-        self.known_linetype(properties.linetype)?;
-        let entity = entity.into();
-        self.known_rows(&entity)?;
-        viewport_placeable(&entity, space)?;
-        let record = EntityRecord::new(entity, properties).in_space(space);
-        Ok(self.insert_record(record.in_order(order)))
+        self.insert_ordered(space, entity.into(), properties, order)
     }
 
     /// Adds a new entity to `space` with the given properties.
@@ -2176,14 +2170,25 @@ impl TransactionBuilder<'_> {
         entity: impl Into<Entity>,
         properties: Properties,
     ) -> Result<EntityId, TransactionError> {
+        self.insert_ordered(space, entity.into(), properties, self.drawing.top_order())
+    }
+
+    /// Adds a new entity to `space` with the given properties, in tier
+    /// `order` of the drawing order.
+    fn insert_ordered(
+        &mut self,
+        space: LayoutId,
+        entity: Entity,
+        properties: Properties,
+        order: i16,
+    ) -> Result<EntityId, TransactionError> {
         self.known_layout(space)?;
         self.known_layer(properties.layer)?;
         self.known_linetype(properties.linetype)?;
-        let entity = entity.into();
         self.known_rows(&entity)?;
         viewport_placeable(&entity, space)?;
         let record = EntityRecord::new(entity, properties).in_space(space);
-        Ok(self.insert_record(record.in_order(self.drawing.top_order())))
+        Ok(self.insert_record(record.in_order(order)))
     }
 
     /// Adds a new entity over everything the drawing holds (#226): in a

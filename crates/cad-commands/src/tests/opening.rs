@@ -183,6 +183,46 @@ fn what_is_not_a_wall_and_an_opening_that_does_not_fit_are_refused() {
     );
 }
 
+/// #566: the face across is found by the command, not picked, and what is on
+/// a locked layer is not changed: the wall is refused, saying so. A farther
+/// face, which would be another wall's, is not taken in its place.
+#[test]
+fn a_wall_whose_face_across_is_on_a_locked_layer_is_refused() {
+    for command in ["WINDOW", "DOOR"] {
+        let mut h = Harness::with_entities([
+            LineEntity::new(p(0.0, 0.0), p(10.0, 0.0)).into(),
+            LineEntity::new(p(0.0, 0.6), p(10.0, 0.6)).into(),
+        ]);
+        h.enter_all(&["LAYER", "New", "A", "Set", "A", ""]);
+        h.enter_all(&["LINE", "0,0.2", "10,0.2", ""]);
+        h.enter_all(&["LAYER", "Set", "0", "Lock", "A", ""]);
+        let before = h.entities();
+        let revision = h.session.drawing().revision();
+        h.enter(command);
+        h.click_world(p(4.0, 0.0));
+        assert_eq!(
+            h.log().last().unwrap(),
+            "The face across from that one is on the locked layer \"A\"."
+        );
+        assert_eq!(h.prompt(), "Select a face of the wall:");
+        assert_eq!(h.session.drawing().revision(), revision);
+        assert_eq!(h.entities(), before);
+        h.escape();
+        // Unlocked, it is the wall it was: both its faces are cut.
+        h.enter_all(&["LAYER", "Unlock", "A", ""]);
+        h.enter(command);
+        h.click_world(p(4.0, 0.0));
+        h.enter_all(&["4,0.1", "1"]);
+        if command == "DOOR" {
+            h.enter("4,-1");
+        }
+        assert_eq!(h.prompt(), "Command:");
+        assert_eq!(on(&h, "A").len(), 2, "{command}: the face across in two");
+        // The picked face in two, the farther line whole, and two jambs.
+        assert_eq!(lines_on_layer_zero(&h).len(), 5, "{command}");
+    }
+}
+
 /// A plan's exterior wall is a polyline (its outer face) and a line (the
 /// room's side): a window cuts the polyline into pieces as it does lines.
 #[test]

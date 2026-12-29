@@ -58,6 +58,76 @@ fn copied_objects_paste_where_the_point_puts_their_lower_left() {
     assert_eq!(h.lines().len(), 4);
 }
 
+/// What the overlay previews of a paste: how many segments of a box, whether
+/// each is within 200 of the pointer's `at`, and the entities.
+fn paste_preview(h: &mut Harness, at: Point2) -> (usize, bool, Vec<Entity>) {
+    h.move_to_world(at);
+    let (mut segments, mut near, mut entities) = (0, true, Vec::new());
+    for item in h.session.overlay() {
+        match item {
+            OverlayItem::PreviewSegment { start, end } => {
+                segments += 1;
+                near &= start.distance_to(at) < 200.0 && end.distance_to(at) < 200.0;
+            }
+            OverlayItem::PreviewEntity(entity) => entities.push(entity),
+            _ => {}
+        }
+    }
+    (segments, near, entities)
+}
+
+/// #567: a construction line has no bounds, so it is no part of the lower
+/// left the rest is copied about, nor of the box previewed.
+#[test]
+fn objects_copied_with_a_construction_line_paste_about_their_own_lower_left() {
+    for (command, line) in [("XLINE", ["V", "5,0", ""]), ("RAY", ["5,0", "5,9", ""])] {
+        let mut h = Harness::new();
+        h.enter_all(&["L", "0,0", "10,0", "", command]);
+        h.enter_all(&line);
+        let drawn = h.entities()[1].clone();
+        h.enter_all(&["CUTCLIP", "ALL", ""]);
+        assert!(h.entities().is_empty());
+        h.enter("PASTECLIP");
+        let there = |entity: &Entity, at| entity.translated(at - Point2::ORIGIN);
+        let (segments, near, previewed) = paste_preview(&mut h, p(30.0, 20.0));
+        assert_eq!((segments, near), (4, true), "{command}: the line's box");
+        assert_eq!(previewed, vec![there(&drawn, p(30.0, 20.0))], "{command}");
+        h.enter("50,50");
+        assert_eq!(
+            h.lines(),
+            vec![LineEntity::new(p(50.0, 50.0), p(60.0, 50.0))]
+        );
+        assert_eq!(h.entities()[1], there(&drawn, p(50.0, 50.0)), "{command}");
+    }
+}
+
+/// #567: construction lines alone are copied about their base point — the
+/// lower left of several's — and previewed as themselves.
+#[test]
+fn construction_lines_copied_alone_paste_by_their_base_points() {
+    let mut h = Harness::new();
+    h.enter_all(&["XLINE", "V", "5,7", ""]);
+    let xline = h.entities()[0].clone();
+    h.enter_all(&["COPYCLIP", "ALL", "", "PASTECLIP"]);
+    let moved = |entity: &Entity, x, y| entity.translated(p(x, y) - Point2::ORIGIN);
+    let (segments, _, previewed) = paste_preview(&mut h, p(30.0, 20.0));
+    assert_eq!(segments, 0, "no box of nothing");
+    assert_eq!(previewed, vec![moved(&xline, 25.0, 13.0)]);
+    h.enter("50,50");
+    assert_eq!(h.entities()[1], moved(&xline, 45.0, 43.0));
+    h.undo();
+    // With a ray from (20, 1), the two are about (5, 1).
+    h.enter_all(&["RAY", "20,1", "30,1", ""]);
+    let ray = h.entities()[1].clone();
+    h.enter_all(&["COPYCLIP", "ALL", "", "PASTECLIP", "105,101"]);
+    assert_eq!(h.entities()[2], moved(&xline, 100.0, 100.0));
+    assert_eq!(h.entities()[3], moved(&ray, 100.0, 100.0));
+    // A base point asked for is the one used.
+    h.enter_all(&["ERASE", "ALL", "", "XLINE", "V", "5,7", ""]);
+    h.enter_all(&["COPYBASE", "ALL", "", "0,0", "PASTECLIP", "10,10"]);
+    assert_eq!(h.entities()[1], moved(&xline, 10.0, 10.0));
+}
+
 #[test]
 fn copybase_asks_for_the_base_and_cutclip_is_one_undo() {
     let mut h = two_lines_selected();

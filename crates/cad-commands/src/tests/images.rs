@@ -322,6 +322,37 @@ fn image_lists_detaches_and_reloads_a_picture_one_undo_each() {
     assert_eq!(h.session.drawing().image_defs().len(), 2);
 }
 
+/// #562: what is on a locked layer is not changed, so a picture with an
+/// image on one is not detached — nor any other image of it — until the
+/// layer is unlocked.
+#[test]
+fn a_picture_with_an_image_on_a_locked_layer_is_not_detached() {
+    let (mut h, _) = with_one();
+    h.enter_all(&["LAYER", "New", "Scans", "Set", "Scans", ""]);
+    attach(&mut h, "plan.png", QUARTERS, &["200,0", "", ""]);
+    attach(&mut h, "site.jpg", PHOTO, &["0,200", "", ""]);
+    h.enter_all(&["LAYER", "Lock", "0", ""]);
+    let revision = h.session.drawing().revision();
+    h.enter_all(&["IMAGE", "Detach", "plan"]);
+    assert_eq!(last(&h), "An image of it is on a locked layer: it stays.");
+    assert_eq!(h.prompt(), "Command:");
+    assert_eq!(h.session.drawing().revision(), revision);
+    assert_eq!(images(&h).len(), 3);
+    assert_eq!(h.session.drawing().image_defs().len(), 2);
+    // Off as well as locked, it is out of sight and still held.
+    h.enter_all(&["LAYER", "OFF", "0", ""]);
+    h.enter_all(&["IMAGE", "Detach", "plan"]);
+    assert_eq!(last(&h), "An image of it is on a locked layer: it stays.");
+    // Another picture's lock is not this one's: `site` has no image there.
+    h.enter_all(&["IMAGE", "Detach", "site"]);
+    assert_eq!(last(&h), "Detached \"site\" and 1 image.");
+    // Unlocked, it goes with both its images.
+    h.enter_all(&["LAYER", "Unlock", "0", ""]);
+    h.enter_all(&["IMAGE", "Detach", "plan"]);
+    assert_eq!(last(&h), "Detached \"plan\" and 2 images.");
+    assert!(h.session.drawing().image_defs().is_empty());
+}
+
 #[test]
 fn purge_sweeps_out_a_picture_no_image_shows() {
     let (mut h, _) = with_one();

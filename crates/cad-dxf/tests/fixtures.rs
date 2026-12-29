@@ -167,6 +167,7 @@ fn the_matrix_names_only_tests_and_fixtures_that_exist() {
     let sources: String = [
         "src/import.rs",
         "src/export.rs",
+        "src/hatch.rs",
         "src/report.rs",
         "src/wipeout.rs",
         "src/image.rs",
@@ -2825,6 +2826,47 @@ fn dimensions_from_another_writer() {
     assert!(!back.report.has_unsupported_content());
     assert_eq!(back.drawing.blocks().len(), 2);
     assert_eq!(export(&back.drawing), text, "export → import → export");
+}
+
+/// #634: every pattern of the table, as an inch drawing has it and as a
+/// metric one does, on squares of ten inches: the same lines, however the
+/// table is measured. Both say a scale of 1. Only ezdxf's STEEL is
+/// reported: it is four lines, 0.3 apart, and not the pattern file's two.
+#[test]
+fn hatches_of_an_inch_drawing_are_as_dense_as_they_were_drawn() {
+    let read = |name: &str| {
+        let import = load("valid", name).unwrap();
+        let reported: Vec<_> = import.report.unsupported.iter().collect();
+        assert_eq!(
+            reported,
+            [(&"(HATCH pattern with other lines)".to_owned(), &1)]
+        );
+        in_file_order(&import.drawing)
+            .into_iter()
+            .filter_map(|entity| match entity {
+                Entity::Hatch(hatch) => Some((
+                    hatch.style.name().to_owned(),
+                    hatch.families()[0].spacing,
+                    hatch.lines().expect("not too dense").len(),
+                )),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let inches = read("ezdxf-r2010-hatch-patterns-inches.dxf");
+    let millimetres = read("ezdxf-r2010-hatch-patterns-millimetres.dxf");
+    assert_eq!(inches.len(), 17);
+    let (name, spacing, lines) = &inches[0];
+    assert_eq!((name.as_str(), *lines), ("ANSI31", 113));
+    assert!((spacing - 0.125).abs() < 1e-9);
+    for ((name, inch, drawn), (_, mm, metric)) in inches.iter().zip(&millimetres) {
+        assert!((inch * 25.4 - mm).abs() < 1e-9 * mm, "{name}: {inch} {mm}");
+        // A line along an edge may fall on either side of it.
+        assert!(
+            drawn.abs_diff(*metric) * 50 <= *metric,
+            "{name}: {drawn} {metric}"
+        );
+    }
 }
 
 /// HATCH from another writer (ADR-0021, #169): polyline and edge paths —

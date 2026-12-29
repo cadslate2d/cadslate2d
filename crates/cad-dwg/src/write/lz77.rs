@@ -5,7 +5,8 @@
 //! longer than the window included.
 
 /// The farthest back a match may reach: a two-byte offset past 0x3FFF
-/// has fourteen bits of its own (§4.7).
+/// has fourteen bits of its own (§4.7). The high bit in the opcode would add
+/// 0x4000 more, but a page of a section is 0x7400 bytes and never needs it.
 const WINDOW: usize = 0x7fff;
 const HASH_BITS: u32 = 15;
 
@@ -143,7 +144,8 @@ fn write_match(out: &mut Vec<u8>, distance: usize, length: usize, literals: usiz
             out.push(0x20);
             write_long(out, length - 0x21);
         }
-    } else if (4..=17).contains(&length) {
+    } else if (4..=9).contains(&length) {
+        // Three bits of length, not §4.7's four: the fourth is the distance's.
         out.push((0x10 + length - 2) as u8);
     } else {
         out.push(0x10);
@@ -157,13 +159,60 @@ fn write_match(out: &mut Vec<u8>, distance: usize, length: usize, literals: usiz
 mod tests {
     use proptest::prelude::*;
 
+    use acadrust::io::dwg::compression::DwgLZ77AC18Compressor;
+    use acadrust::io::dwg::decompressor_ac18::decompress_ac18;
+
     use super::*;
     use crate::lz77::decompress_2004;
 
+    /// Through our reader and through acadrust's: ours alone would agree
+    /// with a mistake the writer shares.
     fn round_trip(data: &[u8]) {
         let packed = compress_2004(data);
         let back = decompress_2004(&packed, data.len()).unwrap();
         assert_eq!(back, data, "{} bytes", data.len());
+        let theirs = decompress_ac18(&packed, data.len());
+        assert_eq!(theirs, data, "{} bytes, by acadrust", data.len());
+    }
+
+    /// `far` bytes that do not repeat, then runs of 3 to 40 of them again,
+    /// each as far back as `far` and set apart by a byte.
+    fn repeated_far_back(far: usize) -> Vec<u8> {
+        let mut state = 0x2545_F491u32;
+        let mut data: Vec<u8> = (0..far)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                (state >> 24) as u8
+            })
+            .collect();
+        for length in 3..=40 {
+            let start = data.len() - far;
+            data.extend_from_within(start..start + length);
+            data.push(!data[start + length]);
+        }
+        data
+    }
+
+    #[test]
+    fn a_match_of_any_length_far_back_is_read_alike_by_acadrust() {
+        for far in [0x3f00, 0x4000, 0x4001, 0x5000, 0x7000] {
+            round_trip(&repeated_far_back(far));
+        }
+    }
+
+    /// acadrust's compressor uses the high bit of the distance, which ours
+    /// never writes.
+    #[test]
+    fn what_acadrust_compresses_past_the_high_bit_is_read() {
+        for far in [0x7000, 0x8000, 0x8001, 0x9000, 0xb000] {
+            let data = repeated_far_back(far);
+            let packed = DwgLZ77AC18Compressor::new().compress(&data, 0, data.len());
+            assert!(packed.len() < data.len(), "{far:#x}: nothing matched");
+            let back = decompress_2004(&packed, data.len()).unwrap();
+            assert!(back == data, "{far:#x}");
+        }
     }
 
     #[test]
