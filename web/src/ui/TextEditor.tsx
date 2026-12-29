@@ -7,6 +7,7 @@
 // command decides what becomes of it.
 import { useState, useSyncExternalStore } from "react";
 import type { CadApp } from "../app/cad-app";
+import { composes } from "../app/key-routing";
 import { KeyAction } from "../cad/engine";
 
 export function TextEditor({ app }: { app: CadApp }) {
@@ -39,7 +40,9 @@ function Line({ app, initial }: { app: CadApp; initial: string }) {
         onFocus={(event) => event.currentTarget.select()}
         onChange={(event) => setDraft(event.target.value)}
         onKeyDown={(event) => {
-          if (event.key === "Enter") {
+          if (composes(event.nativeEvent)) {
+            // The input method's: the word being written, not the editor's.
+          } else if (event.key === "Enter") {
             event.preventDefault();
             submit();
           } else if (event.key === "Escape") {
@@ -83,7 +86,9 @@ function Draft({ app, initial }: { app: CadApp; initial: string }) {
         onChange={(event) => setDraft(event.target.value)}
         onKeyDown={(event) => {
           // Enter breaks the line; Ctrl+Enter (or ⌘+Enter) finishes.
-          if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+          if (composes(event.nativeEvent)) {
+            // The input method's: the word being written, not the editor's.
+          } else if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
             event.preventDefault();
             submit();
           } else if (event.key === "Escape") {

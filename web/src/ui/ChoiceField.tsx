@@ -4,6 +4,7 @@
 // only the choices that match what is in the field, so a field opened with
 // "ByLayer" in it offered "ByLayer" alone and nothing could be chosen.
 import { useState, type FormEvent } from "react";
+import { composes } from "../app/key-routing";
 
 export function ChoiceField({
   id,
@@ -50,7 +51,7 @@ export function ChoiceField({
           autoFocus
           autoComplete="off"
           onKeyDown={(event) => {
-            if (event.key === "Escape") setEditing(false);
+            if (event.key === "Escape" && !composes(event.nativeEvent)) setEditing(false);
             event.stopPropagation();
           }}
           onBlur={() => setEditing(false)}

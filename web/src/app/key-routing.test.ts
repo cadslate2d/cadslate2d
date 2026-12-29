@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import {
   classifyKey,
   classifyMenuKey,
+  composes,
   keyBelongsToTarget,
   menuShortcut,
   type KeyLike,
@@ -53,6 +54,22 @@ describe("keyBelongsToTarget", () => {
 describe("classifyKey", () => {
   test("Enter submits", () => {
     expect(kind(key("Enter"))).toBe("submit");
+  });
+
+  // #583: Enter accepts the word, Escape drops it, the arrows choose another.
+  test("a key an input method took does nothing but write", () => {
+    for (const method of [{ isComposing: true }, { keyCode: 229 }]) {
+      for (const name of ["Enter", "Escape", "ArrowUp", "ArrowDown", "Delete", "F8", "Process"]) {
+        expect(kind(key(name, method)), name).toBe("ignore");
+      }
+      // Space accepts a word in Chinese, and at no prompt submits it; a
+      // letter may begin one before the command line has the focus.
+      expect(kind(key(" ", method), true)).toBe("text");
+      expect(kind(key("n", method))).toBe("text");
+      expect(composes(key("Enter", method))).toBe(true);
+    }
+    expect(composes(key("Enter", { isComposing: false, keyCode: 13 }))).toBe(false);
+    expect(kind(key("Enter", { isComposing: false, keyCode: 13 }))).toBe("submit");
   });
 
   test("Space submits like Enter, unless the command wants literal spaces", () => {
