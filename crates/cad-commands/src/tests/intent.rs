@@ -249,9 +249,8 @@ fn what_cannot_run_is_refused_typed_and_leaves_the_session_idle() {
         Err(RunError::NothingSelected { operation: 0 })
     );
     // A linetype that is not loaded is refused by CHPROP, which asks for
-    // it again; the Enter meant to finish goes back to its options, the
-    // answers are spent, and the operation is incomplete: the command is
-    // cancelled, and the log says what was refused.
+    // it again: the run stops there, the command is cancelled, and the log
+    // says what was refused.
     let refused = document(r#"{"op": "set_properties", "targets": [1], "linetype": "Hidden"}"#);
     match h.session.run_intent(&refused) {
         Err(RunError::Refused {
@@ -653,6 +652,124 @@ fn an_edit_that_changes_nothing_is_refused_with_the_reason() {
     );
     assert_eq!(h.session.drawing().revision(), before);
     assert_eq!(h.prompt(), "Command:");
+}
+
+/// The reason a document of one operation is refused with, on a drawing of
+/// a line and a circle.
+fn refusal(operation: &str) -> String {
+    let mut h = Harness::with_entities([
+        LineEntity::new(Point2::new(0.0, 0.0), Point2::new(100.0, 0.0)).into(),
+        CircleEntity::new(Point2::new(0.0, 80.0), 10.0).into(),
+    ]);
+    let revision = h.session.drawing().revision();
+    let outcome = h.session.run_intent(&document(operation));
+    assert_eq!(h.prompt(), "Command:", "{operation}");
+    assert_eq!(h.session.drawing().revision(), revision, "{operation}");
+    match outcome {
+        Err(RunError::Refused { reason, .. }) => reason,
+        other => panic!("{operation}: {other:?}"),
+    }
+}
+
+/// #597: the reason is what the command said of the answer it did not take,
+/// not of the answers after it, typed where they answer nothing: a brief
+/// refused was asked for again, and given the plan's corner to read.
+#[test]
+fn a_refusal_gives_the_reason_of_the_answer_that_was_refused() {
+    let plan = |more: &str, room: &str| {
+        refusal(&format!(
+            r#"{{"op": "floor_plan", "at": [0, 0], "brief": {{"terrain": {{"width": 12, "depth": 12}}, {more}
+                "rooms": [{{"name": "living", "area": 20, "entrance": true}}, {{"name": "bedroom", "area": 12{room}}}]}}}}"#
+        ))
+    };
+    for (more, room, reason) in [
+        (
+            r#""building": {"roof_pitch": 80},"#,
+            "",
+            "The roof's pitch must be between 0 and 75 degrees.",
+        ),
+        (
+            r#""building": {"sill": 2.5},"#,
+            "",
+            "A window's sill must be below its head.",
+        ),
+        (
+            r#""max_circulation": 1.5,"#,
+            "",
+            "The circulation's share must be between 0 and 1.",
+        ),
+        (
+            "",
+            r#", "max_aspect": 0.8"#,
+            "The bedroom's aspect ratio must be 1 or more.",
+        ),
+        (
+            "",
+            r#", "entrance": true"#,
+            "Only one room can be the entrance.",
+        ),
+    ] {
+        assert_eq!(plan(more, room), reason);
+    }
+
+    // STAIR asks for the height again, or for a helix the width: not the
+    // prompt it was at.
+    let stair = |sizes: &str| refusal(&format!(r#"{{"op": "stair", "at": [0, 0], {sizes}}}"#));
+    // Millimetres in a drawing of metres.
+    assert_eq!(
+        stair(r#""height": 2800, "width": 1000"#),
+        "No riser and tread keep Blondel's rule with these limits."
+    );
+    let reason = stair(r#""height": 2.8, "width": 0.6, "kind": "helical", "newel": 0.1"#);
+    assert!(
+        reason.starts_with("A full turn climbs only") && reason.ends_with("Make the stair wider."),
+        "{reason}"
+    );
+
+    // An object not taken, and then the side to put it on.
+    let reason = refusal(r#"{"op": "dim_radius", "target": {"id": 1}, "at": [50, 20]}"#);
+    assert_eq!(
+        reason,
+        "A line has no radius to dimension: pick an arc or a circle."
+    );
+    // Said as the command began, of the selection it was given.
+    let reason = refusal(r#"{"op": "members", "groups": [{"targets": [2], "width": 5}]}"#);
+    assert_eq!(
+        reason,
+        "Only lines are made members: 1 other object left out."
+    );
+    // A second group with nothing for the command in it: its width went to
+    // a prompt for objects, and the members were made without it.
+    let reason = refusal(
+        r#"{"op": "members", "groups": [{"targets": [1], "width": 5}, {"targets": [2], "width": 8}]}"#,
+    );
+    assert_eq!(
+        reason,
+        "Only lines are made members: 1 other object left out."
+    );
+}
+
+/// #597: a command that says something and comes back to a prompt it has
+/// been at has not refused what it goes on from.
+#[test]
+fn a_command_that_speaks_and_goes_on_is_not_refused() {
+    // A second group with a circle among its lines, left out, and a width.
+    let h = run(r#"{"op": "line", "points": [[0, 0], [100, 0]]},
+        {"op": "line", "points": [[0, 50], [100, 50]]},
+        {"op": "circle", "center": [0, 90], "radius": 5},
+        {"op": "members", "groups": [{"targets": [1], "width": 5}, {"targets": [2, 3], "width": 8}]}"#);
+    assert!(
+        h.log()
+            .iter()
+            .any(|l| l == "Only lines are made members: 1 other object left out.")
+    );
+    assert_eq!(h.log().last().unwrap(), "2 members made from 2 lines.");
+    // The third plan of a brief with one or two: round past the last.
+    let h = run(
+        r#"{"op": "floor_plan", "at": [0, 0], "alternative": 3, "brief": {"terrain": {"width": 23, "depth": 37}, "rooms": [{"name": "room", "area": 9}]}}"#,
+    );
+    let said = h.log().last().unwrap().clone();
+    assert!(said.contains(" drawn: 1 rooms"), "{said}");
 }
 
 fn parameters(h: &Harness) -> Vec<String> {
