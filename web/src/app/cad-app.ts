@@ -1122,10 +1122,12 @@ export class CadApp {
     this.loop.invalidate(this.engine.propose(intent, picture));
   }
 
-  /** Applies the proposal as one undo step. */
-  acceptProposal(): void {
-    if (this.#failed) return;
-    this.loop.invalidate(this.engine.acceptProposal());
+  /** Applies the proposal as one undo step; or says why nothing was applied (#589). */
+  acceptProposal(): string | undefined {
+    if (this.#failed) return "The program has stopped: nothing was applied.";
+    const { dirty, refused } = this.engine.acceptProposal();
+    this.loop.invalidate(dirty);
+    return refused;
   }
 
   /** Drops the proposal. */

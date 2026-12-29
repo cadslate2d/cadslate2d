@@ -142,6 +142,14 @@ struct ProposalSummaryDto {
     error: Option<String>,
 }
 
+/// What Accept did: why nothing was applied, when it was not (#589).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AcceptedDto {
+    dirty: u32,
+    refused: Option<String>,
+}
+
 /// `UiState` as the plain object JavaScript receives.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -658,10 +666,14 @@ impl CadSession {
         self.report(dirty)
     }
 
-    /// Applies the proposal as one undo step (#254).
-    pub fn accept_proposal(&mut self) -> u32 {
-        let dirty = self.session.accept_proposal();
-        self.report(dirty)
+    /// Applies the proposal as one undo step (#254): what is dirty, and why
+    /// nothing was applied when it was not (#589).
+    pub fn accept_proposal(&mut self) -> Result<JsValue, JsError> {
+        let accepted = self.session.accept_proposal();
+        Ok(serde_wasm_bindgen::to_value(&AcceptedDto {
+            dirty: self.report(accepted.dirty),
+            refused: accepted.refused,
+        })?)
     }
 
     /// Drops the proposal; the drawing was never touched (#254).
@@ -1454,7 +1466,7 @@ SE",
             cad.session.proposal().map(|p| p.summary().headline),
             Some("Adds 2 objects".to_owned())
         );
-        cad.accept_proposal();
+        assert_eq!(cad.session.accept_proposal().refused, None);
         assert_eq!(cad.session.drawing().len(), 2);
         cad.submit_text("U");
         assert!(cad.session.drawing().is_empty());

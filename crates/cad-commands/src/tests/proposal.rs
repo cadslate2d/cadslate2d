@@ -116,7 +116,9 @@ fn accept_is_one_undo_and_makes_what_was_shown() {
             .chain(proposal.changed.iter().map(|(_, _, after)| after.clone()))
             .collect()
     };
-    let dirty = h.session.accept_proposal();
+    let accepted = h.session.accept_proposal();
+    assert_eq!(accepted.refused, None);
+    let dirty = accepted.dirty;
     assert!(dirty.contains(Dirty::SCENE));
     assert!(h.session.proposal().is_none());
     assert_eq!(proposal_items(&h), (0, 0));
@@ -219,7 +221,12 @@ fn reject_leaves_no_trace_and_a_new_proposal_replaces_the_old() {
     assert_eq!(h.session.drawing().revision(), revision);
     assert!(!h.session.drawing().can_undo());
     assert_eq!(h.session.reject_proposal(), Dirty::NONE);
-    assert_eq!(h.session.accept_proposal(), Dirty::NONE);
+    let accepted = h.session.accept_proposal();
+    assert_eq!(accepted.dirty, Dirty::NONE);
+    assert_eq!(
+        accepted.refused.as_deref(),
+        Some("There is no proposal to accept.")
+    );
 }
 
 #[test]
@@ -273,7 +280,8 @@ fn a_document_that_is_not_valid_is_a_stopped_proposal_that_says_why() {
         "The proposal is not valid: version 9999 is not read; this is version 27."
     );
 
-    h.session.accept_proposal();
+    let accepted = h.session.accept_proposal();
+    assert_eq!(accepted.refused, Some(last(&h)), "and it says so");
     assert!(h.session.proposal().is_none());
     assert_eq!(h.session.drawing().revision(), revision);
     assert!(!h.session.drawing().can_undo());
@@ -445,7 +453,8 @@ fn a_proposal_the_drawing_has_moved_on_from_is_not_offered_or_run() {
     assert!(h.session.proposal().is_none(), "not offered");
     assert_eq!(proposal_items(&h), (0, 0), "not drawn");
     let revision = h.session.drawing().revision();
-    h.session.accept_proposal();
+    let accepted = h.session.accept_proposal();
+    assert_eq!(accepted.refused.as_ref(), h.log().last(), "and it says so");
     assert_eq!(h.session.drawing().revision(), revision, "nothing run");
     assert_eq!(h.session.drawing().len(), 0);
     assert_eq!(
@@ -481,7 +490,8 @@ fn a_stop_the_proposal_did_not_show_commits_nothing() {
     );
     h.session.set_proposal(Some(stored));
     let revision = h.session.drawing().revision();
-    h.session.accept_proposal();
+    let accepted = h.session.accept_proposal();
+    assert_eq!(accepted.refused.as_ref(), h.log().last(), "and it says so");
     assert_eq!(h.session.drawing().len(), 1, "no circle left behind");
     assert!(
         h.log()

@@ -662,7 +662,13 @@ describe("proposals", () => {
     );
     expect(engine.uiState().revision).toBe(before);
     expect(engine.proposalSummary()).toMatchObject({ headline: "Adds 2 objects", added: 2 });
-    engine.acceptProposal();
+    const accepted = engine.acceptProposal();
+    expect(accepted.refused).toBeUndefined();
+    expect(accepted.dirty & Dirty.Scene).not.toBe(0);
+    expect(engine.acceptProposal()).toEqual({
+      dirty: 0,
+      refused: "There is no proposal to accept.",
+    });
     expect(engine.proposalSummary()).toBeUndefined();
     expect(engine.uiState().canUndo).toBe(true);
     engine.submitText("U");

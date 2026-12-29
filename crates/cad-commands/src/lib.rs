@@ -57,7 +57,7 @@ pub use events::{FileFormat, HostRequest, KeyAction, Modifiers, PointerButton};
 pub use grips::{Grip, GripId};
 pub use intent::{Ran, RunError};
 pub use overlay::OverlayItem;
-pub use proposal::{Proposal, ProposalSummary};
+pub use proposal::{Accepted, Proposal, ProposalSummary};
 pub use registry::CommandRegistry;
 pub use selection::{Selection, SelectionMethod};
 pub use session::{Aim, Session};

@@ -691,23 +691,26 @@ fn turned(steps: &[(f64, f64)], bore: f64, section: bool) -> Result<Views, PartE
             front.hidden.push(Mark::Line(p(0.0, z), p(length, z)));
         }
     }
-    // The right side, looking back along the axis: each step's circle,
-    // seen when no step nearer the eye is as large.
+    // The right side, looking back along the axis: a circle for each
+    // radius, seen when no step nearer the eye is as large. The steps are
+    // gone through from the eye, so that of several with one radius the
+    // nearest decides: if it is hidden, so are those behind it (#595).
     let mut right = View {
         min: p(-big, -big),
         max: p(big, big),
         ..View::default()
     };
     let mut drawn: Vec<f64> = Vec::new();
-    for (i, &(d, _)) in steps.iter().enumerate() {
+    let mut nearer = 0.0;
+    for &(d, _) in steps.iter().rev() {
         let r = d / 2.0;
         if drawn.iter().any(|&q| (q - r).abs() < 1e-9) {
             continue;
         }
         drawn.push(r);
-        let nearer = steps[i + 1..].iter().map(|s| s.0 / 2.0).fold(0.0, f64::max);
         let circle = Mark::Circle(p(0.0, 0.0), r);
         if r > nearer {
+            nearer = r;
             right.visible.push(circle);
         } else {
             right.hidden.push(circle);
@@ -976,6 +979,43 @@ mod tests {
                     && a.x > 0.0
                     && a.x < 100.0))
         );
+    }
+
+    /// #595: a radius is drawn once, as its step nearest the eye is seen.
+    #[test]
+    fn a_turned_parts_circle_is_seen_when_any_step_of_its_radius_is() {
+        // The diameters from the far end to the eye; the radii seen, and
+        // those hidden.
+        let cases: [(&[f64], &[f64], &[f64]); 7] = [
+            // The same at both ends, about a collar.
+            (&[20.0, 30.0, 20.0], &[10.0, 15.0], &[]),
+            // The same three times.
+            (&[20.0, 30.0, 20.0, 30.0, 20.0], &[10.0, 15.0], &[]),
+            // The same twice behind a collar, and never before it.
+            (&[20.0, 25.0, 20.0, 30.0], &[15.0], &[10.0, 12.5]),
+            // Between two collars, with a smaller end before them.
+            (&[20.0, 30.0, 20.0, 30.0, 10.0], &[5.0, 15.0], &[10.0]),
+            // A groove: its floor is behind the end.
+            (&[30.0, 20.0, 30.0], &[15.0], &[10.0]),
+            // One diameter all along, in two steps.
+            (&[20.0, 20.0], &[10.0], &[]),
+            // Each larger than the one before it, from the eye.
+            (&[40.0, 30.0, 20.0], &[10.0, 15.0, 20.0], &[]),
+        ];
+        let radii = |marks: &[Mark]| {
+            let mut radii: Vec<f64> = circles(marks).iter().map(|c| c.1).collect();
+            radii.sort_by(f64::total_cmp);
+            radii
+        };
+        for (diameters, seen, hidden) in cases {
+            let part = Part::Turned {
+                steps: diameters.iter().map(|&d| (d, 10.0)).collect(),
+                bore: 0.0,
+            };
+            let right = views(&part, false).unwrap().right;
+            assert_eq!(radii(&right.visible), seen, "seen of {diameters:?}");
+            assert_eq!(radii(&right.hidden), hidden, "hidden of {diameters:?}");
+        }
     }
 
     #[test]

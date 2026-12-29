@@ -22,6 +22,7 @@ import {
   enter,
   entities,
   group,
+  litPixelsAround,
   num,
   openApp,
   pixelsAround,
@@ -377,6 +378,31 @@ test("what the engine refuses is explained, and nothing is proposed", async ({ p
   expect(service.outcomes).toEqual([]);
 });
 
+test("a line drawn under a proposal takes it off the panel, and U undoes the line", async ({
+  page,
+}) => {
+  const service = await fakeAiService(page);
+  await openApp(page);
+  await signIn(page, service);
+  const proposal = panel(page).getByTestId("ai-proposal");
+  const last = panel(page).getByTestId("ai-turns").locator(".ai__turn").last();
+  await ask(page, CIRCLE);
+  await expect(proposal).toContainText("Adds 1 object");
+  await enter(page, "L", "0,0", "50,0", "");
+  await expect(proposal).toHaveCount(0);
+  await expect(last).toContainText("Adds 1 object: no longer offered");
+  expect(await contents(page)).toBe("1 line");
+  expect(service.outcomes).toEqual([]);
+
+  // Asked for again, it is accepted, and U undoes it alone.
+  await ask(page, CIRCLE);
+  await proposal.getByRole("button", { name: "Accept" }).click();
+  await expect(last).toContainText("Accepted: U undoes it.");
+  expect(await contents(page)).toBe("2 objects: 1 line, 1 circle");
+  await enter(page, "U");
+  expect(await contents(page)).toBe("1 line");
+});
+
 test("an answer in a newer version than the page reads asks for a reload", async ({ page }) => {
   const service = await fakeAiService(page);
   const answer = recordedAnswer(CIRCLE);
@@ -441,6 +467,31 @@ test("coming back to the window with the network away does not end a request out
   await expect(panel(page).getByTestId("ai-proposal")).toContainText("Adds 1 object");
   await expect(thinking).toHaveCount(0);
   expect(service.interpreted).toHaveLength(1);
+});
+
+test("a session that expires takes its proposal off the canvas", async ({ page }) => {
+  const service = await fakeAiService(page);
+  const canvas = await openApp(page);
+  await signIn(page, service);
+  /** The proposed circle at its right quadrant, as it is drawn. */
+  const drawn = () => litPixelsAround(page, canvas, { x: 125, y: 100 }, { width: 6, height: 6 });
+  expect(await drawn()).toBe(0);
+
+  const endings = [
+    () => page.evaluate(() => void window.dispatchEvent(new Event("focus"))),
+    () => ask(page, BIGGER),
+  ];
+  for (const [index, end] of endings.entries()) {
+    if (index > 0) await signIn(page, service);
+    await ask(page, CIRCLE);
+    await expect(panel(page).getByTestId("ai-proposal")).toContainText("Adds 1 object");
+    await expect.poll(drawn).toBeGreaterThan(0);
+    service.expireSessions();
+    await end();
+    await expect(panel(page).getByTestId("ai-sign-in")).toBeVisible();
+    await expect(panel(page).getByTestId("ai-error")).toContainText("Sign in to use the AI.");
+    await expect.poll(drawn).toBe(0);
+  }
 });
 
 test("a service away when the page opens signs no one out", async ({ page }) => {

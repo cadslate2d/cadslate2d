@@ -33,8 +33,10 @@ export interface AssistantHost {
   propose(intent: string, picture?: MadePicture): void;
   /** A picture the user picks for a request, within what the service takes; none when they pick none. */
   pickPicture(): Promise<MadePicture | undefined>;
-  acceptProposal(): void;
+  /** Applies the proposal; or says why nothing was applied (#589). */
+  acceptProposal(): string | undefined;
   rejectProposal(): void;
+  /** The proposal waiting; none once the drawing or the space has changed. */
   proposalSummary(): ProposalSummary | undefined;
   /** Opens a page of the service's payment provider — Checkout, the billing portal — beside the app. */
   openPage(url: string): void;
@@ -219,16 +221,7 @@ export class AiAssistant {
       error instanceof AiError
         ? error
         : new AiError("unavailable", "Something went wrong with the AI. Try again.");
-    if (failure.kind === "signed-out") {
-      this.#forget();
-      this.#set({
-        status: "signed-out",
-        email: undefined,
-        allowance: undefined,
-        billing: undefined,
-        busy: false,
-      });
-    }
+    if (failure.kind === "signed-out") this.#endSession();
     this.#set({
       ...changes,
       error: {
@@ -754,7 +747,11 @@ export class AiAssistant {
   accept(): void {
     const proposal = this.#snapshot.proposal;
     if (!proposal || proposal.error) return;
-    this.host.acceptProposal();
+    const refused = this.host.acceptProposal();
+    if (refused !== undefined) {
+      this.#withdraw(refused);
+      return;
+    }
     this.#remember(proposal.request, { accepted: true });
     this.#proposed = undefined;
     this.#options = [];
@@ -764,6 +761,32 @@ export class AiAssistant {
       turns: [...this.#snapshot.turns, { role: "notice", text: "Accepted: U undoes it." }],
     });
     void this.#report(proposal.request, "accepted", proposal.option);
+  }
+
+  /**
+   * Takes the proposal off the panel once the engine no longer offers it:
+   * the drawing or the space has changed since, or another drawing is open
+   * (#589). Called whenever the app's state may have changed.
+   */
+  follow(): void {
+    const { proposal } = this.#snapshot;
+    if (!proposal || this.host.proposalSummary()) return;
+    this.#withdraw(
+      `${proposal.headline}: no longer offered, for the drawing or the space has changed. Ask again.`,
+    );
+  }
+
+  /**
+   * The proposal is gone and nothing of it was applied: `why` is said where
+   * it was shown. It was no decision of the user's, so none is reported.
+   */
+  #withdraw(why: string): void {
+    const turns = [...this.#snapshot.turns];
+    const at = this.#snapshot.proposal?.at ?? turns.length;
+    turns.splice(Math.min(at, turns.length), 0, { role: "notice", text: why });
+    this.#proposed = undefined;
+    this.#options = [];
+    this.#set({ proposal: undefined, revising: undefined, turns });
   }
 
   /** Drops the proposal; the drawing never changed. */
@@ -794,16 +817,7 @@ export class AiAssistant {
 
   async signOut(): Promise<void> {
     const kept = this.#kept;
-    this.#forget();
-    this.#endConversation();
-    this.#set({
-      status: "signed-out",
-      email: undefined,
-      allowance: undefined,
-      billing: undefined,
-      turns: [],
-      error: undefined,
-    });
+    this.#endSession();
     if (kept && this.client) await this.client.signOut(kept.session).catch(() => undefined);
   }
 
@@ -813,19 +827,30 @@ export class AiAssistant {
     this.#set({ busy: true, error: undefined });
     try {
       await this.client.deleteAccount(this.#kept.session);
-      this.#forget();
-      this.#endConversation();
-      this.#set({
-        status: "signed-out",
-        email: undefined,
-        allowance: undefined,
-        billing: undefined,
-        turns: [],
-        busy: false,
-      });
+      this.#endSession();
     } catch (error) {
       this.#fail(error, { busy: false });
     }
+  }
+
+  /**
+   * The session is over, however it ended: signed out of, its account
+   * deleted, or refused by the service, as one that expired is (#591).
+   * Nothing of it stays: with only the sign-in form shown, a proposal left
+   * on the canvas could be neither accepted nor rejected.
+   */
+  #endSession(): void {
+    this.#forget();
+    this.#endConversation();
+    this.#set({
+      status: "signed-out",
+      email: undefined,
+      allowance: undefined,
+      billing: undefined,
+      turns: [],
+      busy: false,
+      error: undefined,
+    });
   }
 
   /** Drops the proposal and forgets the conversation: the account it was with is gone. */

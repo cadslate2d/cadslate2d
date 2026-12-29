@@ -123,8 +123,9 @@ class FakeHost implements AssistantHost {
     if (this.picks instanceof Error) throw this.picks;
     return this.picks;
   }
-  acceptProposal() {
+  acceptProposal(): string | undefined {
     this.accepted += 1;
+    return undefined;
   }
   rejectProposal() {
     this.rejected += 1;
@@ -172,12 +173,23 @@ class EngineHost extends FakeHost {
     super.propose(intent, picture);
     this.engine.propose(intent, picture);
   }
+  override acceptProposal() {
+    super.acceptProposal();
+    return this.engine.acceptProposal().refused;
+  }
   override rejectProposal() {
     super.rejectProposal();
     this.engine.rejectProposal();
   }
   override proposalSummary() {
     return this.engine.proposalSummary();
+  }
+  /** Types each line at the command line. */
+  enter(...lines: string[]) {
+    for (const line of lines) this.engine.submitText(line);
+  }
+  lastSaid() {
+    return this.engine.logSince(0).at(-1);
   }
 }
 
@@ -959,6 +971,90 @@ describe("plans (#9, ADR-0002)", () => {
   });
 });
 
+// #589, over the real engine: what the panel says is what the engine did.
+describe("a proposal the drawing has moved on from", () => {
+  beforeAll(loadEngineForTests);
+
+  const waiting = async () => {
+    const all = await signedIn(new EngineHost());
+    all.host.enter("LAYOUT", "N", "Sheet", "MODEL");
+    await all.assistant.ask("a circle");
+    expect(all.assistant.getSnapshot().proposal?.headline).toBe("Adds 1 object");
+    return all;
+  };
+
+  test("is not said to be accepted, to the user, the service, or the AI", async () => {
+    const { assistant, client, host } = await waiting();
+    host.enter("L", "0,0", "10,0", "");
+    assistant.accept();
+    expect(assistant.getSnapshot()).toMatchObject({ proposal: undefined, revising: undefined });
+    expect(assistant.getSnapshot().turns.at(-1)).toEqual({
+      role: "notice",
+      text: "The drawing or the space has changed since the proposal: ask again.",
+    });
+    expect(host.lastSaid()).toBe(assistant.getSnapshot().turns.at(-1)?.text);
+    expect(client.outcomes).toEqual([]);
+    await assistant.ask("move it up");
+    expect(client.asked.at(-1)?.request.history?.at(-1)).toMatchObject({ accepted: false });
+
+    // The one asked for next is applied, and said to be.
+    assistant.accept();
+    expect(host.lastSaid()).toBe("Proposal accepted.");
+    expect(assistant.getSnapshot().turns.at(-1)?.text).toBe("Accepted: U undoes it.");
+    expect(client.outcomes.at(-1)).toEqual([1, "accepted"]);
+    host.engine.dispose();
+  });
+
+  test("is taken off the panel, which says so where it was shown", async () => {
+    const changes: ((host: EngineHost) => void)[] = [
+      (host) => host.enter("L", "0,0", "10,0", ""),
+      (host) => host.enter("LAYER", "N", "WALLS", ""),
+      (host) => host.enter("LAYOUT", "S", "Sheet"),
+      (host) => void host.engine.newDrawing(),
+    ];
+    for (const change of changes) {
+      const { assistant, client, host } = await waiting();
+      assistant.revise();
+      assistant.follow();
+      expect(assistant.getSnapshot().proposal).toBeDefined();
+      change(host);
+      assistant.follow();
+      expect(assistant.getSnapshot(), String(change)).toMatchObject({
+        proposal: undefined,
+        revising: undefined,
+      });
+      const { turns } = assistant.getSnapshot();
+      expect(turns.at(-1)?.text).toMatch(/^Adds 1 object: no longer offered, /);
+      expect(client.outcomes).toEqual([]);
+      // Said once, and Accept has nothing left to do.
+      assistant.follow();
+      assistant.accept();
+      expect(assistant.getSnapshot().turns).toEqual(turns);
+      expect(host.accepted).toBe(0);
+      host.engine.dispose();
+    }
+  });
+
+  test("stays while only the view and the selection change", async () => {
+    const host = new EngineHost();
+    const { assistant } = await signedIn(host);
+    host.engine.resize(800, 600);
+    host.enter("L", "0,0", "10,0", "");
+    await assistant.ask("a circle");
+    // The overlay's grid follows the view: another view, another grid.
+    const grid = () => host.engine.readOverlay((frame) => Array.from(frame.segments));
+    const before = grid();
+    host.enter("ZOOM", "E");
+    expect(grid()).not.toEqual(before);
+    expect(host.engine.uiState().selectionCount).toBe(0);
+    host.enter("ALL");
+    expect(host.engine.uiState().selectionCount).toBe(1);
+    assistant.follow();
+    expect(assistant.getSnapshot().proposal).toBeDefined();
+    host.engine.dispose();
+  });
+});
+
 // #588: what the engine itself says of a document it cannot read, which a
 // fake host can only guess at.
 describe("a document the engine cannot read", () => {
@@ -1015,6 +1111,103 @@ describe("a document the engine cannot read", () => {
     assistant.accept();
     expect(host.accepted).toBe(0);
     host.engine.dispose();
+  });
+});
+
+// #591: a session the service ends takes its proposal along, as signing out does.
+describe("a session that is over", () => {
+  beforeAll(loadEngineForTests);
+
+  const over = new AiError("signed-out", "Sign in to use the AI.");
+  const ways: [string, (assistant: AiAssistant, client: FakeClient) => Promise<void>][] = [
+    [
+      "the next request",
+      async (assistant, client) => {
+        client.answer = over;
+        await assistant.ask("another");
+      },
+    ],
+    [
+      "a revision",
+      async (assistant, client) => {
+        client.answer = over;
+        assistant.revise();
+        await assistant.ask("bigger");
+      },
+    ],
+    [
+      "the refresh on coming back to the window",
+      async (assistant, client) => {
+        client.account = () => Promise.reject(over);
+        await assistant.refresh();
+      },
+    ],
+    [
+      "the way to Pro",
+      async (assistant, client) => {
+        client.checkout = () => Promise.reject(over);
+        await assistant.upgrade("month");
+      },
+    ],
+  ];
+
+  test.each(ways)("by %s leaves nothing of it on the canvas", async (_way, end) => {
+    const { assistant, client, host, store } = await signedIn(new EngineHost());
+    await assistant.ask("a circle");
+    expect(host.engine.proposalSummary()?.headline).toBe("Adds 1 object");
+    await end(assistant, client);
+    expect(host.engine.proposalSummary()).toBeUndefined();
+    expect(store.value).toBeUndefined();
+    expect(assistant.getSnapshot()).toMatchObject({
+      status: "signed-out",
+      email: undefined,
+      allowance: undefined,
+      proposal: undefined,
+      revising: undefined,
+      turns: [],
+      busy: false,
+      error: { kind: "signed-out", message: "Sign in to use the AI." },
+    });
+
+    // Signed in again, the conversation starts afresh.
+    client.answer = new FakeClient().answer;
+    client.account = new FakeClient().account;
+    await assistant.start("#ai-sign-in=good-token");
+    await assistant.ask("a circle");
+    expect(client.asked.at(-1)?.request).not.toHaveProperty("history");
+    expect(client.asked.at(-1)?.request).not.toHaveProperty("previous");
+    expect(assistant.getSnapshot().proposal?.headline).toBe("Adds 1 object");
+    host.engine.dispose();
+  });
+
+  test("by a request with a picture drops the picture too", async () => {
+    const { assistant, client, host } = await signedIn();
+    host.picks = {
+      name: "plan.png",
+      mediaType: "image/png",
+      width: 8,
+      height: 4,
+      bytes: new Uint8Array([1, 2, 3]),
+    };
+    await assistant.attach();
+    expect(assistant.getSnapshot().attachment?.name).toBe("plan.png");
+    client.answer = over;
+    await assistant.ask("trace it");
+    await assistant.sendWithout();
+    expect(assistant.getSnapshot()).toMatchObject({
+      status: "signed-out",
+      attachment: undefined,
+      consent: undefined,
+    });
+  });
+
+  test("is not how any other failure ends: the proposal stays", async () => {
+    const { assistant, client, host } = await signedIn();
+    await assistant.ask("a circle");
+    client.answer = new AiError("offline", "The AI service cannot be reached.");
+    await assistant.ask("another");
+    expect(assistant.getSnapshot().proposal).toBeDefined();
+    expect(host.rejected).toBe(0);
   });
 });
 

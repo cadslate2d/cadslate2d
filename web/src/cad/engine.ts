@@ -123,6 +123,12 @@ export interface ProposalSummary {
   readonly error?: string;
 }
 
+/** What Accept did (#589): what is dirty, and why nothing was applied when it was not. */
+export interface Accepted {
+  readonly dirty: number;
+  readonly refused?: string;
+}
+
 /** The formats a drawing is read from and saved in (#318, #319), in the order the core lists them. */
 export const DOCUMENT_FORMATS = ["dxf", "dwg2000", "dwg2004", "dwg2007"] as const;
 /** The format a drawing's file came in (#318). */
@@ -777,9 +783,9 @@ export class CadEngine {
     return this.#session.propose(intent, picture?.bytes, picture?.name);
   }
 
-  /** Applies the proposal as one undo step (#254). */
-  acceptProposal(): number {
-    return this.#session.accept_proposal();
+  /** Applies the proposal as one undo step (#254), or says why it did not (#589). */
+  acceptProposal(): Accepted {
+    return this.#session.accept_proposal() as Accepted;
   }
 
   /** Drops the proposal (#254). */
