@@ -1562,6 +1562,13 @@ impl Session {
         })) | Dirty::UI
     }
 
+    /// The file the host read for `INSERT` is no drawing: the log says `why`,
+    /// and the command is cancelled, for nothing will hand it another (#584).
+    pub fn refuse_drawing(&mut self, name: &str, why: &str) -> Dirty {
+        self.log.push(format!("Cannot insert {name}: {why}."));
+        self.cancel_active() | Dirty::UI
+    }
+
     /// A picture the host made for the command waiting for one (ADR-0042
     /// §3, #525), named after its file: given to the command as its input.
     /// Bytes the engine does not take as a picture — the host claiming

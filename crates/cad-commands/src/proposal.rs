@@ -9,6 +9,7 @@ use cad_document::{Entity, ImageDef, ImageDefId, Revision};
 use cad_intent::{Intent, Operation};
 
 use crate::intent::{Ran, RunError};
+use crate::log::sentence;
 use crate::{Dirty, OverlayItem, Session};
 
 /// What an intent would do to the drawing, held by the session until the
@@ -263,6 +264,35 @@ impl Session {
         Dirty::OVERLAY | Dirty::UI | moved
     }
 
+    /// Keeps a document that could not be read, for `reason`, as a proposal
+    /// stopped before anything ran, in place of any before it: the panel
+    /// learns why from its summary as from any other stop (#588), and the
+    /// log says it.
+    pub fn refuse_proposal(&mut self, reason: impl Into<String>) -> Dirty {
+        let error = RunError::NotValid {
+            reason: reason.into(),
+        };
+        let said = sentence(&error.to_string());
+        self.set_proposal(Some(Proposal {
+            intent: Intent {
+                version: cad_intent::VERSION,
+                units: None,
+                operations: Vec::new(),
+            },
+            picture: None,
+            pictures: Vec::new(),
+            added: Vec::new(),
+            changed: Vec::new(),
+            removed: Vec::new(),
+            layouts: Vec::new(),
+            outcome: Err(error),
+            revision: self.drawing().revision(),
+            space_epoch: self.space_epoch(),
+            context: self.run_context(),
+        }));
+        Dirty::OVERLAY | self.notify(said)
+    }
+
     /// The proposal, if one is waiting for the drawing and the space it
     /// was computed against: one the session has moved on from — an edit,
     /// U, REDO, another space — is not offered (#433).
@@ -290,6 +320,11 @@ impl Session {
                 Dirty::OVERLAY,
                 "The drawing or the space has changed since the proposal: ask again.".to_owned(),
             );
+        }
+        // One that could not be read has nothing to run (#588).
+        if let Err(error @ RunError::NotValid { .. }) = &proposal.outcome {
+            let why = format!("Proposal not applied, nothing changed: {error}.");
+            return self.proposal_refused(Dirty::OVERLAY, why);
         }
         // A command still asking is ended first, outside the proposal's
         // group: what it already made is its own undo step, not part of

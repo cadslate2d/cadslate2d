@@ -553,18 +553,8 @@ export class AiAssistant {
         this.host.propose(JSON.stringify(answer.intent), picture);
         const summary = this.host.proposalSummary();
         if (summary?.error && newerThanThisPage(summary.error)) {
-          // The service answers in an intent version this page predates: no
-          // explanation from the AI helps, a reload does (#347).
-          this.host.rejectProposal();
-          this.#proposed = undefined;
-          void this.#report(answer.request, "rejected");
-          this.#set({
-            busy: false,
-            turns: [...turns, { role: "notice", text: STALE_PAGE }],
-            allowance: answer.allowance,
-            revising: undefined,
-            proposal: undefined,
-          });
+          this.#set({ turns, busy: false, allowance: answer.allowance, revising: undefined });
+          this.#askForReload(answer.request);
           return;
         }
         if (summary?.error) {
@@ -632,6 +622,10 @@ export class AiAssistant {
     if (this.#snapshot.proposal) this.host.rejectProposal();
     this.host.propose(JSON.stringify(intent), picture);
     const summary = this.host.proposalSummary();
+    if (summary?.error && newerThanThisPage(summary.error)) {
+      this.#askForReload(request);
+      return;
+    }
     this.#proposed = { prompt, intent, ...(picture ? { picture } : {}) };
     this.#remember(request, { intent });
     // Another option of the same request is shown where the first was.
@@ -648,6 +642,22 @@ export class AiAssistant {
           }
         : undefined,
     });
+  }
+
+  /**
+   * The service answered `request` in an intent version this page predates:
+   * no explanation from the AI helps, a reload does (#347). Nothing is
+   * proposed, and the conversation says so.
+   */
+  #askForReload(request: number): void {
+    this.host.rejectProposal();
+    this.#proposed = undefined;
+    this.#options = [];
+    this.#set({
+      proposal: undefined,
+      turns: [...this.#snapshot.turns, { role: "notice", text: STALE_PAGE }],
+    });
+    void this.#report(request, "rejected");
   }
 
   /** Shows another of the request's options: `step` on from the one shown, round. */

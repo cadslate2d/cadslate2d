@@ -847,10 +847,79 @@ describe("a proposal the drawing has moved on from", () => {
   });
 
   test("stays while only the view and the selection change", async () => {
-    const { assistant, host } = await waiting();
-    host.enter("ZOOM", "E", "ALL");
-    assistant.follow();
+    const host = new EngineHost();
+    const { assistant } = await signedIn(host);
+    host.engine.resize(800, 600);
+    host.enter("L", "0,0", "10,0", "");
+    await assistant.ask("a circle");
+    // The overlay's grid follows the view: another view, another grid.
+    const grid = () => host.engine.readOverlay((frame) => Array.from(frame.segments));
+    const before = grid();
+    host.enter("ZOOM", "E");
+    expect(grid()).not.toEqual(before);
+    expect(host.engine.uiState().selectionCount).toBe(0);
+    host.enter("ALL");
+    expect(host.engine.uiState().selectionCount).toBe(1);
     expect(assistant.getSnapshot().proposal).toBeDefined();
+    host.engine.dispose();
+  });
+});
+
+// #588: what the engine itself says of a document it cannot read, which a
+// fake host can only guess at.
+describe("a document the engine cannot read", () => {
+  beforeAll(loadEngineForTests);
+
+  const newer = { ...CIRCLE, version: 9999 };
+  const answer = (intent: unknown, alternatives: unknown[] = []): AiAnswer => ({
+    request: 3,
+    reply: "A circle.",
+    intent,
+    alternatives,
+    allowance: allowance(98),
+  });
+
+  test("of a newer version, alone or with options, asks for a reload", async () => {
+    for (const alternatives of [[], [newer, newer]]) {
+      const { assistant, client, host } = await signedIn(new EngineHost());
+      // One waiting before it is replaced as by any answer.
+      await assistant.ask("a circle");
+      expect(assistant.getSnapshot().proposal?.headline).toBe("Adds 1 object");
+      client.answer = answer(newer, alternatives);
+      await assistant.ask("another");
+      expect(assistant.getSnapshot()).toMatchObject({ busy: false, proposal: undefined });
+      expect(assistant.getSnapshot().allowance?.remaining).toBe(98);
+      expect(assistant.getSnapshot().turns.slice(-2)).toEqual([
+        { role: "ai", text: "A circle." },
+        { role: "notice", text: STALE_PAGE },
+      ]);
+      expect(host.engine.proposalSummary()).toBeUndefined();
+      expect(client.explained).toEqual([]);
+      expect(client.outcomes.at(-1)).toEqual([3, "rejected"]);
+      host.engine.dispose();
+    }
+  });
+
+  test("of a version it reads is explained as any other stop", async () => {
+    const { assistant, client, host } = await signedIn(new EngineHost());
+    client.answer = answer({ version: 1, operations: [{ op: "circle", center: [0, 0] }] });
+    await assistant.ask("a circle");
+    expect(client.explained).toHaveLength(1);
+    expect(client.explained[0]?.[1]).toMatch(/^the proposal is not valid: .*radius/);
+    expect(assistant.getSnapshot()).toMatchObject({ busy: false, proposal: undefined });
+    expect(assistant.getSnapshot().turns.at(-1)?.text).toBe(client.explanation);
+    expect(host.engine.proposalSummary()).toBeUndefined();
+    host.engine.dispose();
+  });
+
+  test("among options, says why where it is shown, and cannot be accepted", async () => {
+    const { assistant, client, host } = await signedIn(new EngineHost());
+    client.answer = answer(CIRCLE, [{ version: 1, operations: [{ op: "circle" }] }]);
+    await assistant.ask("two options");
+    assistant.showOption(1);
+    expect(assistant.getSnapshot().proposal?.error).toMatch(/^the proposal is not valid: /);
+    assistant.accept();
+    expect(host.accepted).toBe(0);
     host.engine.dispose();
   });
 });

@@ -606,17 +606,16 @@ impl CadSession {
     }
 
     /// The file `INSERT ~` asked for (#222), read as `load_drawing` reads
-    /// one (#585) and handed to the command as a drawing; what the file held that the drawing cannot
-    /// goes to the log. A file that is not a drawing is said so.
+    /// one (#585) and handed to the command as a drawing; what the file
+    /// held that the drawing cannot goes to the log. A file that is not a
+    /// drawing is said so, and the command ends.
     pub fn insert_drawing(&mut self, bytes: &[u8], name: &str) -> u32 {
         let dirty = match open_drawing_file(bytes) {
             Ok((import, _)) => {
                 let messages = import.report.unsupported_line().into_iter().collect();
                 self.session.insert_drawing(import.drawing, name, messages)
             }
-            Err(error) => self
-                .session
-                .notify(format!("Cannot insert {name}: {error}.")),
+            Err(error) => self.session.refuse_drawing(name, &error),
         };
         self.report(dirty)
     }
@@ -642,10 +641,11 @@ impl CadSession {
     /// Runs an intent document — the JSON a model wrote (ADR-0037, #254) —
     /// against a copy of the drawing and keeps it as the proposal, which
     /// the overlay then shows. The drawing is untouched. A document that
-    /// is not valid is refused in the log, and no proposal is kept. With a
-    /// request that came with a picture (#529), its bytes — a JPEG or an
-    /// opaque PNG, as for `attach_picture` — and its file's name: what an
-    /// `underlay` lays under the drawing.
+    /// is not valid is refused in the log, and kept as a proposal stopped
+    /// by that, which its summary says (#588). With a request that came
+    /// with a picture (#529), its bytes — a JPEG or an opaque PNG, as for
+    /// `attach_picture` — and its file's name: what an `underlay` lays
+    /// under the drawing.
     pub fn propose(
         &mut self,
         intent: &str,
@@ -658,15 +658,10 @@ impl CadSession {
             })
             .transpose()
             .map_err(|error| error.explain());
-        let read = cad_intent::parse(intent).map_err(|error| format!("{error}."));
+        let read = cad_intent::parse(intent).map_err(|error| error.to_string());
         let dirty = match read.and_then(|intent| Ok((intent, picture?))) {
             Ok((intent, picture)) => self.session.propose_with(intent, picture),
-            Err(why) => {
-                self.session.reject_proposal()
-                    | self
-                        .session
-                        .notify(format!("The proposal is not valid: {why}"))
-            }
+            Err(why) => self.session.refuse_proposal(why),
         };
         self.report(dirty)
     }
@@ -1453,7 +1448,7 @@ SE",
 
     /// #254: a proposal through the calls the host makes: the drawing is
     /// untouched until Accept, which is one undo; an invalid document is
-    /// refused in the log.
+    /// refused in the log and in the summary the panel reads (#588).
     #[test]
     fn a_proposal_is_proposed_accepted_and_undone_as_one_step() {
         let mut cad = CadSession::new();
@@ -1481,7 +1476,14 @@ SE",
             None,
             None,
         );
-        assert!(cad.session.proposal().is_none());
+        let summary = cad.session.proposal().map(|p| p.summary());
+        assert!(
+            summary
+                .as_ref()
+                .and_then(|s| s.error.as_deref())
+                .is_some_and(|e| e.starts_with("the proposal is not valid: ")),
+            "{summary:?}"
+        );
         let log = cad.session.log_since(0);
         assert!(
             log.last()

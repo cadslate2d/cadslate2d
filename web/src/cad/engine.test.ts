@@ -674,7 +674,7 @@ describe("proposals", () => {
     engine.submitText("U");
     expect(engine.uiState().canUndo).toBe(false);
     engine.propose("{}");
-    expect(engine.proposalSummary()).toBeUndefined();
+    expect(engine.proposalSummary()?.error).toMatch(/^the proposal is not valid: /);
     expect(engine.logSince(0).at(-1)).toMatch(/^The proposal is not valid:/);
     engine.rejectProposal();
     engine.dispose();

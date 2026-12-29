@@ -7,7 +7,13 @@
 // the account — and everything else working signed out.
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
-import { answerKey, fakeAiService, pictureDigest, type FakeAiService } from "./ai-fake";
+import {
+  answerKey,
+  fakeAiService,
+  pictureDigest,
+  recordedAnswer,
+  type FakeAiService,
+} from "./ai-fake";
 import {
   chooseFile,
   chooseMenu,
@@ -392,6 +398,24 @@ test("a line drawn under a proposal takes it off the panel, and U undoes the lin
   expect(await contents(page)).toBe("2 objects: 1 line, 1 circle");
   await enter(page, "U");
   expect(await contents(page)).toBe("1 line");
+});
+
+test("an answer in a newer version than the page reads asks for a reload", async ({ page }) => {
+  const service = await fakeAiService(page);
+  const answer = recordedAnswer(CIRCLE);
+  if (!answer) throw new Error("the corpus has no answer to replay");
+  service.answers.set(answerKey(CIRCLE), {
+    ...answer,
+    intent: { ...(answer.intent as object), version: 9999 },
+  });
+  await openApp(page);
+  await signIn(page, service);
+  await ask(page, CIRCLE);
+  await expect(panel(page).getByTestId("ai-turns").locator(".ai__turn").last()).toContainText(
+    "This page is older than the AI service: reload it",
+  );
+  await expect(panel(page).getByTestId("ai-proposal")).toHaveCount(0);
+  expect(service.explained).toEqual([]);
 });
 
 test("the allowance shows what remains, and at the limit what to do", async ({ page }) => {
