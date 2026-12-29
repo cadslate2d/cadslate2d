@@ -1047,16 +1047,8 @@ fn structure(drawing: &Drawing) -> Vec<String> {
         .iter()
         .map(|p| p.number)
         .collect();
-    for (_, g) in drawing.groups().iter() {
-        if !g.name.starts_with(crate::bom::BALLOON_GROUP) {
-            continue;
-        }
-        let part = serde_json::from_str::<serde_json::Value>(&g.description)
-            .ok()
-            .and_then(|v| v["part"].as_u64());
-        if let Some(part) = part
-            && !parts.contains(&(part as u32))
-        {
+    for (part, _) in crate::bom::balloons_on(drawing, &sheet.group) {
+        if !parts.contains(&part) {
             findings.push(format!(
                 "A balloon names part {part}, which no bill of materials on the sheet has."
             ));

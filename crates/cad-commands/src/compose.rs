@@ -73,12 +73,15 @@ pub fn centre(drawing: &mut Drawing, space: LayoutId) -> Result<Option<usize>, S
     for (id, group) in drawing.groups().iter() {
         let view = group.name.starts_with(VIEW_GROUP) && of_sheet(&group.description);
         let marks = group.name.starts_with(SECTION_GROUP) && of_sheet(&group.description);
-        if view || marks || group.name.starts_with(crate::bom::BALLOON_GROUP) {
+        if view || marks {
             members.extend(group.members.iter().copied());
         }
         if view {
             views.push((id, group.clone()));
         }
+    }
+    for (_, balloon) in crate::bom::balloons_on(drawing, &sheet.group) {
+        members.extend(balloon.members.iter().copied());
     }
     members.sort();
     members.dedup();
