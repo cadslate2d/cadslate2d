@@ -13,8 +13,9 @@ export function TextEditor({ app }: { app: CadApp }) {
   const snapshot = useSyncExternalStore(app.ui.subscribe, app.ui.getSnapshot);
   const initial = snapshot.textEditor;
   if (initial === undefined) return null;
-  // Each request is a fresh draft: the log's length tells one from the next.
-  const key = `${snapshot.log.length}:${initial}`;
+  // Each request is a fresh draft, and the engine numbers them. Nothing else
+  // is: a line logged meanwhile must leave what is being typed alone (#580).
+  const key = snapshot.textRequest;
   return snapshot.textEditorLine ? (
     <Line key={key} app={app} initial={initial} />
   ) : (

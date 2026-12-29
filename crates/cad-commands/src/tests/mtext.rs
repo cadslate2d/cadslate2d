@@ -22,6 +22,42 @@ fn paragraphs(h: &Harness) -> Vec<MTextEntity> {
         .collect()
 }
 
+/// The host keeps the draft being typed for as long as the request is the
+/// same one, so only another request may change its number (#580).
+#[test]
+fn a_request_for_text_keeps_its_number_until_another_is_made() {
+    let mut h = Harness::new();
+    let request = |h: &Harness| h.session.ui_state().text_request;
+    let before = request(&h);
+    h.enter_all(&["MTEXT", "10,50"]);
+    assert_eq!(request(&h), before, "no editor is open yet");
+    h.enter("60,20");
+    let first = request(&h);
+    assert_ne!(first, before);
+
+    // An aid toggled, a click on the canvas, the pointer moving: the log may
+    // gain lines, and the editor is the one that was open.
+    let lines = h.log().len();
+    h.session
+        .key(crate::KeyAction::Toggle(crate::Toggle::Ortho));
+    assert!(h.log().len() > lines, "the toggle is logged");
+    h.click(300.0, 200.0);
+    h.move_to_world(p(5.0, 5.0));
+    assert_eq!(h.session.ui_state().text_editor.as_deref(), Some(""));
+    assert_eq!(request(&h), first);
+
+    h.enter("A note");
+    assert_eq!(request(&h), first, "answering asks for nothing");
+    h.enter_all(&["MTEXT", "10,50", "60,20"]);
+    let second = request(&h);
+    assert_ne!(second, first, "the same words to start from, another draft");
+    h.session.key(crate::KeyAction::Escape);
+
+    // A command that opens the editor as it starts.
+    h.enter("ALIASEDIT");
+    assert_ne!(request(&h), second);
+}
+
 #[test]
 fn mtext_takes_two_corners_then_waits_for_the_editor() {
     let mut h = Harness::new();

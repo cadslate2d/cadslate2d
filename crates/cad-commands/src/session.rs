@@ -154,6 +154,8 @@ pub struct Aim {
 struct ActiveCommand {
     name: &'static str,
     command: Box<dyn Command>,
+    /// Whether it was waiting for text from the editor after its last step.
+    asking_text: bool,
 }
 
 /// One open drawing and all interaction state around it.
@@ -183,6 +185,8 @@ pub struct Session {
     clipboard: Option<Clipboard>,
     registry: CommandRegistry,
     active: Option<ActiveCommand>,
+    /// How many times a command has opened the text editor (#580).
+    text_requests: u32,
     selection: Selection,
     /// The reference for relative coordinates: the last point given to a command.
     last_point: Point2,
@@ -286,6 +290,7 @@ impl Session {
             clipboard: None,
             registry,
             active: None,
+            text_requests: 0,
             selection: Selection::default(),
             last_point: Point2::ORIGIN,
             cursor: None,
@@ -705,6 +710,7 @@ impl Session {
                 .active
                 .as_ref()
                 .is_some_and(|active| active.command.editor_is_line()),
+            text_request: self.text_requests,
         }
     }
 
@@ -1469,9 +1475,14 @@ impl Session {
         // One invocation is one undo step, however many transactions it commits.
         self.drawing.begin_group();
         let mut dirty = cancelled
-            | self.advance(ActiveCommand { name, command }, |command, ctx| {
-                command.start(ctx)
-            });
+            | self.advance(
+                ActiveCommand {
+                    name,
+                    command,
+                    asking_text: false,
+                },
+                |command, ctx| command.start(ctx),
+            );
         // A command started with its first keyword given (#207).
         if let Some(keyword) = self
             .active
@@ -2275,6 +2286,13 @@ impl Session {
             self.log.push(why);
         }
         if step == Step::Continue {
+            // A step that leaves the editor open is the same request, whatever
+            // was logged meanwhile: the draft in it is the user's (#580).
+            let asking = active.command.editor().is_some();
+            if asking && !active.asking_text {
+                self.text_requests = self.text_requests.wrapping_add(1);
+            }
+            active.asking_text = asking;
             self.active = Some(active);
         } else {
             self.drawing.end_group();
