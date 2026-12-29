@@ -2,7 +2,9 @@
 //! method a "Select objects" prompt offers, and one made from what the
 //! objects are — their kind and their properties.
 
-use cad_document::{Color, Drawing, Entity, Linetype, Lineweight};
+use std::mem::discriminant;
+
+use cad_document::{Color, Drawing, LayerId, Linetype, Lineweight, TableRow};
 use cad_input::{ExpectedInput, InputKind, Keyword};
 
 use super::modify::{SELECT_OBJECTS, selection_expected};
@@ -84,7 +86,7 @@ enum Property {
     Style,
     /// A dimension's or a leader's dimension style.
     DimStyle,
-    /// A block reference's block.
+    /// A block reference's block, or that of a multileader's note.
     Block,
 }
 
@@ -141,15 +143,17 @@ impl Operator {
     }
 }
 
-/// One condition on a property, as parsed.
+/// One condition on a property, as parsed. A row given by name is found
+/// once, by the rule every table finds its names by, and is its ID from
+/// then on (#572).
 #[derive(Clone, Debug, PartialEq)]
 enum Test {
-    Layer(Operator, String),
+    Layer(Operator, LayerId),
     Color(Operator, Color),
     Linetype(Operator, Linetype),
     Lineweight(Operator, Lineweight),
-    /// A row of a table, by name: a text style, a dimension style, a block.
-    Named(Property, Operator, String),
+    /// A row an object refers to: a text style, a dimension style, a block.
+    Row(Operator, TableRow),
 }
 
 impl Test {
@@ -161,10 +165,9 @@ impl Test {
                     return Err("A layer is tested with = or <>.".to_owned());
                 }
                 let name = value.trim();
-                if drawing.layers().find(name).is_none() {
-                    return Err(format!("No layer named \"{name}\"."));
-                }
-                Ok(Self::Layer(operator, name.to_owned()))
+                let layer = (drawing.layers().find(name))
+                    .ok_or_else(|| format!("No layer named \"{name}\"."))?;
+                Ok(Self::Layer(operator, layer))
             }
             Property::Color => {
                 let color = Color::parse(value)
@@ -183,21 +186,22 @@ impl Test {
                 Ok(Self::Linetype(operator, linetype))
             }
             Property::Style | Property::DimStyle | Property::Block => {
-                let (noun, exists) = match property {
-                    Property::Style => ("text style", drawing.text_styles().find(value).is_some()),
+                let (noun, row) = match property {
+                    Property::Style => (
+                        "text style",
+                        drawing.text_styles().find(value).map(TableRow::TextStyle),
+                    ),
                     Property::DimStyle => (
                         "dimension style",
-                        drawing.dim_styles().find(value).is_some(),
+                        drawing.dim_styles().find(value).map(TableRow::DimStyle),
                     ),
-                    _ => ("block", drawing.blocks().find(value).is_some()),
+                    _ => ("block", drawing.blocks().find(value).map(TableRow::Block)),
                 };
                 if operator.orders() {
                     return Err(format!("A {noun} is tested with = or <>."));
                 }
-                if !exists {
-                    return Err(format!("No {noun} named \"{}\".", value.trim()));
-                }
-                Ok(Self::Named(property, operator, value.trim().to_owned()))
+                let row = row.ok_or_else(|| format!("No {noun} named \"{}\".", value.trim()))?;
+                Ok(Self::Row(operator, row))
             }
             Property::Lineweight => {
                 let lineweight = Lineweight::parse(value).ok_or_else(|| {
@@ -217,11 +221,7 @@ impl Test {
             return false;
         };
         match self {
-            Self::Layer(operator, name) => {
-                let actual = drawing.layer_of(id).map_or("", |layer| layer.name.as_str());
-                let equal = actual.eq_ignore_ascii_case(name);
-                operator.holds(equal, true)
-            }
+            Self::Layer(operator, wanted) => operator.holds(properties.layer == *wanted, true),
             Self::Color(operator, wanted) => match (operator.orders(), properties.color, wanted) {
                 (true, Color::Index(actual), Color::Index(wanted)) => {
                     operator.holds(actual, *wanted)
@@ -232,40 +232,14 @@ impl Test {
             Self::Linetype(operator, wanted) => {
                 operator.holds(properties.linetype == *wanted, true)
             }
-            // Only an object that has the property is tested by it.
-            Self::Named(property, operator, name) => {
-                let Some(entity) = drawing.entity(id) else {
-                    return false;
-                };
-                let actual = match (property, entity) {
-                    (Property::Style, Entity::Text(text)) => drawing
-                        .text_styles()
-                        .get(text.style)
-                        .map(|row| row.name.as_str()),
-                    (Property::Style, Entity::MText(text)) => drawing
-                        .text_styles()
-                        .get(text.style)
-                        .map(|row| row.name.as_str()),
-                    (Property::Style, Entity::AttributeDefinition(definition)) => drawing
-                        .text_styles()
-                        .get(definition.text.style)
-                        .map(|row| row.name.as_str()),
-                    (Property::DimStyle, Entity::Dimension(dimension)) => drawing
-                        .dim_styles()
-                        .get(dimension.style)
-                        .map(|row| row.name.as_str()),
-                    (Property::DimStyle, Entity::Leader(leader)) => drawing
-                        .dim_styles()
-                        .get(leader.style)
-                        .map(|row| row.name.as_str()),
-                    (Property::Block, Entity::BlockRef(reference)) => drawing
-                        .blocks()
-                        .get(reference.block)
-                        .map(|row| row.name.as_str()),
-                    _ => None,
-                };
-                actual.is_some_and(|actual| operator.holds(actual.eq_ignore_ascii_case(name), true))
-            }
+            // Only an object that refers to such a row is tested by it.
+            Self::Row(operator, wanted) => drawing.entity(id).is_some_and(|entity| {
+                let mut rows = entity.table_refs().into_iter();
+                rows.any(|row| {
+                    discriminant(&row) == discriminant(wanted)
+                        && operator.holds(row == *wanted, true)
+                })
+            }),
             Self::Lineweight(operator, wanted) => {
                 match (operator.orders(), properties.lineweight, wanted) {
                     (true, Lineweight::Hundredths(actual), Lineweight::Hundredths(wanted)) => {
