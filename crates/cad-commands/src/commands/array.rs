@@ -368,28 +368,33 @@ impl Command for ArrayCommand {
     /// The whole array as it stands, the number still being asked for
     /// read off the pointer: a spacing as the pointer's offset from the
     /// selection's corner, the fill as the pointer's angle about the
-    /// centre. Nothing before a count is known.
+    /// centre. Nothing before a count is known, nor where the click would
+    /// be refused: a spacing or a fill of zero.
     fn preview(&self, cursor: Point2, out: &mut Vec<OverlayItem>) {
         let spacings = self.spacings_at(cursor);
         let transforms = match (self.kind, &self.state) {
-            (Kind::Rectangular, State::RowSpacing) => Rectangular {
+            (Kind::Rectangular, State::RowSpacing) if spacings.y != 0.0 => Rectangular {
                 row_spacing: spacings.y,
                 column_spacing: spacings.x,
                 ..self.rectangular
             }
             .transforms(),
-            (Kind::Rectangular, State::ColumnSpacing) => Rectangular {
+            (Kind::Rectangular, State::ColumnSpacing) if spacings.x != 0.0 => Rectangular {
                 column_spacing: spacings.x,
                 ..self.rectangular
             }
             .transforms(),
             (Kind::Polar, State::Fill) => {
                 let degrees = angle_degrees(cursor - self.polar.center);
-                Polar {
-                    fill_degrees: if degrees == 0.0 { 360.0 } else { degrees },
-                    ..self.polar
+                if degrees == 0.0 {
+                    Vec::new()
+                } else {
+                    Polar {
+                        fill_degrees: degrees,
+                        ..self.polar
+                    }
+                    .transforms()
                 }
-                .transforms()
             }
             (Kind::Polar, State::Rotate) => self.polar.transforms(),
             _ => return,

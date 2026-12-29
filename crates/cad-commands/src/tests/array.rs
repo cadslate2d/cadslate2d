@@ -394,7 +394,10 @@ fn a_spacing_clicked_is_the_one_previewed_below_and_to_the_left_too() {
 fn a_spacing_clicked_level_with_the_corner_is_asked_for_again() {
     let mut h = Harness::with_entities([LineEntity::new(p(0.0, 0.0), p(10.0, 0.0)).into()]);
     h.click_world(p(5.0, 0.0));
-    h.enter_all(&["ARRAY", "R", "2", "1", "40,0"]);
+    h.enter_all(&["ARRAY", "R", "2", "1"]);
+    h.move_to_world(p(40.0, 0.0));
+    assert!(previewed(&h).is_empty(), "nothing the click would refuse");
+    h.click_world(p(40.0, 0.0));
     assert_eq!(last(&h), "The distance between rows cannot be zero.");
     assert_eq!(h.prompt(), "Specify the distance between rows:");
     h.enter("40,-25");
@@ -404,6 +407,32 @@ fn a_spacing_clicked_level_with_the_corner_is_asked_for_again() {
         made[0].1,
         LineEntity::new(p(0.0, -25.0), p(10.0, -25.0)).into()
     );
+}
+
+/// #561: the fill read off a pointer level with the centre, to its right,
+/// is zero, which the click refuses; no whole turn is previewed there.
+#[test]
+fn a_fill_clicked_at_no_angle_is_refused_and_not_previewed() {
+    let mut h = Harness::with_entities([CircleEntity::new(p(40.0, 0.0), 5.0).into()]);
+    let id = h.ids()[0];
+    h.click_world(p(45.0, 0.0));
+    h.enter_all(&["ARRAY", "P", "0,0", "4"]);
+    h.move_to_world(p(80.0, 0.0));
+    assert!(previewed(&h).is_empty(), "nothing the click would refuse");
+    h.click_world(p(80.0, 0.0));
+    assert_eq!(last(&h), "The angle to fill is up to 360°, and not zero.");
+    // A quarter turn is previewed, and is what the click fills.
+    h.move_to_world(p(0.0, 80.0));
+    let preview = previewed(&h);
+    assert_eq!(preview.len(), 3);
+    h.click_world(p(0.0, 80.0));
+    h.enter("Y");
+    let source = h.session.drawing().entity(id).unwrap();
+    let made = copies(&h, &[id]);
+    assert_eq!(made.len(), 3);
+    for ((_, copy), transform) in made.iter().zip(&preview) {
+        assert_eq!(copy, &source.transformed(transform), "as previewed");
+    }
 }
 
 #[test]
