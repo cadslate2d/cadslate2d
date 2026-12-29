@@ -185,6 +185,28 @@ pub fn balloon(number: u32, on: Point2, at: Point2, unit: f64) -> Vec<Entity> {
     out
 }
 
+/// The circles of the balloons in the drawing, each where it is now: moved
+/// with its sheet's views (CENTERVIEWS) or by hand, it is not where it was
+/// put (#599). A balloon's circle is the largest of its group; the other is
+/// the dot on the part.
+pub fn balloon_circles(drawing: &cad_document::Drawing) -> Vec<CircleEntity> {
+    drawing
+        .groups()
+        .iter()
+        .filter(|(_, group)| group.name.starts_with(BALLOON_GROUP))
+        .filter_map(|(_, group)| {
+            group
+                .members
+                .iter()
+                .filter_map(|id| match drawing.entity(*id) {
+                    Some(Entity::Circle(circle)) => Some(*circle),
+                    _ => None,
+                })
+                .max_by(|a, b| a.radius.total_cmp(&b.radius))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -12,7 +12,9 @@ use cad_geometry::composition::Role;
 use cad_input::ExpectedInput;
 use serde_json::json;
 
-use crate::bom::{BALLOON, BALLOON_GROUP, BALLOON_LAYER, Part, TABLE_LAYER, balloon, table};
+use crate::bom::{
+    BALLOON, BALLOON_GROUP, BALLOON_LAYER, Part, TABLE_LAYER, balloon, balloon_circles, table,
+};
 use crate::compose::{NewView, compose, parts_on, sheet_of, views_on};
 use crate::{Command, CommandContext, CommandInput, Prompt, Step};
 
@@ -194,16 +196,7 @@ impl BalloonCommand {
         };
         let unit = sheet.frame.units_per_mm;
         // Clear of the balloons already there: moved out along its leader.
-        let others: Vec<Point2> = ctx
-            .drawing
-            .groups()
-            .iter()
-            .filter(|(_, g)| g.name.starts_with(BALLOON_GROUP))
-            .filter_map(|(_, g)| {
-                let v: serde_json::Value = serde_json::from_str(&g.description).ok()?;
-                Some(Point2::new(v["at"][0].as_f64()?, v["at"][1].as_f64()?))
-            })
-            .collect();
+        let others = balloon_circles(ctx.drawing);
         let clear = 2.0 * BALLOON * unit + unit;
         let away = at - on;
         let length = away.x.hypot(away.y);
@@ -214,7 +207,7 @@ impl BalloonCommand {
         };
         let mut at = at;
         for _ in 0..20 {
-            if others.iter().all(|o| o.distance_to(at) >= clear) {
+            if others.iter().all(|o| o.center.distance_to(at) >= clear) {
                 break;
             }
             at = at + step;
@@ -245,8 +238,7 @@ impl BalloonCommand {
         match made {
             Ok(members) => {
                 let mut group = Group::named(name, members);
-                group.description =
-                    json!({"part": number, "at": [at.x, at.y], "sheet": sheet.group}).to_string();
+                group.description = json!({"part": number, "sheet": sheet.group}).to_string();
                 group.selectable = false;
                 if transaction.add_group(group).is_ok() {
                     transaction.commit();

@@ -93,13 +93,10 @@ fn a_balloon_names_a_part_of_the_bill_and_stays_clear_of_another() {
         .map(|(_, g)| g.clone())
         .collect();
     assert_eq!(balloons.len(), 2);
-    let centre = |g: &cad_document::Group| {
-        let v: serde_json::Value = serde_json::from_str(&g.description).unwrap();
-        Point2::new(v["at"][0].as_f64().unwrap(), v["at"][1].as_f64().unwrap())
-    };
-    assert_eq!(centre(&balloons[0]), Point2::new(130.0, 130.0));
+    let circles = crate::bom::balloon_circles(drawing);
+    assert_eq!(circles[0].center, Point2::new(130.0, 130.0));
     assert!(
-        centre(&balloons[0]).distance_to(centre(&balloons[1])) >= 11.0 - 1e-9,
+        circles[0].center.distance_to(circles[1].center) >= 11.0 - 1e-9,
         "moved clear"
     );
     // A leader, a dot, the circle, the number.
@@ -164,5 +161,64 @@ fn notes_are_a_wrapped_block_placed_as_a_view() {
         h.entities()
             .iter()
             .any(|e| matches!(e, Entity::Text(t) if t.content == "NOTES"))
+    );
+}
+
+/// #599: a balloon stays clear of those there where they are now, not
+/// where they were put: moved with the sheet's views, or by hand.
+#[test]
+fn a_balloon_stays_clear_of_one_that_was_moved() {
+    let centres = |h: &Harness| -> Vec<Point2> {
+        crate::bom::balloon_circles(h.session.drawing())
+            .iter()
+            .map(|c| c.center)
+            .collect()
+    };
+    let typed = |p: Point2| format!("{},{}", p.x, p.y);
+    let on = |at: Point2| typed(at - cad_core::Vec2::new(30.0, 30.0));
+
+    let mut h = sheet();
+    h.enter_all(&["BOMTABLE", "1, Shell, 2", "2, Frame, 1", "", ""]);
+    h.enter_all(&["BALLOON", "1", "100,100", "130,130", ""]);
+    let put = centres(&h)[0];
+    h.enter("CENTERVIEWS");
+    let moved = centres(&h)[0];
+    assert!(put.distance_to(moved) > 11.0, "{put:?} to {moved:?}");
+    // On it, as it is now: out along the leader.
+    h.enter_all(&["BALLOON", "2", &on(moved), &typed(moved), ""]);
+    let [first, second] = centres(&h)[..] else {
+        panic!("{:?}", h.log())
+    };
+    assert_eq!(first, moved);
+    assert!(
+        first.distance_to(second) >= 11.0 - 1e-9,
+        "{first:?} and {second:?}"
+    );
+    // Where it was is free.
+    h.enter_all(&["BALLOON", "2", &on(put), &typed(put), ""]);
+    assert!(centres(&h)[2].distance_to(put) < 1e-9, "{:?}", centres(&h));
+
+    // Moved by hand.
+    let mut h = sheet();
+    h.enter_all(&["BOMTABLE", "1, Shell, 2", "", ""]);
+    h.enter_all(&["BALLOON", "1", "100,100", "130,130", ""]);
+    let members = h
+        .session
+        .drawing()
+        .groups()
+        .iter()
+        .find(|(_, g)| g.name.starts_with(BALLOON_GROUP))
+        .map(|(_, g)| g.members.clone())
+        .unwrap();
+    h.session.select_only(&members);
+    h.enter_all(&["MOVE", "0,0", "50,0"]);
+    h.enter_all(&["BALLOON", "1", "150,100", "180,130", ""]);
+    let [first, second] = centres(&h)[..] else {
+        panic!("{:?}", h.log())
+    };
+    assert_eq!(first, Point2::new(180.0, 130.0));
+    assert!(
+        first.distance_to(second) >= 11.0 - 1e-9,
+        "{first:?} and {second:?}"
     );
 }
