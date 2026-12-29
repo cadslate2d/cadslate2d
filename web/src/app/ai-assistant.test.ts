@@ -860,6 +860,7 @@ describe("a proposal the drawing has moved on from", () => {
     expect(host.engine.uiState().selectionCount).toBe(0);
     host.enter("ALL");
     expect(host.engine.uiState().selectionCount).toBe(1);
+    assistant.follow();
     expect(assistant.getSnapshot().proposal).toBeDefined();
     host.engine.dispose();
   });
