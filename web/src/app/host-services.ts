@@ -164,9 +164,10 @@ export const downloadFiles: FileAccess = {
           resolve(undefined);
           return;
         }
-        void file
-          .arrayBuffer()
-          .then((buffer) => resolve({ name: file.name, bytes: new Uint8Array(buffer) }));
+        // One that cannot be read rejects, for the caller to say so (#586).
+        resolve(
+          file.arrayBuffer().then((buffer) => ({ name: file.name, bytes: new Uint8Array(buffer) })),
+        );
       });
       input.addEventListener("cancel", () => resolve(undefined));
       input.click();
