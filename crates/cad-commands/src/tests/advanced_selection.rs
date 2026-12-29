@@ -746,6 +746,81 @@ fn qselect_tests_text_styles_dimension_styles_and_blocks_by_name() {
     h.escape();
 }
 
+/// #572: a name typed in another case is the same name, accents and all,
+/// in every table: what the table finds is what the objects are tested by.
+#[test]
+fn qselect_finds_accented_names_typed_in_another_case() {
+    use cad_document::{
+        Block, BlockReferenceEntity, DimStyle, DimensionEntity, EntityRecord, MLeaderContent,
+        MLeaderEntity, Measure, TextEntity, TextStyle,
+    };
+    let mut drawing = Drawing::new();
+    let mut tx = drawing.transaction();
+    let steel = tx.add_layer(Layer::named("AÇO")).unwrap();
+    let title = tx.add_text_style(TextStyle::named("TÍTULO")).unwrap();
+    let detail = tx.add_dim_style(DimStyle::named("SEÇÃO")).unwrap();
+    let edge = EntityRecord::new(line(0.0, 0.0, 10.0, 0.0), Properties::default());
+    let door = tx
+        .define_block(Block::new("PORTÃO", p(0.0, 0.0), vec![edge.clone()]))
+        .unwrap();
+    let other = tx
+        .define_block(Block::new("Portao", p(0.0, 0.0), vec![edge]))
+        .unwrap();
+    let line = tx
+        .insert_with(line(0.0, 0.0, 9.0, 0.0), Properties::on(steel))
+        .unwrap();
+    let text = TextEntity::new(p(0.0, 0.0), 5.0, 0.0, "Plain");
+    let plain = tx.insert(text.clone()).unwrap();
+    let titled = tx
+        .insert(TextEntity {
+            style: title,
+            ..text
+        })
+        .unwrap();
+    let measure = Measure::Aligned {
+        a: p(0.0, 20.0),
+        b: p(50.0, 20.0),
+    };
+    let dimension = tx
+        .insert(DimensionEntity {
+            style: detail,
+            ..DimensionEntity::new(measure, p(25.0, 30.0))
+        })
+        .unwrap();
+    let placed = |block| BlockReferenceEntity::new(block, p(200.0, 0.0), 1.0, 0.0);
+    let portao = tx.insert(placed(door)).unwrap();
+    let plainer = tx.insert(placed(other)).unwrap();
+    // A multileader whose note is the block has the block too.
+    let noted = tx
+        .insert(MLeaderEntity::new(
+            p(0.0, 50.0),
+            p(20.0, 60.0),
+            MLeaderContent::Block {
+                block: door,
+                scale: 1.0,
+            },
+        ))
+        .unwrap();
+    tx.commit();
+    let mut h = Harness::with_drawing(drawing);
+    let everything = h.ids();
+    let mut found = |property: &str, test: &str| {
+        h.enter_all(&["QS", "", property, test, ""]);
+        selected(&h)
+    };
+    for steel in ["aço", "= AÇO", "Aço"] {
+        assert_eq!(found("L", steel), [line], "{steel}");
+    }
+    let others: Vec<_> = everything.into_iter().filter(|id| *id != line).collect();
+    assert_eq!(found("L", "<> aço"), others);
+    assert_eq!(found("S", "título"), [titled]);
+    assert_eq!(found("S", "<> título"), [plain]);
+    assert_eq!(found("DIM", "seção"), [dimension]);
+    assert_eq!(found("DIM", "<> seção"), []);
+    assert_eq!(found("B", "portão"), [portao, noted]);
+    assert_eq!(found("B", "<> portão"), [plainer]);
+}
+
 /// #207: each selection method by its full name at the idle prompt builds
 /// the same selection as through SELECT, its method named in the panel;
 /// the short forms there are still other commands.
