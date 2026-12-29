@@ -217,15 +217,7 @@ export class AiAssistant {
       error instanceof AiError
         ? error
         : new AiError("unavailable", "Something went wrong with the AI. Try again.");
-    if (failure.kind === "signed-out") {
-      this.#forget();
-      this.#set({
-        status: "signed-out",
-        email: undefined,
-        allowance: undefined,
-        billing: undefined,
-      });
-    }
+    if (failure.kind === "signed-out") this.#endSession();
     this.#set({
       busy: false,
       error: {
@@ -817,16 +809,7 @@ export class AiAssistant {
 
   async signOut(): Promise<void> {
     const kept = this.#kept;
-    this.#forget();
-    this.#endConversation();
-    this.#set({
-      status: "signed-out",
-      email: undefined,
-      allowance: undefined,
-      billing: undefined,
-      turns: [],
-      error: undefined,
-    });
+    this.#endSession();
     if (kept && this.client) await this.client.signOut(kept.session).catch(() => undefined);
   }
 
@@ -836,19 +819,30 @@ export class AiAssistant {
     this.#set({ busy: true, error: undefined });
     try {
       await this.client.deleteAccount(this.#kept.session);
-      this.#forget();
-      this.#endConversation();
-      this.#set({
-        status: "signed-out",
-        email: undefined,
-        allowance: undefined,
-        billing: undefined,
-        turns: [],
-        busy: false,
-      });
+      this.#endSession();
     } catch (error) {
       this.#fail(error);
     }
+  }
+
+  /**
+   * The session is over, however it ended: signed out of, its account
+   * deleted, or refused by the service, as one that expired is (#591).
+   * Nothing of it stays: with only the sign-in form shown, a proposal left
+   * on the canvas could be neither accepted nor rejected.
+   */
+  #endSession(): void {
+    this.#forget();
+    this.#endConversation();
+    this.#set({
+      status: "signed-out",
+      email: undefined,
+      allowance: undefined,
+      billing: undefined,
+      turns: [],
+      busy: false,
+      error: undefined,
+    });
   }
 
   /** Drops the proposal and forgets the conversation: the account it was with is gone. */

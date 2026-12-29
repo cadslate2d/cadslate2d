@@ -1023,6 +1023,103 @@ describe("a document the engine cannot read", () => {
   });
 });
 
+// #591: a session the service ends takes its proposal along, as signing out does.
+describe("a session that is over", () => {
+  beforeAll(loadEngineForTests);
+
+  const over = new AiError("signed-out", "Sign in to use the AI.");
+  const ways: [string, (assistant: AiAssistant, client: FakeClient) => Promise<void>][] = [
+    [
+      "the next request",
+      async (assistant, client) => {
+        client.answer = over;
+        await assistant.ask("another");
+      },
+    ],
+    [
+      "a revision",
+      async (assistant, client) => {
+        client.answer = over;
+        assistant.revise();
+        await assistant.ask("bigger");
+      },
+    ],
+    [
+      "the refresh on coming back to the window",
+      async (assistant, client) => {
+        client.account = () => Promise.reject(over);
+        await assistant.refresh();
+      },
+    ],
+    [
+      "the way to Pro",
+      async (assistant, client) => {
+        client.checkout = () => Promise.reject(over);
+        await assistant.upgrade("month");
+      },
+    ],
+  ];
+
+  test.each(ways)("by %s leaves nothing of it on the canvas", async (_way, end) => {
+    const { assistant, client, host, store } = await signedIn(new EngineHost());
+    await assistant.ask("a circle");
+    expect(host.engine.proposalSummary()?.headline).toBe("Adds 1 object");
+    await end(assistant, client);
+    expect(host.engine.proposalSummary()).toBeUndefined();
+    expect(store.value).toBeUndefined();
+    expect(assistant.getSnapshot()).toMatchObject({
+      status: "signed-out",
+      email: undefined,
+      allowance: undefined,
+      proposal: undefined,
+      revising: undefined,
+      turns: [],
+      busy: false,
+      error: { kind: "signed-out", message: "Sign in to use the AI." },
+    });
+
+    // Signed in again, the conversation starts afresh.
+    client.answer = new FakeClient().answer;
+    client.account = new FakeClient().account;
+    await assistant.start("#ai-sign-in=good-token");
+    await assistant.ask("a circle");
+    expect(client.asked.at(-1)?.request).not.toHaveProperty("history");
+    expect(client.asked.at(-1)?.request).not.toHaveProperty("previous");
+    expect(assistant.getSnapshot().proposal?.headline).toBe("Adds 1 object");
+    host.engine.dispose();
+  });
+
+  test("by a request with a picture drops the picture too", async () => {
+    const { assistant, client, host } = await signedIn();
+    host.picks = {
+      name: "plan.png",
+      mediaType: "image/png",
+      width: 8,
+      height: 4,
+      bytes: new Uint8Array([1, 2, 3]),
+    };
+    await assistant.attach();
+    expect(assistant.getSnapshot().attachment?.name).toBe("plan.png");
+    client.answer = over;
+    await assistant.ask("trace it");
+    await assistant.sendWithout();
+    expect(assistant.getSnapshot()).toMatchObject({
+      status: "signed-out",
+      attachment: undefined,
+      consent: undefined,
+    });
+  });
+
+  test("is not how any other failure ends: the proposal stays", async () => {
+    const { assistant, client, host } = await signedIn();
+    await assistant.ask("a circle");
+    client.answer = new AiError("offline", "The AI service cannot be reached.");
+    await assistant.ask("another");
+    expect(assistant.getSnapshot().proposal).toBeDefined();
+    expect(host.rejected).toBe(0);
+  });
+});
+
 describe("options (#10)", () => {
   const circle = (radius: number) => ({
     version: 1,
