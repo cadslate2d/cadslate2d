@@ -460,3 +460,76 @@ fn a_pattern_hatch_comes_apart_into_its_lines() {
     h.undo();
     assert_eq!(hatches(&h).len(), 1);
 }
+
+/// #573: a loop drawn twice bounds what it bounds once, whatever drew it
+/// again: another circle, BOUNDARY, or a polyline from another corner, the
+/// other way round, with its arcs cut elsewhere. The fill is even-odd, so
+/// an island counted twice would be filled.
+#[test]
+fn an_island_drawn_twice_is_left_out_of_the_hatch() {
+    let square = |x0: f64, x1: f64| {
+        let corners = vec![p(x0, x0), p(x1, x0), p(x1, x1), p(x0, x1)];
+        PolylineEntity::new(corners, true)
+    };
+    let hatched = |h: &Harness, islands: usize, area: f64| {
+        let all = hatches(h);
+        let hatch = all.last().expect("a hatch");
+        assert_eq!(hatch.loops.len(), 1 + islands, "{:?}", hatch.loops);
+        // The fill follows an arc by chords: its area is a hair more.
+        assert!((hatch.area() - area).abs() < 1.0, "{}", hatch.area());
+        assert!(!hatch.contains(p(50.0, 50.0)));
+    };
+    let circle = CircleEntity::new(p(50.0, 50.0), 10.0);
+    let around = 100.0 * 100.0 - PI * 100.0;
+
+    let quarter = (PI / 8.0).tan();
+    let turned = PolylineEntity::with_bulges(
+        [0.3_f64, 0.3 + 1.5 * PI, 0.3 + PI, 0.3 + 0.5 * PI]
+            .map(|angle| p(50.0 + 10.0 * angle.cos(), 50.0 + 10.0 * angle.sin()))
+            .to_vec(),
+        vec![-quarter; 4],
+        true,
+    );
+    for again in [Entity::from(circle), turned.into()] {
+        let drawn: [Entity; 3] = [square(0.0, 100.0).into(), circle.into(), again];
+        let mut h = Harness::with_entities(drawn);
+        h.enter("HATCH");
+        h.move_to_world(p(5.0, 5.0));
+        assert_eq!(previewed(&h).unwrap().loops.len(), 2);
+        h.enter("5,5");
+        hatched(&h, 1, around);
+        // Selected, the loops are the same ones.
+        h.undo();
+        h.enter_all(&["HATCH", "S", "ALL", ""]);
+        hatched(&h, 1, around);
+    }
+
+    // As the issue has it: BOUNDARY draws the rectangle and the circle again.
+    let mut h = Harness::with_entities([square(0.0, 100.0).into(), circle.into()]);
+    h.enter_all(&["BOUNDARY", "5,5", "", "HATCH", "5,5"]);
+    assert_eq!(h.entities().len(), 5, "four boundaries and the hatch");
+    hatched(&h, 1, around);
+
+    // An island of lines, each drawn twice, as files bring them: one after
+    // the other, or side by side and the other way round.
+    let corners = [p(40.0, 40.0), p(60.0, 40.0), p(60.0, 60.0), p(40.0, 60.0)];
+    let side = |i: usize| LineEntity::new(corners[i % 4], corners[(i + 1) % 4]);
+    let back = |i: usize| LineEntity::new(corners[(i + 1) % 4], corners[i % 4]);
+    let whole: Vec<Entity> = (0..8).map(|i| side(i).into()).collect();
+    let pairs: Vec<Entity> = (0..4)
+        .flat_map(|i| [side(i).into(), back(i).into()])
+        .collect();
+    for lines in [whole, pairs] {
+        let mut h = Harness::with_entities([square(0.0, 100.0).into()].into_iter().chain(lines));
+        h.enter_all(&["HATCH", "5,5"]);
+        hatched(&h, 1, 1e4 - 400.0);
+    }
+
+    // A ring drawn twice, about an island: both its edges count, once each.
+    let rings = [30.0, 40.0, 30.0, 40.0].map(|x| Entity::from(square(x, 100.0 - x)));
+    let mut h = Harness::with_entities([square(0.0, 100.0).into()].into_iter().chain(rings));
+    h.enter_all(&["HATCH", "5,5"]);
+    let hatch = hatches(&h).pop().unwrap();
+    assert_eq!(hatch.loops.len(), 3);
+    assert!((hatch.area() - (1e4 - 1600.0 + 400.0)).abs() < 1e-6);
+}

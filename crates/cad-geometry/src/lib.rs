@@ -31,6 +31,7 @@ mod path_offset;
 mod pattern;
 mod polygon;
 mod polyline;
+mod retraced;
 mod segment;
 mod select;
 pub mod spline;
@@ -73,6 +74,7 @@ pub use polyline::{
     arc_from_bulge, bulge_end_tangent, bulge_from_arc, bulge_from_tangent, bulge_primitive,
     is_straight, polyline_closes, polyline_primitives, polyline_spans,
 };
+pub use retraced::without_retraced;
 pub use segment::Segment;
 pub use select::SelectionShape;
 pub use spline::{CHORD_TOLERANCE, MAX_POINTS, Spline, fit_parameters};
