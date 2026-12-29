@@ -55,6 +55,7 @@ export type AiStatus =
   | "starting"
   | "signed-out"
   | "link-sent"
+  | "unreached" // a session is kept, and the service did not answer for its account (#590)
   | "signed-in";
 
 /** A picture that goes with a request, as the panel shows it (#529). */
@@ -270,8 +271,19 @@ export class AiAssistant {
       }
       await this.#refreshAccount();
     } catch (error) {
-      this.#set({ status: "signed-out" });
-      if (token) this.#fail(error);
+      if (this.#kept && !(error instanceof AiError && error.kind === "signed-out")) {
+        // The service did not answer, which signs no one out: `refresh`
+        // asks again (#590).
+        this.#set({ status: "unreached", email: this.#kept.email });
+        this.#fail(error);
+      } else {
+        // A session the service refuses is over. One kept from before a
+        // link that could not be spent is there for the next visit, unless
+        // the service refused the link: `#fail` then forgets it too.
+        if (this.#kept) this.#forget();
+        this.#set({ status: "signed-out" });
+        if (token) this.#fail(error);
+      }
     }
     return rest;
   }
@@ -291,13 +303,16 @@ export class AiAssistant {
   }
 
   /**
-   * Reads the account again — when the user comes back from paying, say.
-   * A refusal for the plan goes once the plan holds it; other problems stay.
+   * Reads the account again — when the user comes back from paying, say, or
+   * after the service did not answer at the start (#590), which is over once
+   * it does. A refusal for the plan goes once the plan holds it; other
+   * problems stay.
    */
   async refresh(): Promise<void> {
-    if (!this.client || !this.#kept || this.#snapshot.status !== "signed-in") return;
+    const { status } = this.#snapshot;
+    if (!this.client || !this.#kept || (status !== "signed-in" && status !== "unreached")) return;
     const asker = this.#kept;
-    const error = this.#snapshot.error;
+    const error = status === "signed-in" ? this.#snapshot.error : undefined;
     try {
       await this.#refreshAccount();
     } catch (failure) {
