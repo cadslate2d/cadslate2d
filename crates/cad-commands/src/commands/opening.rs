@@ -8,8 +8,8 @@
 //! transaction. The geometry is `cad_geometry::Opening`; the faces are cut
 //! as `BREAK` cuts, so a polyline face — a plan's outer face — is cut as
 //! well as a line. The jambs take the face's own properties; what is not a
-//! wall, or an opening that would reach past a face's end, is refused
-//! with the reason.
+//! wall, a wall whose face across is on a locked layer, or an opening that
+//! would reach past a face's end, is refused with the reason.
 
 use cad_core::tolerance::LinearTolerance;
 use cad_core::{Aabb, EntityId, Point2};
@@ -339,6 +339,18 @@ impl Command for OpeningCommand {
                     })
                     .min_by(|a, b| a.0.total_cmp(&b.0));
                 match mate {
+                    // The command found this face itself, so the session has
+                    // not refused it (#566). A farther one is another wall's.
+                    Some((_, mate, _)) if ctx.drawing.is_locked(mate) => {
+                        let layer = ctx
+                            .drawing
+                            .layer_of(mate)
+                            .map_or_else(String::new, |layer| layer.name.clone());
+                        ctx.message(format!(
+                            "The face across from that one is on the locked layer \"{layer}\"."
+                        ));
+                        State::Face
+                    }
                     Some((_, mate, second)) => State::Centre {
                         wall: Wall {
                             face: entity,
