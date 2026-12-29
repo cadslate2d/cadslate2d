@@ -35,6 +35,7 @@ export function NumberField({
   title,
   autoFocus,
   onChange,
+  onCorrected,
 }: {
   id: string;
   className: string;
@@ -45,6 +46,8 @@ export function NumberField({
   autoFocus?: boolean;
   /** A number within the limits, typed or stepped to. */
   onChange: (value: number) => void;
+  /** Leaving the field put another number in place of what was typed. */
+  onCorrected?: () => void;
 }) {
   /** What is being typed; undefined when the field shows the value. */
   const [draft, setDraft] = useState<string>();
@@ -74,7 +77,9 @@ export function NumberField({
         const typed = applicable(text, limits);
         if (typed !== undefined && typed !== value) onChange(typed);
       }}
-      onBlur={settle}
+      onBlur={() => {
+        if (!settle()) onCorrected?.();
+      }}
       onKeyDown={(event) => {
         // Enter that had to put another number in place of what was typed
         // does that alone: what it would submit has not been seen.

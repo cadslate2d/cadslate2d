@@ -2,7 +2,7 @@
 // name, the page by its number — typed, or stepped through — with the page
 // drawn small once pdf.js has drawn it, and Attach or Cancel. A narrow
 // dialog over the canvas (§5), as the export warning is.
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import type { CadApp } from "../app/cad-app";
 import { NumberField } from "./NumberField";
 
@@ -21,6 +21,13 @@ export function PdfPageDialog({ app }: { app: CadApp }) {
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [app, choice]);
+  // Whether the click or key under way corrected the page's number by leaving
+  // its field. An Attach that did shows the page and no more, as Enter in the
+  // field does: a page never seen is not attached (#582).
+  const corrected = useRef(false);
+  const begin = () => {
+    corrected.current = false;
+  };
   if (!choice) return null;
   return (
     <form
@@ -28,9 +35,12 @@ export function PdfPageDialog({ app }: { app: CadApp }) {
       role="dialog"
       aria-label="Choose a page"
       data-testid="pdf-page"
+      onPointerDownCapture={begin}
+      onKeyDownCapture={begin}
       onSubmit={(event) => {
         event.preventDefault();
-        app.choosePdfPage();
+        if (!corrected.current) app.choosePdfPage();
+        begin();
       }}
     >
       <p className="warning__title">Which page of {choice.name} do you want to attach?</p>
@@ -62,6 +72,9 @@ export function PdfPageDialog({ app }: { app: CadApp }) {
             value={choice.page}
             autoFocus
             onChange={(page) => app.showPdfPage(page)}
+            onCorrected={() => {
+              corrected.current = true;
+            }}
           />
           <span className="settings__label">of {choice.pages}</span>
           <button
