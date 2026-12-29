@@ -1212,7 +1212,9 @@ pub fn describe(h: &Harness) -> Vec<String> {
                     "dimension {} {} text {}",
                     d.measure.kind(),
                     n(d.value()),
-                    n(d.layout(drawing.tables().dim_style(d.style)).text.height)
+                    d.layout(drawing.tables().dim_style(d.style))
+                        .text
+                        .map_or_else(|| "none".to_owned(), |text| n(text.height))
                 ),
                 // The points it passes through: the same curve, however asked.
                 Entity::Spline(s) if !s.fit.is_empty() => {

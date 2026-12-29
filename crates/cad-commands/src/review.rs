@@ -50,8 +50,10 @@ pub fn review(drawing: &Drawing) -> Vec<String> {
     for (_, entity, _) in &boxed {
         if let Entity::Dimension(dimension) = entity {
             let layout = dimension.layout(tables.dim_style(dimension.style));
-            let figures = Entity::Text(layout.text.clone());
-            texts.push((layout.text.content.clone(), figures.bounds(tables)));
+            texts.extend(layout.text.map(|text| {
+                let bounds = text.bounds();
+                (text.content, bounds)
+            }));
         }
     }
     findings.extend(overlapping_texts(&texts));

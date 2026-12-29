@@ -136,6 +136,9 @@ const ATTRIBUTE_PARAGRAPH: &str = "(attribute of several lines)";
 /// Report key for an XLINE or a RAY in a block's definition: a block
 /// cannot hold one, so it is left out (#415).
 const CONSTRUCTION_IN_BLOCK: &str = "(XLINE or RAY in a block)";
+/// Most of a path the report gives, counted from its end: a file name is no
+/// longer.
+const MAX_PATH_SHOWN: usize = 255;
 /// Report key for an INSERT of a block the file never defines: not imported.
 const INSERT_UNDEFINED: &str = "(INSERT of an undefined block)";
 /// Report key for the text and shapes of a complex linetype: the dashes
@@ -495,6 +498,8 @@ struct Pending {
     block: Option<String>,
     /// A multileader's style, by the handle of its MLEADERSTYLE (#240).
     mleader_style: Option<String>,
+    /// The sizes a multileader is drawn at, its style's or its own (#640).
+    mleader_sizes: crate::mleader::Sizes,
     /// It carried something the drawing cannot hold.
     dropped: bool,
     /// Group 67: the entity is in paper space (#191).
@@ -523,6 +528,7 @@ impl Default for Pending {
             dim_style: None,
             block: None,
             mleader_style: None,
+            mleader_sizes: crate::mleader::Sizes::default(),
             dropped: false,
             paper: false,
             viewport_number: None,
@@ -580,6 +586,8 @@ struct Tables {
     text_style_ids: HashMap<String, Option<TextStyleId>>,
     dim_style_ids: HashMap<String, Option<DimStyleId>>,
     block_ids: HashMap<String, BlockId>,
+    /// The external references, by the same keys.
+    external: HashSet<String>,
     created_layers: usize,
     created_linetypes: usize,
     created_text_styles: usize,
@@ -638,6 +646,16 @@ enum OpenBlock {
     Skipped,
 }
 
+/// Where the reference read last is: at the end of the list that took it.
+#[derive(Clone, Copy, Debug)]
+enum OpenReference {
+    /// The model's list, or that of the block being read.
+    Here,
+    /// The active layout's: an INSERT in the ENTITIES section flagged as
+    /// paper (67).
+    ActivePaper,
+}
+
 /// The table is full: one more row is one too many.
 struct TableFull;
 
@@ -655,6 +673,11 @@ impl Tables {
 
     fn has_block(&self, name: &str) -> bool {
         self.block_ids.contains_key(&Self::key(name))
+    }
+
+    /// Whether the block of that name is another drawing's (#644).
+    fn is_external(&self, name: &str) -> bool {
+        self.external.contains(&Self::key(name))
     }
 
     /// The ID the block of that name will have, if the file defined it.
@@ -841,6 +864,9 @@ struct Reader<'a> {
     report: ImportReport,
     /// An R12-style POLYLINE whose VERTEX records are still being read.
     open_polyline: Option<PolylineBuilder>,
+    /// The reference the ATTRIBs being read are of, until its SEQEND: none
+    /// when its INSERT was not kept (#638).
+    open_reference: Option<OpenReference>,
     /// The block definition being read, in the BLOCKS section.
     open_block: Option<OpenBlock>,
     /// Entities read so far, in the drawing and in its blocks together,
@@ -885,6 +911,10 @@ struct Reader<'a> {
     mleader_style_records: Vec<Vec<RawGroup>>,
     /// Each multileader style's handle, upper case, to the ID it takes.
     mleader_style_ids: HashMap<String, MLeaderStyleId>,
+    /// The multileader styles by ID, `Standard` first; and each one's ID by
+    /// its name, upper case.
+    mleader_styles: Vec<MLeaderStyle>,
+    mleader_style_names: HashMap<String, MLeaderStyleId>,
 }
 
 /// An angle in degrees brought into (−180, 180]: a slant of 345° is one of
@@ -945,25 +975,24 @@ fn attach_leader_notes(mut list: Vec<(Entity, Pending)>) -> (Vec<(Entity, Pendin
     )
 }
 
-/// The one width a polyline's groups give (#204), and whether something
-/// was dropped to get it: the constant width (43), or the start and end
-/// widths when every one agrees; a width that varies along the polyline
-/// is not held, and neither is a negative one.
-fn polyline_width(constant: Option<f64>, starts: &[f64], ends: &[f64]) -> (f64, bool) {
-    let mut all: Vec<f64> = starts.iter().chain(ends).copied().collect();
-    if let Some(constant) = constant {
-        all.push(constant);
-    }
-    let Some(first) = all.first().copied() else {
-        return (0.0, false);
-    };
-    if !first.is_finite() || first < 0.0 {
-        return (0.0, true);
-    }
-    if all
-        .iter()
-        .any(|width| !width.is_finite() || (*width - first).abs() > 0.0)
-    {
+/// The start and end widths a vertex gives (40, 41) of the segment that
+/// starts there.
+type Widths = [Option<f64>; 2];
+
+/// The one width of a polyline whose segments start and end as wide as
+/// `widths` says (#204), and whether something was dropped to get it: a
+/// width that varies along the polyline is not held, and neither is a
+/// negative one. A vertex that gives no width has the polyline's `own`
+/// (#636).
+fn polyline_width(own: [f64; 2], widths: &[Widths]) -> (f64, bool) {
+    let mut all = widths.iter().flat_map(|[start, end]| {
+        let [own_start, own_end] = own;
+        [start.unwrap_or(own_start), end.unwrap_or(own_end)]
+    });
+    let first = all.next().unwrap_or(0.0);
+    #[allow(clippy::float_cmp)] // The very same number, not one near it.
+    let varies = all.any(|width| width != first);
+    if varies || !first.is_finite() || first < 0.0 {
         return (0.0, true);
     }
     (first, false)
@@ -992,13 +1021,15 @@ struct PolylineBuilder {
     /// One per vertex: the bulge of the segment that starts there.
     bulges: Vec<f64>,
     closed: bool,
-    /// The widths the file gave (#204): a constant width (43), and every
-    /// start (40) and end (41) width in order — one pair per vertex, or
-    /// a POLYLINE's defaults. One width when they all agree; anything
-    /// else is dropped and counted.
+    /// The widths the file gave (#204): the polyline's own — a constant
+    /// width (43), or the start and end (40, 41) a POLYLINE has for its
+    /// vertices, zero where it says none — and one pair per vertex. One
+    /// width when they all agree; anything else is dropped and counted.
+    own_widths: [f64; 2],
+    /// The constant width (43) an LWPOLYLINE gave, which the widths of its
+    /// vertices override: counted as dropped when it is not the width read.
     constant_width: Option<f64>,
-    start_widths: Vec<f64>,
-    end_widths: Vec<f64>,
+    widths: Vec<Widths>,
     /// Not a 2D polyline at all (mesh, 3D polyline): already reported; its
     /// vertices are swallowed.
     unsupported: bool,
@@ -1017,6 +1048,7 @@ impl<'a> Reader<'a> {
             header: Header::default(),
             report: ImportReport::default(),
             open_polyline: None,
+            open_reference: None,
             open_block: None,
             total: 0,
             paper_blocks: Vec::new(),
@@ -1036,6 +1068,8 @@ impl<'a> Reader<'a> {
             views: Vec::new(),
             mleader_style_records: Vec::new(),
             mleader_style_ids: HashMap::new(),
+            mleader_styles: Vec::new(),
+            mleader_style_names: HashMap::new(),
         }
     }
 
@@ -1370,6 +1404,9 @@ impl<'a> Reader<'a> {
                 .insert(handle.trim().to_uppercase(), name.clone());
         }
         let entities = matches!(context, RecordContext::Entities | RecordContext::Blocks);
+        if record.value != "ATTRIB" {
+            self.open_reference = None;
+        }
         match (context, record.value) {
             (_, "LINE") if entities => {
                 let line = body.line(record.line)?;
@@ -1542,9 +1579,9 @@ impl<'a> Reader<'a> {
                     bulges: body.bulges.clone(),
                     unsupported: false,
                     properties: body.pending(),
+                    own_widths: [body.constant_width.unwrap_or(0.0); 2],
                     constant_width: body.constant_width,
-                    start_widths: body.start_widths.clone(),
-                    end_widths: body.end_widths.clone(),
+                    widths: body.widths.clone(),
                     facing: body.facing(),
                 };
                 self.finish_polyline(builder)?;
@@ -1563,14 +1600,7 @@ impl<'a> Reader<'a> {
                     unsupported,
                     facing: body.facing(),
                     properties: body.pending(),
-                    constant_width: match (body.radius, body.width) {
-                        (Some(start), Some(end)) if (start - end).abs() < f64::EPSILON => {
-                            Some(start)
-                        }
-                        (Some(start), None) => Some(start),
-                        (None, Some(end)) => Some(end),
-                        _ => None,
-                    },
+                    own_widths: [body.radius, body.width].map(|width| width.unwrap_or(0.0)),
                     ..Default::default()
                 });
             }
@@ -1587,8 +1617,7 @@ impl<'a> Reader<'a> {
                         .vertices
                         .extend(body.points(record.line, "VERTEX")?);
                     polyline.bulges.extend(&body.bulges);
-                    polyline.start_widths.extend(&body.start_widths);
-                    polyline.end_widths.extend(&body.end_widths);
+                    polyline.widths.extend(&body.widths);
                 }
             }
             (_, "SEQEND") if entities => {
@@ -1632,7 +1661,10 @@ impl<'a> Reader<'a> {
     /// A BLOCK record: the start of a definition. The model- and
     /// paper-space containers every complete file has, anonymous blocks,
     /// and names no block can have are skipped with their contents, as is
-    /// a second definition of a name; the first counts.
+    /// a second definition of a name; the first counts. An external
+    /// reference — flag 4 (70), or 8 when it is laid over — is another
+    /// drawing's content by its path (1), which no file holds: it is
+    /// reported by that path (#644), and the inserts of it go with it.
     fn open_block(&mut self, body: &RecordBody) {
         let name = body.name.as_deref().unwrap_or("");
         if is_paper_space(name) {
@@ -1646,12 +1678,29 @@ impl<'a> Reader<'a> {
             self.open_block = Some(OpenBlock::Skipped);
             return;
         }
+        let known = self.tables.has_block(name) || self.tables.is_external(name);
+        let external = !known && body.flags & (4 | 8) != 0;
+        if external {
+            let path = body.text.as_deref().map(str::trim).unwrap_or_default();
+            let path = if path.is_empty() { name } else { path };
+            // Its end says which drawing it is; its folders give way.
+            let cut = path.char_indices().rev().nth(MAX_PATH_SHOWN - 1);
+            let path = match cut {
+                Some((start, _)) if start > 0 => format!("…{}", &path[start..]),
+                _ => path.to_owned(),
+            };
+            self.report
+                .count_unsupported(&format!("(external reference to {path})"));
+            self.tables.external.insert(Tables::key(name));
+        }
         if check_name(name).is_err() {
-            self.report.count_unsupported(BAD_BLOCK_NAME);
+            if !external {
+                self.report.count_unsupported(BAD_BLOCK_NAME);
+            }
             self.open_block = Some(OpenBlock::Skipped);
             return;
         }
-        if self.tables.has_block(name) {
+        if known {
             self.open_block = Some(OpenBlock::Skipped);
             return;
         }
@@ -1664,7 +1713,8 @@ impl<'a> Reader<'a> {
     }
 
     /// An ENDBLK record: the definition is complete. A polyline left open
-    /// inside it is finished with it.
+    /// inside it is finished with it. An external reference is kept only
+    /// where the file has something of it.
     fn close_block(&mut self) -> Result<(), DxfError> {
         self.open_polyline = None;
         if let Some(OpenBlock::Paper(_)) = &self.open_block
@@ -1673,7 +1723,9 @@ impl<'a> Reader<'a> {
             self.paper_blocks.push(paper);
             return Ok(());
         }
-        if let Some(OpenBlock::User(block)) = self.open_block.take() {
+        if let Some(OpenBlock::User(block)) = self.open_block.take()
+            && !(block.entities.is_empty() && self.tables.is_external(&block.name))
+        {
             self.tables
                 .add_block(block)
                 .map_err(|TableFull| self.too_many_rows("BLOCK"))?;
@@ -1686,8 +1738,8 @@ impl<'a> Reader<'a> {
     /// a mirror. Equal magnitudes with one sign flipped are a mirror —
     /// across X directly, across Y as a mirror and a half turn — and
     /// unequal ones are imported at the X magnitude and reported. Arrays
-    /// (column or row counts above one) and attributes are reported and the
-    /// one reference imported.
+    /// (column or row counts above one) are reported and the one reference
+    /// imported. The ATTRIBs that follow it are its own (#183).
     fn insert(&mut self, record: Group<'_>, body: &RecordBody) -> Result<(), DxfError> {
         let Some(name) = body.name.clone() else {
             self.report.count_unsupported(INVALID);
@@ -1722,8 +1774,15 @@ impl<'a> Reader<'a> {
         };
         let mut pending = body.pending();
         pending.block = Some(name);
+        let on_active_paper = pending.paper && self.open_block.is_none();
         let reference = self.in_world(Entity::BlockRef(reference), body.facing());
-        self.push(reference, pending)
+        self.push(reference, pending)?;
+        self.open_reference = Some(if on_active_paper {
+            OpenReference::ActivePaper
+        } else {
+            OpenReference::Here
+        });
+        Ok(())
     }
 
     /// A row of the LAYER table. Its name must be one a layer can have; the
@@ -1900,7 +1959,8 @@ impl<'a> Reader<'a> {
             self.report.count_unsupported(INVALID);
             return Ok(());
         };
-        let (words, dropped) = plain_mtext(body.text.as_deref().unwrap_or(""));
+        let text = body.text.as_deref().unwrap_or("");
+        let (words, dropped) = plain_mtext(text);
         let lines: Vec<&str> = words
             .lines()
             .map(str::trim)
@@ -1913,16 +1973,17 @@ impl<'a> Reader<'a> {
         if dropped || split {
             self.report.formatting_dropped += 1;
         }
-        if !words.is_empty() && words != "<>" {
+        // No text of its own is the value's; one of nothing but spaces is
+        // no text, written so to take the value out (#643).
+        if words.is_empty() && !text.is_empty() {
+            dimension.text_override = Some(DimensionEntity::NO_TEXT.to_owned());
+        } else if !words.is_empty() && words != "<>" {
             dimension.text_override = Some(words);
         }
         if let Some(turn) = body.text_rotation
             && turn != 0.0
         {
-            let on_its_own = dimension
-                .layout(&DimStyle::named(DimStyle::STANDARD))
-                .text
-                .rotation;
+            let (_, on_its_own) = dimension.text_place(&DimStyle::named(DimStyle::STANDARD));
             dimension.text_angle = Some(on_its_own + turn.to_radians());
         }
         if dimension.check().is_err() {
@@ -2134,6 +2195,7 @@ impl<'a> Reader<'a> {
         }
         let mut pending = body.pending();
         pending.mleader_style = read.style;
+        pending.mleader_sizes = read.sizes;
         // A block note's block, by name, found as a reference's is.
         pending.block = match read.block {
             Some(handle) => match self.block_record_names.get(&handle) {
@@ -2159,10 +2221,12 @@ impl<'a> Reader<'a> {
     /// order. One with no name, values no multileader can be drawn by, or
     /// a name taken already is reported and its multileaders drawn by
     /// `Standard`.
-    fn mleader_styles(&mut self) -> Result<Vec<MLeaderStyle>, DxfError> {
-        let mut styles: Vec<MLeaderStyle> = Vec::new();
+    fn read_mleader_styles(&mut self) -> Result<(), DxfError> {
+        let standard = MLeaderStyle::named(MLeaderStyle::STANDARD);
+        self.mleader_styles = vec![standard];
+        let mut restyled = false;
         for raw in std::mem::take(&mut self.mleader_style_records) {
-            if styles.len() >= self.limits.max_table_rows {
+            if self.mleader_styles.len() > self.limits.max_table_rows {
                 return Err(self.too_many_rows("MLEADERSTYLE"));
             }
             let Some(handle) = raw
@@ -2183,24 +2247,61 @@ impl<'a> Reader<'a> {
             };
             if same_name(&style.name, MLeaderStyle::STANDARD) {
                 self.mleader_style_ids.insert(handle, MLeaderStyleId::FIRST);
-                if !styles.iter().any(|kept| same_name(&kept.name, &style.name)) {
-                    styles.push(style);
+                if !std::mem::replace(&mut restyled, true) {
+                    self.mleader_styles[0] = style;
                 }
                 continue;
             }
-            if styles.iter().any(|kept| same_name(&kept.name, &style.name)) {
-                self.report.count_unsupported(BAD_MLEADER_STYLE);
-                continue;
+            match self.add_mleader_style(style) {
+                Some(id) => {
+                    self.mleader_style_ids.insert(handle, id);
+                }
+                None => self.report.count_unsupported(BAD_MLEADER_STYLE),
             }
-            let after_standard = styles
-                .iter()
-                .filter(|kept| !same_name(&kept.name, MLeaderStyle::STANDARD))
-                .count();
-            self.mleader_style_ids
-                .insert(handle, MLeaderStyleId::from_raw(after_standard as u32 + 1));
-            styles.push(style);
         }
-        Ok(styles)
+        Ok(())
+    }
+
+    /// Another multileader style, by the ID it takes; none when its name is
+    /// taken.
+    fn add_mleader_style(&mut self, style: MLeaderStyle) -> Option<MLeaderStyleId> {
+        let id = MLeaderStyleId::from_raw(self.mleader_styles.len() as u32);
+        let name = style.name.to_uppercase();
+        if self.mleader_style_names.contains_key(&name) {
+            return None;
+        }
+        self.mleader_style_names.insert(name, id);
+        self.mleader_styles.push(style);
+        Some(id)
+    }
+
+    /// The style a multileader of `style` is drawn by at the sizes it has
+    /// (#640): that one, or where its own overall scale or text height is
+    /// another, a style made for it — one for all of the same sizes, a file
+    /// written here naming it. One no style can be made for is drawn by the
+    /// style it names, and reported.
+    fn mleader_style_at(
+        &mut self,
+        style: MLeaderStyleId,
+        sizes: crate::mleader::Sizes,
+    ) -> MLeaderStyleId {
+        let Some(own) = sizes.own_style(&self.mleader_styles[style.raw() as usize]) else {
+            return style;
+        };
+        if let Some(made) = self.mleader_style_names.get(&own.name.to_uppercase()) {
+            let row = &self.mleader_styles[made.raw() as usize];
+            if row.scaled().renamed("") == own.scaled().renamed("") {
+                return *made;
+            }
+        } else if self.mleader_styles.len() <= self.limits.max_table_rows
+            && check_name(&own.name).is_ok()
+            && own.check().is_ok()
+            && let Some(made) = self.add_mleader_style(own)
+        {
+            return made;
+        }
+        self.report.count_unsupported(crate::mleader::OWN_SIZES);
+        style
     }
 
     /// An entity read in its object's coordinate system, in the world's
@@ -2332,15 +2433,19 @@ impl<'a> Reader<'a> {
         self.push(entity, body.pending())
     }
 
-    /// Gives the reference read last — in the drawing, or in the block
-    /// being read — the value of one of its attributes (#183). An ATTRIB
-    /// after anything else is dropped.
+    /// Gives the reference being read the value of one of its attributes
+    /// (#183). An ATTRIB of one that was not kept goes with it, and never to
+    /// the reference before (#638); one after anything else is dropped.
     fn attach_attribute(&mut self, tag: &str, value: &str) {
-        let last = match &mut self.open_block {
-            Some(OpenBlock::User(block)) => block.entities.last_mut(),
-            Some(OpenBlock::Paper(paper)) => paper.entities.last_mut(),
-            Some(OpenBlock::Skipped) => None,
-            None => self.entities.last_mut(),
+        let Some(place) = self.open_reference else {
+            return;
+        };
+        let last = match (&mut self.open_block, place) {
+            (Some(OpenBlock::User(block)), _) => block.entities.last_mut(),
+            (Some(OpenBlock::Paper(paper)), _) => paper.entities.last_mut(),
+            (Some(OpenBlock::Skipped), _) => None,
+            (None, OpenReference::Here) => self.entities.last_mut(),
+            (None, OpenReference::ActivePaper) => self.active_paper().entities.last_mut(),
         };
         if let Some((Entity::BlockRef(reference), _)) = last {
             *reference = reference.clone().with_attribute(tag, value);
@@ -2431,13 +2536,17 @@ impl<'a> Reader<'a> {
         if polyline.vertices.len() < 2 {
             self.report.count_unsupported(INVALID);
         } else {
-            let (width, dropped) = polyline_width(
-                polyline.constant_width,
-                &polyline.start_widths,
-                &polyline.end_widths,
-            );
+            // No segment starts at the last vertex of an open polyline.
+            let segments = polyline.vertices.len() - usize::from(!polyline.closed);
+            let widths = polyline.widths.get(..segments).unwrap_or(&polyline.widths);
+            let (width, dropped) = polyline_width(polyline.own_widths, widths);
+            // A constant width of zero is none, and none is lost with it.
+            #[allow(clippy::float_cmp)] // The very same number, not one near it.
+            let overridden = polyline
+                .constant_width
+                .is_some_and(|given| given != 0.0 && given != width);
             let mut properties = polyline.properties;
-            properties.dropped |= dropped;
+            properties.dropped |= dropped || overridden;
             let entity = Entity::Polyline(
                 PolylineEntity::with_bulges(polyline.vertices, polyline.bulges, polyline.closed)
                     .with_width(width),
@@ -2489,6 +2598,7 @@ impl<'a> Reader<'a> {
                     .and_then(|handle| self.mleader_style_ids.get(handle))
                     .copied()
                     .unwrap_or(MLeaderStyleId::FIRST);
+                mleader.style = self.mleader_style_at(mleader.style, pending.mleader_sizes);
                 if let MLeaderContent::Block { block, .. } = &mut mleader.content {
                     match pending
                         .block
@@ -2530,6 +2640,12 @@ impl<'a> Reader<'a> {
                     .and_then(|name| self.tables.block(name));
                 match block {
                     Some(block) => reference.block = block,
+                    // Reported where it is defined.
+                    None if (pending.block.as_deref())
+                        .is_some_and(|name| self.tables.is_external(name)) =>
+                    {
+                        return None;
+                    }
                     None => {
                         self.report.count_unsupported(INSERT_UNDEFINED);
                         return None;
@@ -3153,7 +3269,7 @@ impl<'a> Reader<'a> {
 
     fn finish(mut self) -> Result<Import, DxfError> {
         // The multileader styles first: the multileaders name them.
-        let mleader_styles = self.mleader_styles()?;
+        self.read_mleader_styles()?;
         // The pictures before the blocks and entities whose images show
         // them (ADR-0042).
         let image_defs = self.image_defs();
@@ -3244,6 +3360,7 @@ impl<'a> Reader<'a> {
         let linetypes = std::mem::take(&mut self.tables.linetypes);
         let text_styles = std::mem::take(&mut self.tables.text_styles);
         let dim_styles = std::mem::take(&mut self.tables.dim_styles);
+        let mleader_styles = std::mem::take(&mut self.mleader_styles);
 
         let mut drawing = Drawing::assemble(DrawingParts {
             layers,
@@ -3627,10 +3744,9 @@ struct RecordBody {
     handle: Option<String>,
     annotation: Option<String>,
     constant_width: Option<f64>,
-    /// Every group 40 and 41 in order (#204): an LWPOLYLINE's start and
-    /// end widths, one per vertex, or a POLYLINE's or VERTEX's widths.
-    start_widths: Vec<f64>,
-    end_widths: Vec<f64>,
+    /// Groups 40 and 41 of each vertex (#204), in step with `xs`: the
+    /// widths the segment that starts there has at its start and its end.
+    widths: Vec<Widths>,
     /// Group 66: vertices follow a POLYLINE, attributes an INSERT.
     follow: bool,
     /// Groups 71, 72, 73: attachment, and horizontal and vertical justification.
@@ -3704,6 +3820,7 @@ impl RecordBody {
                 self.x0.get_or_insert(x);
                 self.xs.push(x);
                 self.bulges.push(0.0);
+                self.widths.push([None, None]);
             }
             20 => {
                 let y = real(group)?;
@@ -3743,7 +3860,9 @@ impl RecordBody {
             40 => {
                 let value = real(group)?;
                 self.radius = Some(value);
-                self.start_widths.push(value);
+                if let Some([start, _]) = self.widths.last_mut() {
+                    *start = Some(value);
+                }
             }
             50 => self.start_degrees = Some(real(group)?),
             51 => self.end_degrees = Some(real(group)?),
@@ -3760,7 +3879,9 @@ impl RecordBody {
             41 => {
                 let value = real(group)?;
                 self.width = Some(value);
-                self.end_widths.push(value);
+                if let Some([_, end]) = self.widths.last_mut() {
+                    *end = Some(value);
+                }
             }
             71 => self.attachment = group.value.parse().ok(),
             72 => self.halign = group.value.parse().ok(),
@@ -3845,6 +3966,7 @@ impl RecordBody {
             dim_style: None,
             block: None,
             mleader_style: None,
+            mleader_sizes: crate::mleader::Sizes::default(),
             dropped: self.has_dropped_properties || true_colour_dropped,
             paper: self.paper,
         }
@@ -4349,6 +4471,10 @@ mod tests {
         assert_eq!(shown("{\\H2;BIG} <>"), ("BIG 100.00".to_owned(), 1));
         assert_eq!(shown("a \\\\ b"), ("a \\ b".to_owned(), 0));
         assert_eq!(shown("<>"), ("100.00".to_owned(), 0));
+        // #643: nothing but spaces is no text; nothing at all is the value.
+        assert_eq!(shown(" "), (String::new(), 0));
+        assert_eq!(shown("   "), (String::new(), 0));
+        assert_eq!(shown(""), ("100.00".to_owned(), 0));
     }
 
     const LINE_0_0_TO_10_5: [(i32, &str); 6] = [
@@ -4914,6 +5040,84 @@ mod tests {
                 true
             )]
         );
+    }
+
+    /// #636: a vertex that gives no width has the polyline's own, zero where
+    /// it has none, as writers leave out a width that is zero. So a width at
+    /// one vertex varies along the polyline and is dropped and counted, in
+    /// either form; the last vertex of an open one starts no segment, and
+    /// its width is no width of the polyline. Vertices that all give a width
+    /// other than the constant one have theirs, and the constant one is
+    /// counted as dropped.
+    #[test]
+    fn a_vertex_without_a_width_has_the_polylines_own() {
+        type Pairs = &'static [(i32, &'static str)];
+        const FIVE: Pairs = &[(40, "5"), (41, "5")];
+        const ZERO: Pairs = &[(40, "0"), (41, "0")];
+        const NONE: Pairs = &[];
+        // Open or closed (70), the polyline's own widths, each vertex's; the
+        // width read, and whether one was dropped.
+        type Case = (&'static str, Pairs, [Pairs; 3], f64, bool);
+        let light: &[Case] = &[
+            ("0", NONE, [NONE, NONE, NONE], 0.0, false),
+            ("0", NONE, [FIVE, NONE, NONE], 0.0, true),
+            ("0", NONE, [NONE, FIVE, NONE], 0.0, true),
+            ("0", NONE, [FIVE, FIVE, NONE], 5.0, false),
+            ("1", NONE, [FIVE, FIVE, NONE], 0.0, true),
+            ("1", NONE, [FIVE, FIVE, FIVE], 5.0, false),
+            ("0", NONE, [&[(40, "5")], &[(40, "5")], NONE], 0.0, true),
+            ("0", &[(43, "5")], [NONE, NONE, NONE], 5.0, false),
+            ("0", &[(43, "-5")], [NONE, NONE, NONE], 0.0, true),
+            ("0", &[(43, "5")], [FIVE, FIVE, FIVE], 5.0, false),
+            ("0", &[(43, "5")], [ZERO, ZERO, ZERO], 0.0, true),
+            ("0", &[(43, "2")], [FIVE, FIVE, FIVE], 5.0, true),
+            ("0", &[(43, "5")], [ZERO, NONE, NONE], 0.0, true),
+            ("0", &[(43, "0")], [FIVE, FIVE, FIVE], 5.0, false),
+        ];
+        let heavy: &[Case] = &[
+            ("0", FIVE, [NONE, NONE, NONE], 5.0, false),
+            ("0", FIVE, [FIVE, NONE, NONE], 5.0, false),
+            ("0", NONE, [FIVE, NONE, NONE], 0.0, true),
+            ("0", &[(40, "5"), (41, "2")], [NONE, NONE, NONE], 0.0, true),
+        ];
+        const AT: [Pairs; 3] = [
+            &[(10, "0"), (20, "0")],
+            &[(10, "10"), (20, "0")],
+            &[(10, "10"), (20, "10")],
+        ];
+        let check = |body: &[(i32, &str)], case: &Case| {
+            let import = import(entities(body).as_bytes()).unwrap();
+            let read = polylines_of(&import);
+            assert_eq!(read.len(), 1, "{case:?}");
+            let dropped = import.report.with_dropped_properties == 1;
+            assert_eq!((read[0].width(), dropped), (case.3, case.4), "{case:?}");
+        };
+        for case in light {
+            let (closed, own, vertices, ..) = case;
+            let mut body = vec![(0, "LWPOLYLINE"), (90, "3"), (70, closed)];
+            body.extend_from_slice(own);
+            for (at, widths) in AT.iter().zip(vertices) {
+                body.extend_from_slice(at);
+                body.extend_from_slice(widths);
+            }
+            check(&body, case);
+        }
+        for case in heavy
+            .iter()
+            .chain(light.iter().filter(|case| case.1.is_empty()))
+        {
+            let (closed, own, vertices, ..) = case;
+            let mut body = vec![(0, "POLYLINE"), (66, "1"), (10, "0"), (20, "0")];
+            body.push((70, closed));
+            body.extend_from_slice(own);
+            for (at, widths) in AT.iter().zip(vertices) {
+                body.push((0, "VERTEX"));
+                body.extend_from_slice(at);
+                body.extend_from_slice(widths);
+            }
+            body.push((0, "SEQEND"));
+            check(&body, case);
+        }
     }
 
     /// A polyline PEDIT has fitted (#395): a spline's frame (vertex flag
@@ -6006,6 +6210,79 @@ mod tests {
         assert!(import.report.unsupported.is_empty());
     }
 
+    /// #644: an external reference is content the file does not have. It is
+    /// said which, once however often it is inserted, and no reference to
+    /// nothing stays in the drawing.
+    #[test]
+    fn an_external_reference_is_reported_by_its_path() {
+        let read = |flags: &str, name: &str, path: &str, line: bool| {
+            let mut pairs = vec![
+                (0, "SECTION"),
+                (2, "BLOCKS"),
+                (0, "BLOCK"),
+                (2, name),
+                (70, flags),
+                (10, "0"),
+                (20, "0"),
+                (3, name),
+                (1, path),
+            ];
+            if line {
+                pairs.extend(LINE_0_0_TO_10_5);
+            }
+            pairs.extend([(0, "ENDBLK"), (0, "BLOCK"), (2, "HOUSE")]);
+            pairs.extend(LINE_0_0_TO_10_5);
+            // Inside a block, and twice in the drawing.
+            let insert = [(0, "INSERT"), (2, name), (10, "5"), (20, "5")];
+            pairs.extend(insert);
+            pairs.extend([
+                (0, "ENDBLK"),
+                (0, "ENDSEC"),
+                (0, "SECTION"),
+                (2, "ENTITIES"),
+            ]);
+            pairs.extend(insert);
+            pairs.extend(insert);
+            pairs.extend([(0, "INSERT"), (2, "HOUSE"), (10, "0"), (20, "0")]);
+            pairs.extend([(0, "ENDSEC"), (0, "EOF")]);
+            import(dxf(&pairs).as_bytes()).unwrap()
+        };
+        let reported = |import: &Import| -> Vec<(String, usize)> {
+            let unsupported = &import.report.unsupported;
+            unsupported.iter().map(|(k, n)| (k.clone(), *n)).collect()
+        };
+        let said = |of: &str| vec![(format!("(external reference to {of})"), 1)];
+        for (flags, name, path, of) in [
+            ("4", "site", r"C:\plans\site.dwg", r"C:\plans\site.dwg"),
+            // Laid over; loaded when it was saved; a name none may have.
+            ("12", "site", "site.dwg", "site.dwg"),
+            ("8", "site", "site.dwg", "site.dwg"),
+            ("36", "site=2", "site.dwg", "site.dwg"),
+            ("4", "site", "", "site"),
+        ] {
+            let read = read(flags, name, path, false);
+            assert_eq!(reported(&read), said(of), "{flags} {name}");
+            assert_eq!(read.drawing.len(), 1, "the house");
+            assert_eq!(read.drawing.blocks().len(), 2, "model space and the house");
+            assert_eq!(read.report.losses().len(), 1);
+        }
+        // What the file does have of it is drawn, and it is still said.
+        let kept = read("4", "site", "site.dwg", true);
+        assert_eq!(reported(&kept), said("site.dwg"));
+        assert_eq!(kept.drawing.len(), 3);
+        // Nor is a block one for the other flags: anonymous, attributes.
+        let own = read("2", "site", "", true);
+        assert!(own.report.unsupported.is_empty());
+        // Of a path too long to show, the end, which names the drawing.
+        let name = r"\étage 2.dwg";
+        let folders = |n: usize| "é".repeat(n - name.chars().count()) + name;
+        let long = read("4", "site", &folders(10_000), false);
+        let shown = folders(MAX_PATH_SHOWN);
+        assert_eq!(reported(&long), said(&format!("…{shown}")));
+        let whole = read("4", "site", &shown, false);
+        assert_eq!(reported(&whole), said(&shown));
+    }
+
     #[test]
     fn structural_block_names_are_recognised_in_every_spelling() {
         for name in [
@@ -6301,6 +6578,86 @@ mod tests {
             import_with_limits(text.as_bytes(), &limits).unwrap_err(),
             DxfError::ValueTooLong { limit: 5, .. }
         ));
+    }
+
+    /// #638: an attribute is of the reference it follows. One whose INSERT
+    /// was refused, for it has no size, goes with it and leaves the reference
+    /// before as it was, in the drawing and in a block; one of a reference on
+    /// the active layout's paper, which the ENTITIES section flags (67), is
+    /// that one's, not the model's last.
+    #[test]
+    fn an_attribute_is_never_given_to_the_reference_before_its_own() {
+        const DEFINITION: &[(i32, &str)] = &[
+            (0, "BLOCK"),
+            (2, "D"),
+            (10, "0"),
+            (20, "0"),
+            (0, "ATTDEF"),
+            (10, "0"),
+            (20, "0"),
+            (40, "1"),
+            (1, "-"),
+            (2, "T"),
+            (0, "ENDBLK"),
+        ];
+        let reference = |scale: &'static str, paper: &'static str, words: &'static str| {
+            [
+                (0, "INSERT"),
+                (66, "1"),
+                (67, paper),
+                (2, "D"),
+                (10, "0"),
+                (20, "0"),
+                (41, scale),
+                (0, "ATTRIB"),
+                (67, paper),
+                (10, "0"),
+                (20, "0"),
+                (40, "1"),
+                (1, words),
+                (2, "T"),
+                (0, "SEQEND"),
+            ]
+        };
+        let read = |references: &[(i32, &'static str)]| {
+            let mut groups = vec![(0, "SECTION"), (2, "BLOCKS")];
+            groups.extend_from_slice(DEFINITION);
+            groups.extend([(0, "BLOCK"), (2, "OUTER"), (10, "0"), (20, "0")]);
+            groups.extend_from_slice(references);
+            groups.extend([(0, "ENDBLK"), (0, "ENDSEC"), (0, "SECTION")]);
+            groups.push((2, "ENTITIES"));
+            groups.extend_from_slice(references);
+            groups.extend([(0, "ENDSEC"), (0, "EOF")]);
+            import(dxf(&groups).as_bytes()).unwrap()
+        };
+        let words = |entity: &Entity| match entity {
+            Entity::BlockRef(reference) => reference.attribute("T").map(str::to_owned),
+            other => panic!("{other:?}"),
+        };
+
+        let refused = read(&[reference("1", "0", "FIRST"), reference("0", "0", "SECOND")].concat());
+        let model: Vec<_> = entities_of(&refused).iter().map(words).collect();
+        assert_eq!(model, [Some("FIRST".to_owned())]);
+        let outer = refused.drawing.blocks().find("OUTER").unwrap();
+        let outer = &refused.drawing.blocks().get(outer).unwrap().entities;
+        let in_block: Vec<_> = outer.iter().map(|record| words(&record.entity)).collect();
+        assert_eq!(in_block, [Some("FIRST".to_owned())]);
+        assert_eq!(refused.report.unsupported.get(INVALID), Some(&2));
+
+        let on_paper = read(&[reference("1", "0", "MODEL"), reference("1", "1", "PAPER")].concat());
+        let mut placed: Vec<_> = on_paper
+            .drawing
+            .records()
+            .map(|(_, record)| (record.space == LayoutId::MODEL, words(&record.entity)))
+            .collect();
+        placed.sort();
+        assert_eq!(
+            placed,
+            [
+                (false, Some("PAPER".to_owned())),
+                (true, Some("MODEL".to_owned()))
+            ]
+        );
     }
 
     /// A chain of blocks, each placing the next; the model places the first.

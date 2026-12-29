@@ -42,7 +42,8 @@ pub(crate) struct MLeaderCommand {
     state: State,
     style: MLeaderStyleId,
     note: Note,
-    /// The block scale of the style, for a block chosen here.
+    /// The block scale of the style, at the style's own scale, for a block
+    /// chosen here.
     block_scale: f64,
 }
 
@@ -88,7 +89,7 @@ impl MLeaderCommand {
 impl Command for MLeaderCommand {
     fn start(&mut self, ctx: &mut CommandContext<'_>) -> Step {
         self.style = ctx.drawing.settings().current_mleader_style;
-        let style = ctx.drawing.tables().mleader_style(self.style);
+        let style = &ctx.drawing.tables().mleader_style(self.style).scaled();
         self.block_scale = style.block_scale;
         // A style that names a block starts with it, when there is one.
         let named = style.block.as_deref().and_then(|name| {

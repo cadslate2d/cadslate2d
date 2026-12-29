@@ -149,7 +149,9 @@ const READER_LOSSES: &[(&str, &str)] = &[
     // the constant width from our file.
     ("wide-polylines", "Polyline("),
     ("multileaders", "_ARCHTICK"),
+    ("multileader-scales", "_ARCHTICK"),
     ("ordinate-dimensions", "_ARCHTICK"),
+    ("suppressed-dimension-text", "_ARCHTICK"),
     // acadrust's DXF says a viewport is off (68) whatever the status
     // flags (90) of our file say; LibreDWG's DXF says it is on.
     ("layouts", "Viewport("),

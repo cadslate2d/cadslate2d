@@ -234,7 +234,8 @@ pub struct DimensionEntity {
     pub line_point: Point2,
     pub style: DimStyleId,
     /// Text in place of the measured value, when the drafter wrote some;
-    /// `<>` in it stands for the value (#418).
+    /// `<>` in it stands for the value (#418), and one of nothing but
+    /// spaces is no text at all ([`DimensionEntity::NO_TEXT`]).
     pub text_override: Option<String>,
     /// The text's angle, radians from +X, when the drafter set one; else
     /// the text reads along the dimension line, the right way up.
@@ -250,18 +251,19 @@ pub struct DimensionLayout {
     /// The dimension arc of an angle.
     pub arcs: Vec<Arc>,
     pub arrowheads: Vec<Arrowhead>,
-    pub text: TextEntity,
+    /// None when the text was taken out ([`DimensionEntity::NO_TEXT`]).
+    pub text: Option<TextEntity>,
     /// The measured value: a distance, a radius or diameter, or degrees.
     pub value: f64,
 }
 
 impl DimensionLayout {
-    fn new(text: TextEntity, value: f64) -> Self {
+    fn new(value: f64) -> Self {
         Self {
             lines: Vec::new(),
             arcs: Vec::new(),
             arrowheads: Vec::new(),
-            text,
+            text: None,
             value,
         }
     }
@@ -278,7 +280,9 @@ impl DimensionLayout {
         self.segments()
             .map(|segment| segment.bounds())
             .chain(self.arcs.iter().map(Arc::bounds))
-            .fold(self.text.bounds(), |bounds, other| bounds.union(&other))
+            .chain(self.text.iter().map(TextEntity::bounds))
+            .reduce(|bounds, other| bounds.union(&other))
+            .unwrap_or_else(|| Aabb::from_points(Point2::ORIGIN, Point2::ORIGIN))
     }
 
     /// The distance to the nearest line, arc, arrowhead, or the text's box.
@@ -286,11 +290,16 @@ impl DimensionLayout {
         self.segments()
             .map(|segment| segment.distance_to_point(point))
             .chain(self.arcs.iter().map(|arc| arc.distance_to_point(point)))
-            .fold(self.text.distance_to(point), f64::min)
+            .chain(self.text.iter().map(|text| text.distance_to(point)))
+            .fold(f64::INFINITY, f64::min)
     }
 }
 
 impl DimensionEntity {
+    /// The text of a dimension that shows none: the value was taken out, to
+    /// be written beside it or not to be relied on (#643).
+    pub const NO_TEXT: &'static str = " ";
+
     /// A dimension in the drawing's first style, saying what it measures.
     pub fn new(measure: Measure, line_point: Point2) -> Self {
         Self {
@@ -564,9 +573,10 @@ impl DimensionEntity {
 
     /// What the text says: the drafter's words, or the value as the style
     /// shows it — degrees with their sign, `R` before a radius, `Ø` before
-    /// a diameter.
+    /// a diameter. Empty for one that shows no text.
     pub fn content(&self, style: &DimStyle) -> String {
         match &self.text_override {
+            Some(text) if text.trim().is_empty() => String::new(),
             Some(text) if text.contains(VALUE) => {
                 text.replacen(VALUE, &self.measured_content(style), 1)
             }
@@ -612,7 +622,7 @@ impl DimensionEntity {
     pub fn layout(&self, style: &DimStyle) -> DimensionLayout {
         // Every size at the style's scale (#327).
         let style = &style.scaled();
-        let content = self.content(style);
+        let content = Some(self.content(style)).filter(|words| !words.is_empty());
         match self.measure {
             Measure::Linear { a, b, rotation } => {
                 self.linear(a, b, Vec2::from_polar(1.0, rotation), style, content)
@@ -632,6 +642,18 @@ impl DimensionEntity {
         }
     }
 
+    /// Where the text is and the angle it reads at — for a dimension with
+    /// none, where its value would be, which a file says all the same
+    /// (#643).
+    pub fn text_place(&self, style: &DimStyle) -> (Point2, f64) {
+        self.layout(style)
+            .text
+            .or_else(|| self.clone().saying(None).layout(style).text)
+            .map_or((self.line_point, 0.0), |text| {
+                (text.insertion, text.rotation)
+            })
+    }
+
     /// An ordinate dimension (#227): a leader from the feature, square to
     /// the axis measured along — up or down for an X, across for a Y —
     /// jogging across to the placement point when that is not in line,
@@ -641,7 +663,7 @@ impl DimensionEntity {
         feature: Point2,
         x: bool,
         style: &DimStyle,
-        content: String,
+        content: Option<String>,
     ) -> DimensionLayout {
         let axis = if x {
             Vec2::new(0.0, 1.0)
@@ -653,9 +675,7 @@ impl DimensionEntity {
         } else {
             axis
         };
-        let mut text = self.text_along(content, style, along);
-        let width = text.width();
-        let mut layout = DimensionLayout::new(text.clone(), self.value());
+        let mut layout = DimensionLayout::new(self.value());
         layout.lines = ordinate_leader(
             feature,
             self.line_point,
@@ -663,11 +683,12 @@ impl DimensionEntity {
             style.extension_offset,
             2.0 * style.arrow_size,
         );
-        place_on(
-            &mut text,
-            self.line_point + along * (style.text_gap + width / 2.0),
-        );
-        layout.text = text;
+        layout.text = content.map(|words| {
+            let mut text = self.text_along(words, style, along);
+            let middle = style.text_gap + text.width() / 2.0;
+            place_on(&mut text, self.line_point + along * middle);
+            text
+        });
         layout
     }
 
@@ -682,22 +703,20 @@ impl DimensionEntity {
         b: Point2,
         direction: Vec2,
         style: &DimStyle,
-        content: String,
+        content: Option<String>,
     ) -> DimensionLayout {
         let foot_a = foot_on_line(a, self.line_point, direction);
         let foot_b = foot_on_line(b, self.line_point, direction);
         let span = foot_b - foot_a;
         let room = span.length();
         let along = normalized(span).unwrap_or(direction);
-        let mut text = self.text_along(content, style, along);
-        let width = text.width();
-        let mut layout = DimensionLayout::new(text.clone(), self.value());
+        let text = content.map(|words| self.text_along(words, style, along));
+        let mut layout = DimensionLayout::new(self.value());
         extension_line(&mut layout.lines, a, foot_a, style);
         extension_line(&mut layout.lines, b, foot_b, style);
 
         let arrow = style.arrow_size;
         let arrows_inside = room >= 2.0 * arrow;
-        let text_inside = room >= 2.0 * arrow + width + 2.0 * style.text_gap;
         let (line_start, mut line_end, past) = if arrows_inside {
             (foot_a, foot_b, 0.0)
         } else {
@@ -709,17 +728,20 @@ impl DimensionEntity {
             Arrowhead::new(foot_a, -along * inwards, arrow),
             Arrowhead::new(foot_b, along * inwards, arrow),
         ];
-        let anchor = if text_inside {
-            foot_a + span * 0.5
-        } else {
-            // Past the second foot, with the line carried on beneath it.
-            let start = past + style.text_gap;
-            line_end = foot_b + along * (start + width + style.text_gap);
-            foot_b + along * (start + width / 2.0)
-        };
+        layout.text = text.map(|mut text| {
+            let width = text.width();
+            let anchor = if room >= 2.0 * arrow + width + 2.0 * style.text_gap {
+                foot_a + span * 0.5
+            } else {
+                // Past the second foot, with the line carried on beneath it.
+                let start = past + style.text_gap;
+                line_end = foot_b + along * (start + width + style.text_gap);
+                foot_b + along * (start + width / 2.0)
+            };
+            place_above(&mut text, anchor, style);
+            text
+        });
         layout.lines.push(Segment::new(line_start, line_end));
-        place_above(&mut text, anchor, style);
-        layout.text = text;
         layout
     }
 
@@ -733,19 +755,21 @@ impl DimensionEntity {
         a: Point2,
         b: Point2,
         style: &DimStyle,
-        content: String,
+        content: Option<String>,
     ) -> DimensionLayout {
         let Some(arc) = self.angular_arc(vertex, a, b) else {
-            // Not a dimension that can be laid out; shown as its text at
-            // the placement point so that it can at least be picked.
-            let mut text = self.text_along(content, style, Vec2::new(1.0, 0.0));
+            // Not a dimension that can be laid out; shown as its text — its
+            // value when it has none — at the placement point so that it
+            // can at least be picked.
+            let words = content.unwrap_or_else(|| self.measured_content(style));
+            let mut text = self.text_along(words, style, Vec2::new(1.0, 0.0));
             text.insertion = self.line_point;
-            return DimensionLayout::new(text, 0.0);
+            let mut layout = DimensionLayout::new(0.0);
+            layout.text = Some(text);
+            return layout;
         };
         let tangent = |angle: f64| perpendicular(Vec2::from_polar(1.0, angle));
-        let mut text = self.text_along(content, style, Vec2::new(1.0, 0.0));
-        let width = text.width();
-        let mut layout = DimensionLayout::new(text.clone(), arc.sweep.to_degrees());
+        let mut layout = DimensionLayout::new(arc.sweep.to_degrees());
         for point in [a, b] {
             let distance = vertex.distance_to(point);
             if let Some(ray) = normalized(point - vertex)
@@ -760,7 +784,6 @@ impl DimensionEntity {
         let arrow = style.arrow_size;
         let length = arc.radius * arc.sweep;
         let arrows_inside = length >= 2.0 * arrow;
-        let text_inside = length >= 2.0 * arrow + width + 2.0 * style.text_gap;
         let inwards = if arrows_inside { 1.0 } else { -1.0 };
         layout.arrowheads = vec![
             Arrowhead::new(arc.start_point(), -tangent(arc.start) * inwards, arrow),
@@ -780,9 +803,13 @@ impl DimensionEntity {
             ));
             2.0 * arrow
         };
-        if text_inside {
-            let middle = arc.start + arc.sweep / 2.0;
-            text = self.text_along(text.content, style, tangent(middle));
+        let Some(words) = content else {
+            return layout;
+        };
+        let middle = arc.start + arc.sweep / 2.0;
+        let mut text = self.text_along(words, style, tangent(middle));
+        let width = text.width();
+        if length >= 2.0 * arrow + width + 2.0 * style.text_gap {
             place_beside(
                 &mut text,
                 arc.point_at(middle),
@@ -814,7 +841,7 @@ impl DimensionEntity {
                 from + along * (start + width + style.text_gap),
             ));
         }
-        layout.text = text;
+        layout.text = Some(text);
         layout
     }
 
@@ -829,15 +856,15 @@ impl DimensionEntity {
         radius: f64,
         diameter: bool,
         style: &DimStyle,
-        content: String,
+        content: Option<String>,
     ) -> DimensionLayout {
         let outwards = normalized(self.line_point - center).unwrap_or(Vec2::new(1.0, 0.0));
         let on_circle = center + outwards * radius;
         let far_side = center - outwards * radius;
         let distance = center.distance_to(self.line_point);
-        let mut text = self.text_along(content, style, outwards);
-        let width = text.width();
-        let mut layout = DimensionLayout::new(text.clone(), self.value());
+        let mut text = content.map(|words| self.text_along(words, style, outwards));
+        let width = text.as_ref().map_or(0.0, TextEntity::width);
+        let mut layout = DimensionLayout::new(self.value());
         let arrow = style.arrow_size;
         let gap = style.text_gap;
 
@@ -858,7 +885,9 @@ impl DimensionEntity {
                     .push(Arrowhead::new(far_side, -outwards, arrow));
             }
             let at = distance.clamp(inner_start + width / 2.0, inner_end - width / 2.0);
-            place_above(&mut text, center + outwards * at, style);
+            if let Some(text) = &mut text {
+                place_above(text, center + outwards * at, style);
+            }
         } else {
             // The text's near end, along the leader: where the drafter put
             // it, but clear of the arrowhead on the circle.
@@ -869,7 +898,9 @@ impl DimensionEntity {
             layout
                 .arrowheads
                 .push(Arrowhead::new(on_circle, -outwards, arrow));
-            place_on(&mut text, center + outwards * (near + width / 2.0));
+            if let Some(text) = &mut text {
+                place_on(text, center + outwards * (near + width / 2.0));
+            }
         }
         layout.text = text;
         layout
@@ -982,6 +1013,10 @@ mod tests {
         Point2::new(x, y)
     }
 
+    fn text_of(layout: &DimensionLayout) -> &TextEntity {
+        layout.text.as_ref().expect("a text")
+    }
+
     /// The dimension line's distance from the measured points' line, along
     /// a linear dimension's normal: where a chain puts it.
     fn line_offset(dimension: &DimensionEntity) -> f64 {
@@ -1015,7 +1050,7 @@ mod tests {
         );
         assert!(layout.arrowheads.is_empty());
         // The text reads along the leader, past its end.
-        let text = &layout.text;
+        let text = text_of(&layout);
         assert!((text.rotation - FRAC_PI_2).abs() < 1e-12);
         assert!(text.frame().corners().iter().all(|corner| corner.y < 5.0));
         assert!(
@@ -1042,10 +1077,9 @@ mod tests {
             p(125.0 - style.extension_offset, 60.0)
         );
         assert_eq!(layout.lines[2].end, p(45.0, 63.0));
-        assert_eq!(layout.text.rotation, 0.0);
+        assert_eq!(text_of(&layout).rotation, 0.0);
         assert!(
-            layout
-                .text
+            text_of(&layout)
                 .frame()
                 .corners()
                 .iter()
@@ -1251,7 +1285,7 @@ mod tests {
         let dim = horizontal(p(0.0, 0.0), p(100.0, 0.0), p(0.0, 20.0));
         let layout = dim.layout(&standard());
         assert_eq!(layout.value, 100.0);
-        assert_eq!(layout.text.content, "100.00");
+        assert_eq!(text_of(&layout).content, "100.00");
         // Extension lines start the offset away from the points and run the
         // overshoot past the dimension line, which comes last.
         assert_eq!(layout.lines.len(), 3);
@@ -1278,11 +1312,11 @@ mod tests {
         );
         // The text: centred over the middle, reading along +X, its box the
         // gap above the line.
-        assert_eq!(layout.text.rotation, 0.0);
-        assert_eq!(layout.text.height, 2.5);
-        assert_eq!(layout.text.justification, Justification::Center);
-        assert!((layout.text.insertion.x - 50.0).abs() < 1e-9);
-        let bottom = layout.text.frame().corners()[0].y;
+        assert_eq!(text_of(&layout).rotation, 0.0);
+        assert_eq!(text_of(&layout).height, 2.5);
+        assert_eq!(text_of(&layout).justification, Justification::Center);
+        assert!((text_of(&layout).insertion.x - 50.0).abs() < 1e-9);
+        let bottom = text_of(&layout).frame().corners()[0].y;
         assert!((bottom - 20.625).abs() < 1e-9, "{bottom}");
     }
 
@@ -1298,7 +1332,7 @@ mod tests {
         );
         let layout = dim.layout(&standard());
         assert!((layout.value - 40.0).abs() < 1e-12);
-        assert!((layout.text.rotation - FRAC_PI_2).abs() < 1e-12);
+        assert!((text_of(&layout).rotation - FRAC_PI_2).abs() < 1e-12);
         let line = layout.lines.last().unwrap();
         assert!(close(line.start, p(-10.0, 0.0)) && close(line.end, p(-10.0, 40.0)));
         // The same points: horizontal measures the run, aligned the distance.
@@ -1328,7 +1362,7 @@ mod tests {
         assert!(layout.arrowheads[1].base.iter().all(|c| c.x > 3.0));
         let line = layout.lines.last().unwrap();
         assert!((line.start.x + 5.0).abs() < 1e-9);
-        let corners = layout.text.frame().corners();
+        let corners = text_of(&layout).frame().corners();
         assert!(
             corners.iter().all(|c| c.x >= 3.0 + 5.0 + 0.625 - 1e-9),
             "{corners:?}"
@@ -1337,10 +1371,10 @@ mod tests {
         // Room for the arrowheads but not the text: it goes past the end.
         let layout = horizontal(p(0.0, 0.0), p(8.0, 0.0), p(0.0, 10.0)).layout(&standard());
         assert!(layout.arrowheads[1].base.iter().all(|c| c.x < 8.0));
-        assert!(layout.text.frame().corners().iter().all(|c| c.x > 8.0));
+        assert!(text_of(&layout).frame().corners().iter().all(|c| c.x > 8.0));
         // No rise at all: a zero still lays out.
         let flat = horizontal(p(0.0, 0.0), p(0.0, 10.0), p(5.0, 0.0)).layout(&standard());
-        assert_eq!((flat.value, flat.text.content.as_str()), (0.0, "0.00"));
+        assert_eq!((flat.value, text_of(&flat).content.as_str()), (0.0, "0.00"));
     }
 
     #[test]
@@ -1353,7 +1387,7 @@ mod tests {
         let right = DimensionEntity::new(corner, p(20.0, 20.0));
         let layout = right.layout(&standard());
         assert!((layout.value - 90.0).abs() < 1e-9);
-        assert_eq!(layout.text.content, "90.00°");
+        assert_eq!(text_of(&layout).content, "90.00°");
         assert_eq!(layout.arcs.len(), 1);
         let arc = layout.arcs[0];
         assert!(close(arc.center, p(0.0, 0.0)));
@@ -1370,8 +1404,7 @@ mod tests {
         }
         let outward = Vec2::from_polar(1.0, FRAC_PI_4);
         assert!(
-            layout
-                .text
+            text_of(&layout)
                 .frame()
                 .corners()
                 .iter()
@@ -1403,7 +1436,7 @@ mod tests {
         };
         let inside = DimensionEntity::new(circle(20.0), p(10.0, 0.0));
         let layout = inside.layout(&standard());
-        assert_eq!(layout.text.content, "R20.00");
+        assert_eq!(text_of(&layout).content, "R20.00");
         assert_eq!(layout.lines.len(), 1);
         assert!(
             close(layout.lines[0].start, p(0.0, 0.0)) && close(layout.lines[0].end, p(20.0, 0.0))
@@ -1414,7 +1447,10 @@ mod tests {
             layout.arrowheads[0].base[0].x < 20.0,
             "pointing out at the circle"
         );
-        assert!((layout.text.insertion.x - 10.0).abs() < 1e-9 && layout.text.insertion.y > 0.0);
+        assert!(
+            (text_of(&layout).insertion.x - 10.0).abs() < 1e-9
+                && text_of(&layout).insertion.y > 0.0
+        );
 
         let outside = DimensionEntity::new(circle(20.0), p(0.0, 30.0));
         let layout = outside.layout(&standard());
@@ -1424,8 +1460,7 @@ mod tests {
             "pointing in from outside"
         );
         assert!(
-            layout
-                .text
+            text_of(&layout)
                 .frame()
                 .corners()
                 .iter()
@@ -1440,7 +1475,7 @@ mod tests {
             p(0.0, 5.0),
         );
         let layout = diameter.layout(&standard());
-        assert_eq!(layout.text.content, "Ø40.00");
+        assert_eq!(text_of(&layout).content, "Ø40.00");
         assert!((layout.value - 40.0).abs() < 1e-12);
         assert_eq!(layout.arrowheads.len(), 2);
         assert!(
@@ -1453,12 +1488,73 @@ mod tests {
         // Too small a circle for its text: the text goes outside.
         let small = DimensionEntity::new(circle(3.0), p(1.0, 0.0));
         let layout = small.layout(&standard());
-        assert!(layout.text.frame().corners().iter().all(|c| c.x > 3.0));
+        assert!(text_of(&layout).frame().corners().iter().all(|c| c.x > 3.0));
         assert!(
             horizontal(p(0.0, 0.0), p(1.0, 0.0), p(0.0, 1.0))
                 .circle_points()
                 .is_none()
         );
+    }
+
+    /// #643: a dimension whose text was taken out draws its lines and its
+    /// arrowheads, and no words; and none needs no room, so a short one is
+    /// not carried on past its foot for them.
+    #[test]
+    fn a_dimension_with_no_text_shows_none_and_makes_no_room_for_it() {
+        let style = standard();
+        let no_text = || Some(DimensionEntity::NO_TEXT.to_owned());
+        let short = horizontal(p(0.0, 0.0), p(2.0 * style.arrow_size, 0.0), p(0.0, 5.0));
+        let foot = p(2.0 * style.arrow_size, 5.0);
+        let ends_at = |layout: &DimensionLayout| layout.lines.last().unwrap().end;
+        assert!(
+            ends_at(&short.layout(&style)).x > foot.x,
+            "the value is past it"
+        );
+        let silent = short.clone().saying(no_text());
+        assert_eq!(silent.content(&style), "");
+        let layout = silent.layout(&style);
+        assert_eq!(layout.text, None);
+        assert_eq!(layout.arrowheads.len(), 2);
+        assert!(ends_at(&layout).distance_to(foot) < 1e-9);
+        // Nothing is where the value would be: no pick finds it, the bounds
+        // leave it out, and no part of it is a text.
+        let (missing, _) = silent.text_place(&style);
+        assert_eq!(missing, text_of(&short.layout(&style)).insertion);
+        assert!(short.layout(&style).distance_to(missing) < 1e-9);
+        assert!(layout.distance_to(missing) > style.text_gap / 2.0);
+        assert!(!layout.bounds().contains_point(missing));
+        let parts = |dimension: &DimensionEntity| {
+            Entity::from(dimension.clone())
+                .exploded(Properties::default(), Tables::none())
+                .unwrap()
+        };
+        let texts = |dimension| {
+            let is_text = |(part, _): &&(Entity, Properties)| matches!(part, Entity::Text(_));
+            parts(dimension).iter().filter(is_text).count()
+        };
+        assert_eq!((texts(&short), texts(&silent)), (1, 0));
+
+        for dimension in [
+            DimensionEntity::new(
+                Measure::Radius {
+                    center: p(0.0, 0.0),
+                    radius: 20.0,
+                },
+                p(10.0, 10.0),
+            ),
+            DimensionEntity::new(
+                Measure::Angular {
+                    vertex: p(0.0, 0.0),
+                    a: p(10.0, 0.0),
+                    b: p(0.0, 10.0),
+                },
+                p(20.0, 20.0),
+            ),
+        ] {
+            let layout = dimension.saying(no_text()).layout(&style);
+            assert_eq!(layout.text, None);
+            assert!(!layout.arrowheads.is_empty());
+        }
     }
 
     #[test]
@@ -1471,7 +1567,7 @@ mod tests {
         assert_eq!(dim.content(&style), "12.3 mm");
         let worded = dim.clone().saying(Some("TYP".to_owned()));
         assert_eq!(worded.content(&style), "TYP");
-        assert_eq!(worded.layout(&style).text.content, "TYP");
+        assert_eq!(text_of(&worded.layout(&style)).content, "TYP");
         assert_eq!(worded.saying(None).content(&style), "12.3 mm");
         // `<>` in the drafter's words is the value, as the style shows it,
         // prefix and all (#418).
@@ -1493,7 +1589,7 @@ mod tests {
         // The drafter's angle is taken as given, upside down or not; it
         // turns with the dimension.
         let turned = dim.clone().turned(Some(FRAC_PI_4 * 5.0));
-        assert_eq!(turned.layout(&style).text.rotation, FRAC_PI_4 * 5.0);
+        assert_eq!(text_of(&turned.layout(&style)).rotation, FRAC_PI_4 * 5.0);
         let rotated = turned.transformed(&Transform::rotation(p(0.0, 0.0), 90.0));
         assert!((rotated.text_angle.unwrap() - (FRAC_PI_4 * 7.0)).abs() < 1e-9);
         assert_eq!(
@@ -1607,7 +1703,7 @@ mod tests {
             ..standard()
         };
         let layout = dim.layout(&style);
-        let frame = layout.text.frame();
+        let frame = text_of(&layout).frame();
         assert_eq!(layout.arrowheads.len(), 2);
         for arrow in &layout.arrowheads {
             assert!(
@@ -1757,7 +1853,7 @@ mod tests {
         // Mirrored, the text still reads the right way up, over the middle.
         let long = horizontal(p(0.0, 0.0), p(100.0, 0.0), p(0.0, 5.0));
         let mirrored = long.transformed(&Transform::mirror(p(0.0, 0.0), p(0.0, 1.0)).unwrap());
-        let text = mirrored.layout(&standard()).text;
+        let text = mirrored.layout(&standard()).text.unwrap();
         assert!(
             text.rotation.abs() < 1e-9 && (text.insertion.x + 50.0).abs() < 1e-9,
             "{text:?}"
@@ -1915,8 +2011,8 @@ mod tests {
                     prop_assert_eq!(value, along.abs());
                 }
             }
-            prop_assert!(layout.text.content.contains(&style.format(value)));
-            prop_assert_eq!(layout.text.height, style.text_height);
+            prop_assert!(text_of(&layout).content.contains(&style.format(value)));
+            prop_assert_eq!(text_of(&layout).height, style.text_height);
         }
 
         #[test]
@@ -1984,7 +2080,7 @@ mod tests {
             dim in dimension(), style in style(),
         ) {
             let layout = dim.layout(&style);
-            let frame = layout.text.frame();
+            let frame = text_of(&layout).frame();
             for arrow in &layout.arrowheads {
                 prop_assert!(!crosses(&frame, arrow), "{arrow:?} vs {:?}", frame.corners());
             }
@@ -1998,7 +2094,7 @@ mod tests {
             for arc in &layout.arcs {
                 prop_assert!(bounds.contains_point(arc.start_point()) && bounds.contains_point(arc.mid_point()));
             }
-            let readable = layout.text.rotation;
+            let readable = text_of(&layout).rotation;
             prop_assert!(readable > -FRAC_PI_2 - 1e-9 && readable <= FRAC_PI_2 + 1e-9);
         }
 
@@ -2016,8 +2112,8 @@ mod tests {
             for (before, after) in layout.arrowheads.iter().zip(&moved.arrowheads) {
                 prop_assert!(near(before.tip + offset, after.tip));
             }
-            prop_assert!(near(layout.text.insertion + offset, moved.text.insertion));
-            prop_assert_eq!(layout.text.content, moved.text.content);
+            prop_assert!(near(text_of(&layout).insertion + offset, text_of(&moved).insertion));
+            prop_assert_eq!(&text_of(&layout).content, &text_of(&moved).content);
             prop_assert!((layout.value - moved.value).abs() < 1e-6 * (1.0 + layout.value.abs()));
         }
     }
@@ -2034,7 +2130,7 @@ mod tests {
             Point2::new(60.0, 0.0),
             Point2::new(30.0, -10.0),
         );
-        let text = feature.layout(&style).text.content;
+        let text = text_of(&feature.layout(&style)).content.clone();
         assert!(text.starts_with("10.00"), "{text}");
         let angle = DimensionEntity::new(
             Measure::Angular {
@@ -2044,7 +2140,7 @@ mod tests {
             },
             Point2::new(7.0, 7.0),
         );
-        let text = angle.layout(&style).text.content;
+        let text = text_of(&angle.layout(&style)).content.clone();
         assert!(text.starts_with("90"), "{text}");
         style.linear_factor = 0.0;
         assert!(style.check().is_err());

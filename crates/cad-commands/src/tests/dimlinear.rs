@@ -138,7 +138,7 @@ fn the_orientation_text_and_angle_options() {
     assert_eq!(dimension.text_override.as_deref(), Some("3 x 10 TYP"));
     assert!((dimension.text_angle.unwrap() - 45f64.to_radians()).abs() < 1e-12);
     let style = h.session.drawing().tables().dim_style(dimension.style);
-    let text = dimension.layout(style).text;
+    let text = dimension.layout(style).text.unwrap();
     assert_eq!(text.content, "3 x 10 TYP");
     assert!((text.rotation - 45f64.to_radians()).abs() < 1e-12);
     // Enter at the text keeps the value; Enter at the angle, the line's.
@@ -256,7 +256,7 @@ fn coincident_points_are_refused_and_the_current_style_is_taken() {
         h.session.drawing().dim_styles().find("Arch").unwrap()
     );
     let style = h.session.drawing().tables().dim_style(dimension.style);
-    assert_eq!(dimension.layout(style).text.height, 5.0);
+    assert_eq!(dimension.layout(style).text.unwrap().height, 5.0);
     // Escape anywhere leaves nothing behind.
     h.enter_all(&["DLI", "0,0"]);
     h.escape();

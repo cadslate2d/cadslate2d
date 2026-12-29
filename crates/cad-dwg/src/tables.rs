@@ -343,7 +343,11 @@ pub struct BlockHeader {
     pub handle: u64,
     pub name: String,
     pub anonymous: bool,
+    /// Another drawing's content, and laid over it rather than attached.
     pub is_xref: bool,
+    pub overlaid: bool,
+    /// Where that drawing is, as the file says.
+    pub xref_path: String,
     pub base: cad_core::Point2,
     pub first: Option<Handle>,
     pub last: Option<Handle>,
@@ -366,11 +370,14 @@ pub fn block_header(
     let overlaid = streams.data.bit()? == 1;
     let _loaded = streams.data.bit()?;
     let mut owned_count = 0usize;
-    if version >= Version::R2004 {
+    // An external reference owns nothing, and does not say so: LibreDWG and
+    // ACadSharp both read no count there, which the specification has
+    // unconditionally (#644).
+    if version >= Version::R2004 && !is_xref && !overlaid {
         owned_count = usize::try_from(streams.data.bl()?).unwrap_or(0);
     }
     let (base, _) = streams.data.bd3()?;
-    let _xref_path = streams.text(limits)?;
+    let xref_path = streams.text(limits)?;
     let mut insert_count = 0usize;
     loop {
         let byte = streams.data.rc()?;
@@ -414,6 +421,8 @@ pub fn block_header(
         name,
         anonymous,
         is_xref,
+        overlaid,
+        xref_path,
         base,
         ..BlockHeader::default()
     };

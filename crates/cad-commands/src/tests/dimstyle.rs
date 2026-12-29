@@ -277,7 +277,7 @@ fn the_scale_draws_every_size_larger_and_never_the_value() {
         d.layout(h.session.drawing().tables().dim_style(d.style))
     };
     let d = dimension();
-    assert_eq!(layout(&h, &d).text.height, 2.5);
+    assert_eq!(layout(&h, &d).text.unwrap().height, 2.5);
     h.enter_all(&["DIMSTYLE", "SC"]);
     assert_eq!(h.prompt(), "Enter the scale every size is drawn at <1>:");
     h.enter("0");
@@ -286,7 +286,7 @@ fn the_scale_draws_every_size_larger_and_never_the_value() {
     assert_eq!(last(&h), "\"Standard\": sizes drawn at 4.");
     h.enter("");
     let scaled = layout(&h, &d);
-    assert_eq!(scaled.text.height, 10.0);
+    assert_eq!(scaled.text.unwrap().height, 10.0);
     assert!(
         (scaled.value - 1200.0).abs() < 1e-9,
         "the value is not scaled"
@@ -297,7 +297,7 @@ fn the_scale_draws_every_size_larger_and_never_the_value() {
         "the style's own sizes are kept"
     );
     h.undo();
-    assert_eq!(layout(&h, &d).text.height, 2.5);
+    assert_eq!(layout(&h, &d).text.unwrap().height, 2.5);
     // A plain number: a unit suffix is refused.
     h.enter_all(&["UNITS", "MM", "DIMSTYLE", "SC", "2mm"]);
     assert_eq!(current(&h).scale, 1.0);
