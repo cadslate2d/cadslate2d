@@ -246,6 +246,44 @@ fn a_proposal_that_stops_says_why_and_shows_what_ran_before() {
     assert_eq!(proposal.summary().headline, "Adds 1 object");
 }
 
+/// A document that could not be read is a proposal stopped before anything
+/// ran (#588): it takes the place of the one before, says why in its
+/// summary and in the log, draws nothing, and Accept applies nothing.
+#[test]
+fn a_document_that_is_not_valid_is_a_stopped_proposal_that_says_why() {
+    let mut h = with_a_line();
+    let revision = h.session.drawing().revision();
+    h.session.propose(document(
+        r#"{"op": "circle", "center": [0, 0], "radius": 5}"#,
+    ));
+    let dirty = h
+        .session
+        .refuse_proposal("version 9999 is not read; this is version 27");
+    assert!(dirty.contains(Dirty::OVERLAY | Dirty::UI));
+    let summary = h.session.proposal().unwrap().summary();
+    assert_eq!(
+        summary.error.as_deref(),
+        Some("the proposal is not valid: version 9999 is not read; this is version 27")
+    );
+    assert_eq!((summary.added, summary.changed, summary.removed), (0, 0, 0));
+    assert_eq!(proposal_items(&h), (0, 0));
+    let last = |h: &Harness| h.session.log_since(0).last().cloned().unwrap_or_default();
+    assert_eq!(
+        last(&h),
+        "The proposal is not valid: version 9999 is not read; this is version 27."
+    );
+
+    h.session.accept_proposal();
+    assert!(h.session.proposal().is_none());
+    assert_eq!(h.session.drawing().revision(), revision);
+    assert!(!h.session.drawing().can_undo());
+    assert!(
+        last(&h).starts_with("Proposal not applied, nothing changed: "),
+        "{}",
+        last(&h)
+    );
+}
+
 /// A hatch in a sheet's view with no closed outline around its point is
 /// skipped, not the end of the proposal (#358): the summary says which,
 /// the rest is drawn, and Accept applies it as one undo. Only in a view:

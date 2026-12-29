@@ -1,6 +1,7 @@
 import type { CountedEvent } from "./counted-events";
-import { describe, expect, test } from "vitest";
-import type { AiContext, ProposalSummary } from "../cad/engine";
+import { beforeAll, describe, expect, test } from "vitest";
+import { CadEngine, type AiContext, type ProposalSummary } from "../cad/engine";
+import { loadEngineForTests } from "../cad/test-support";
 import {
   AiAssistant,
   STALE_PAGE,
@@ -141,7 +142,7 @@ class FakeHost implements AssistantHost {
     this.opened.push(url);
   }
   stopped: string | undefined;
-  proposalSummary(): ProposalSummary {
+  proposalSummary(): ProposalSummary | undefined {
     return {
       headline: "Adds 1 object",
       added: 1,
@@ -164,9 +165,24 @@ class MemoryStore implements SessionStore {
   }
 }
 
-async function signedIn() {
+/** A host whose proposals are the real engine's, as the app's are. */
+class EngineHost extends FakeHost {
+  readonly engine = new CadEngine();
+  override propose(intent: string, picture?: MadePicture) {
+    super.propose(intent, picture);
+    this.engine.propose(intent, picture);
+  }
+  override rejectProposal() {
+    super.rejectProposal();
+    this.engine.rejectProposal();
+  }
+  override proposalSummary() {
+    return this.engine.proposalSummary();
+  }
+}
+
+async function signedIn<Host extends FakeHost = FakeHost>(host: Host = new FakeHost() as Host) {
   const client = new FakeClient();
-  const host = new FakeHost();
   const store = new MemoryStore();
   const assistant = new AiAssistant(host, client, store);
   const rest = await assistant.start("#ai-sign-in=good-token");
@@ -751,6 +767,65 @@ describe("plans (#9, ADR-0002)", () => {
       kind: "refused",
       message: "This account may not use the AI.",
     });
+  });
+});
+
+// #588: what the engine itself says of a document it cannot read, which a
+// fake host can only guess at.
+describe("a document the engine cannot read", () => {
+  beforeAll(loadEngineForTests);
+
+  const newer = { ...CIRCLE, version: 9999 };
+  const answer = (intent: unknown, alternatives: unknown[] = []): AiAnswer => ({
+    request: 3,
+    reply: "A circle.",
+    intent,
+    alternatives,
+    allowance: allowance(98),
+  });
+
+  test("of a newer version, alone or with options, asks for a reload", async () => {
+    for (const alternatives of [[], [newer, newer]]) {
+      const { assistant, client, host } = await signedIn(new EngineHost());
+      // One waiting before it is replaced as by any answer.
+      await assistant.ask("a circle");
+      expect(assistant.getSnapshot().proposal?.headline).toBe("Adds 1 object");
+      client.answer = answer(newer, alternatives);
+      await assistant.ask("another");
+      expect(assistant.getSnapshot()).toMatchObject({ busy: false, proposal: undefined });
+      expect(assistant.getSnapshot().allowance?.remaining).toBe(98);
+      expect(assistant.getSnapshot().turns.slice(-2)).toEqual([
+        { role: "ai", text: "A circle." },
+        { role: "notice", text: STALE_PAGE },
+      ]);
+      expect(host.engine.proposalSummary()).toBeUndefined();
+      expect(client.explained).toEqual([]);
+      expect(client.outcomes.at(-1)).toEqual([3, "rejected"]);
+      host.engine.dispose();
+    }
+  });
+
+  test("of a version it reads is explained as any other stop", async () => {
+    const { assistant, client, host } = await signedIn(new EngineHost());
+    client.answer = answer({ version: 1, operations: [{ op: "circle", center: [0, 0] }] });
+    await assistant.ask("a circle");
+    expect(client.explained).toHaveLength(1);
+    expect(client.explained[0]?.[1]).toMatch(/^the proposal is not valid: .*radius/);
+    expect(assistant.getSnapshot()).toMatchObject({ busy: false, proposal: undefined });
+    expect(assistant.getSnapshot().turns.at(-1)?.text).toBe(client.explanation);
+    expect(host.engine.proposalSummary()).toBeUndefined();
+    host.engine.dispose();
+  });
+
+  test("among options, says why where it is shown, and cannot be accepted", async () => {
+    const { assistant, client, host } = await signedIn(new EngineHost());
+    client.answer = answer(CIRCLE, [{ version: 1, operations: [{ op: "circle" }] }]);
+    await assistant.ask("two options");
+    assistant.showOption(1);
+    expect(assistant.getSnapshot().proposal?.error).toMatch(/^the proposal is not valid: /);
+    assistant.accept();
+    expect(host.accepted).toBe(0);
+    host.engine.dispose();
   });
 });
 

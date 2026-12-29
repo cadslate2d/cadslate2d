@@ -45,11 +45,19 @@ pub enum RunError {
         operation: usize,
         command: &'static str,
     },
+    /// The document, or the picture that came with it, could not be read,
+    /// and nothing ran (#588).
+    NotValid { reason: String },
 }
 
 impl fmt::Display for RunError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::NotValid { reason } => write!(
+                f,
+                "the proposal is not valid: {}",
+                reason.trim_end_matches('.')
+            ),
             Self::UnknownEntity { operation, id } => {
                 write!(f, "operation {operation}: no object {id} in the drawing")
             }
