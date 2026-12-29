@@ -1073,7 +1073,9 @@ fn steps_of(operation: &Operation, units: Option<crate::Unit>) -> (&'static str,
                 answer(Answer::Text(
                     serde_json::to_string(brief).expect("a brief is plain data"),
                 )),
-                place.map_or_else(enter, at),
+                // The origin as a point, not Enter: the engine moves a point
+                // with the sheet or the view it is on (#602).
+                at(place.unwrap_or([0.0, 0.0])),
             ];
             for _ in 1..alternative.unwrap_or(1) {
                 steps.push(keyword("Next"));
@@ -1144,7 +1146,7 @@ fn steps_of(operation: &Operation, units: Option<crate::Unit>) -> (&'static str,
                     Projection::Third => "Third",
                 }),
                 keyword(if *section { "Yes" } else { "No" }),
-                place.map_or_else(enter, at),
+                at(place.unwrap_or([0.0, 0.0])),
             ],
         ),
         Operation::TitleBlock {

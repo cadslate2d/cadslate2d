@@ -246,7 +246,7 @@ impl Session {
             .drawing()
             .unit_in(self.space())
             .map_or(1.0, |unit| 0.001 / unit.metres());
-        let beside = |op: &cad_intent::Operation| -> Option<Vec2> {
+        let beside = |op: &cad_intent::Operation| -> Option<(bool, f64)> {
             let cad_intent::Operation::TitleBlock {
                 paper,
                 portrait,
@@ -264,19 +264,43 @@ impl Session {
             let corner = Point2::new(x * scale, y * scale);
             let sheet =
                 cad_core::Aabb::from_points(corner, corner + Vec2::new(w * per_mm, h * per_mm));
-            sheet
-                .intersects(&held)
-                .then(|| Vec2::new(held.max().x + SHEET_GAP * per_mm - corner.x, 0.0))
+            // Whether it would lie on what is held, and how far to the right
+            // it goes to be clear of it.
+            Some((
+                sheet.intersects(&held),
+                held.max().x + SHEET_GAP * per_mm - corner.x,
+            ))
         };
+        // The whole document goes with it (#602): what is drawn on a sheet
+        // outside its views is written in the sheet's coordinates, and the
+        // model cannot know the sheet will be moved. One move for every
+        // sheet of the document, the furthest any of them needs, so that
+        // they lie as they were written to each other.
+        let sheets: Vec<(bool, f64)> = intent.operations.iter().filter_map(beside).collect();
+        let aside = sheets.iter().any(|(on_held, _)| *on_held).then(|| {
+            let by = sheets.iter().map(|(_, by)| *by).fold(0.0, f64::max);
+            Vec2::new(by, 0.0)
+        });
+        // But for what is about objects that are not on the sheet: those
+        // the drawing held, and what was made of them where they are.
+        let first_new = self.drawing().next_entity_id();
+        let mut off_sheet: Vec<EntityId> = Vec::new();
         // What the operation being run has made so far, by its index.
         let mut made_by: (usize, Vec<EntityId>) = (0, Vec::new());
         for compiled in compiled_all {
             if made_by.0 != compiled.operation {
                 made_by = (compiled.operation, Vec::new());
             }
-            let moved = (compiled.view.is_none() && compiled.command == "TITLEBLOCK")
-                .then(|| intent.operations.get(compiled.operation).and_then(beside))
-                .flatten();
+            // A view's operations are drawn in its staging place, and
+            // VIEWFRAME's points are the views' own.
+            let loose = compiled.view.is_none() && compiled.command != "VIEWFRAME";
+            let stays = loose
+                && aside.is_some()
+                && self
+                    .named_by(&compiled, intent.operations.get(compiled.operation))
+                    .iter()
+                    .any(|id| id.raw() < first_new || off_sheet.contains(id));
+            let moved = aside.filter(|_| loose && !stays);
             let offset = compiled
                 .view
                 .as_ref()
@@ -314,7 +338,10 @@ impl Session {
             };
             let mut done = done;
             made_by.1.extend(&done.made);
-            if moved.is_some() {
+            if stays {
+                off_sheet.extend(&done.made);
+            }
+            if moved.is_some() && compiled.command == "TITLEBLOCK" {
                 done.log.push(
                     "The sheet is drawn to the right of what the drawing held, clear of it."
                         .to_owned(),
@@ -329,6 +356,36 @@ impl Session {
             ran.push(done);
         }
         Ok(ran)
+    }
+
+    /// The objects an operation is about: those it selects or picks, and
+    /// the plan a building section cuts, whose points are the plan's.
+    fn named_by(
+        &self,
+        compiled: &Compiled,
+        operation: Option<&cad_intent::Operation>,
+    ) -> Vec<EntityId> {
+        let mut named: Vec<EntityId> = Vec::new();
+        for step in &compiled.steps {
+            match step {
+                Step::Select(Targets::Selection(_)) => named.extend(self.selection().iter()),
+                Step::Select(Targets::Ids(ids)) => {
+                    named.extend(ids.iter().map(|&id| EntityId::from_raw(id)));
+                }
+                Step::Pick(pick) => named.push(EntityId::from_raw(pick.id)),
+                _ => {}
+            }
+        }
+        if let Some(cad_intent::Operation::BuildingSection { plan, .. }) = operation
+            && let Some((_, group)) = self
+                .drawing()
+                .groups()
+                .iter()
+                .find(|(_, group)| cad_document::same_name(&group.name, plan))
+        {
+            named.extend(&group.members);
+        }
+        named
     }
 
     /// One operation: what it made is the selection afterwards, so the next

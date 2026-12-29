@@ -2003,6 +2003,155 @@ fn a_second_sheet_is_drawn_beside_the_first_with_views_named_as_its_own() {
     assert_eq!(crate::compose::view_group("TITLE-2", "plan"), "VIEW-plan$2");
 }
 
+/// A drawing holding one line, from the origin to (100, 100).
+fn holding_a_line() -> Harness {
+    Harness::with_entities([cad_document::LineEntity::new(
+        Point2::ORIGIN,
+        Point2::new(100.0, 100.0),
+    )
+    .into()])
+}
+
+/// Every object's kind and box in the model, but the first `held`: the
+/// viewport that shows a sheet on its layout is on the paper.
+fn boxes(h: &Harness, held: usize) -> Vec<(&'static str, cad_core::Aabb)> {
+    let drawing = h.session.drawing();
+    kinds(h)
+        .into_iter()
+        .zip(drawing.entities())
+        .filter(|(_, (id, _))| drawing.is_shown_in(*id, cad_document::LayoutId::MODEL))
+        .map(|(kind, (_, e))| (kind, e.bounds(drawing.tables())))
+        .skip(held)
+        .collect()
+}
+
+/// #602: a sheet drawn beside what the drawing held takes with it what the
+/// document draws on it outside its views. In an empty drawing and in one
+/// that is not, the same document differs by a translation only.
+#[test]
+fn a_sheet_drawn_aside_takes_what_is_drawn_on_it_along() {
+    let sheet = r#"{"op": "title_block", "paper": "A3", "scale": 1, "title": "P", "number": "7", "at": [0, 0]}"#;
+    for on_it in [
+        r#"{"op": "rectangle", "corner": [50, 120], "opposite": [150, 220]},
+           {"op": "text", "at": [50, 230], "height": 5, "text": "PLATE"}"#,
+        // What acts on what was made: about a point, and by a displacement.
+        r#"{"op": "rectangle", "corner": [50, 120], "opposite": [70, 140]},
+           {"op": "hatch", "inside": [60, 130], "pattern": "ANSI31"},
+           {"op": "circle", "center": [100, 100], "radius": 10},
+           {"op": "rotate", "targets": "selection", "base": [120, 100], "angle": 90},
+           {"op": "rectangle", "corner": [200, 200], "opposite": [220, 210]},
+           {"op": "move", "targets": "selection", "displacement": [5, 10]},
+           {"op": "circle", "center": [170, 150], "radius": 5},
+           {"op": "polar_array", "targets": "selection", "center": [150, 150], "count": 4}"#,
+        r#"{"op": "walls", "walls": [{"from": [50, 60], "to": [150, 60], "thickness": 6}], "openings": []},
+           {"op": "dim_chain", "points": [[50, 60], [90, 60], [150, 60]], "side": "below"}"#,
+        // A place left out is the origin, which is the sheet's too.
+        r#"{"op": "part_views", "part": {"profile": [[0, 0], [40, 0], [40, 30], [0, 30]], "depth": 20}}"#,
+        // Views, one a section whose cut is in its parent's coordinates,
+        // and what is drawn after them.
+        r#"{"op": "view", "id": "front", "placed": "principal", "operations": [
+               {"op": "rectangle", "corner": [0, 0], "opposite": [60, 40]}]},
+           {"op": "view", "id": "aa", "placed": "section", "cut": {"of": "front", "from": [30, -5], "to": [30, 45], "toward": [40, 20]}, "operations": [
+               {"op": "rectangle", "corner": [0, 0], "opposite": [20, 40]}]},
+           {"op": "circle", "center": [300, 100], "radius": 10}"#,
+    ] {
+        // The sheet first or last: the document is one.
+        for operations in [format!("{sheet}, {on_it}"), format!("{on_it}, {sheet}")] {
+            let mut beside = holding_a_line();
+            let ran = beside.session.run_intent(&document(&operations));
+            let ran = match (ran, operations.starts_with(sheet)) {
+                (Ok(ran), _) => ran,
+                // Views are placed on a sheet already there.
+                (Err(_), false) if on_it.contains("view") => continue,
+                (Err(e), _) => panic!("{e:?}: {operations}"),
+            };
+            let moved = |ran: &crate::intent::Ran| {
+                ran.log.iter().any(|l| {
+                    l == "The sheet is drawn to the right of what the drawing held, clear of it."
+                })
+            };
+            assert_eq!(ran.iter().filter(|r| moved(r)).count(), 1, "{ran:?}");
+            let alone = run(&operations);
+            let (now, then) = (boxes(&beside, 1), boxes(&alone, 0));
+            assert_eq!(now.len(), then.len(), "{operations}");
+            // The line's right end, and 50 mm of paper.
+            let by = Vec2::new(150.0, 0.0);
+            for ((kind, now), (was, then)) in now.iter().zip(&then) {
+                assert_eq!(kind, was);
+                assert!(
+                    now.min().distance_to(then.min() + by) < 1e-6
+                        && now.max().distance_to(then.max() + by) < 1e-6,
+                    "{kind}: {now:?}, and {then:?} alone: {operations}"
+                );
+            }
+        }
+    }
+}
+
+/// #602: what a document does to an object the drawing held, or to what it
+/// made of one, is in the drawing's coordinates, where that object is: a
+/// sheet moved aside does not take it along.
+#[test]
+fn a_sheet_drawn_aside_leaves_what_is_about_the_drawing_where_it_is() {
+    let edits = r#"
+        {"op": "rotate", "targets": [1], "base": [100, 0], "angle": 90},
+        {"op": "copy", "targets": [1], "displacement": [0, 200]},
+        {"op": "mirror", "targets": "selection", "axis": [[0, 0], [0, 10]]}
+    "#;
+    let mut alone = holding_a_line();
+    alone.session.run_intent(&document(edits)).unwrap();
+    let mut with_sheet = holding_a_line();
+    with_sheet
+        .session
+        .run_intent(&document(&format!(
+            r#"{edits}, {{"op": "title_block", "paper": "A3", "title": "P", "at": [0, 0]}},
+               {{"op": "circle", "center": [100, 100], "radius": 10}}"#
+        )))
+        .unwrap();
+    let edited = boxes(&alone, 0);
+    assert_eq!(boxes(&with_sheet, 0)[..edited.len()], edited[..]);
+    // And the circle is on the sheet.
+    let (kind, circle) = boxes(&with_sheet, 0).pop().unwrap();
+    assert_eq!(kind, "circle");
+    assert!((circle.min().x - 240.0).abs() < 1e-9, "{circle:?}");
+
+    // A section through a plan drawn before is cut where the plan is.
+    let mut h = Harness::new();
+    h.enter_all(&["UNITS", "M"]);
+    let brief = r#"{"terrain": {"width": 15, "depth": 20}, "rooms": [{"name": "living", "area": 24, "entrance": true}, {"name": "kitchen", "area": 10}], "windows": 1.2}"#;
+    h.session
+        .run_intent(&document(&format!(
+            r#"{{"op": "floor_plan", "brief": {brief}}}"#
+        )))
+        .unwrap();
+    let ran = h.session.run_intent(&document(
+        r#"{"op": "title_block", "paper": "A3", "scale": 100, "title": "P", "at": [0, 0]},
+           {"op": "building_section", "plan": "PLAN-1", "from": [0, 2], "to": [15, 2], "at": [0, -12]}"#,
+    ));
+    assert!(ran.is_ok(), "{ran:?}: {:?}", h.log());
+}
+
+/// #602: the sheets of one document lie to each other as it says, whichever
+/// of them would have been drawn on what was there.
+#[test]
+fn the_sheets_of_a_document_are_moved_together() {
+    let sheets = r#"
+        {"op": "title_block", "paper": "A4", "title": "One", "at": [0, 0]},
+        {"op": "title_block", "paper": "A4", "title": "Two", "at": [-400, 0]}
+    "#;
+    let mut beside = holding_a_line();
+    beside.session.run_intent(&document(sheets)).unwrap();
+    let alone = run(sheets);
+    let by = Vec2::new(550.0, 0.0);
+    for ((_, now), (_, then)) in boxes(&beside, 1).iter().zip(&boxes(&alone, 0)) {
+        assert!(
+            now.min().distance_to(then.min() + by) < 1e-6,
+            "{now:?} {then:?}"
+        );
+        assert!(now.min().x > 100.0, "{now:?} is on what was there");
+    }
+}
+
 /// One stair in every view (#358): the house's plans and sections drew
 /// four different stairs. One `id`, one height, width, and kind: the plan's
 /// run along the climb is the section's, and the cut across is as wide as
