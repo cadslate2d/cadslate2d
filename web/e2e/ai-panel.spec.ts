@@ -8,6 +8,7 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 import {
+  AI_SERVICE,
   answerKey,
   fakeAiService,
   pictureDigest,
@@ -25,6 +26,7 @@ import {
   openApp,
   pixelsAround,
   rendererStats,
+  settle,
 } from "./support";
 
 /** After a page load: the canvas, then its first frame. */
@@ -413,6 +415,32 @@ test("the allowance shows what remains, and at the limit what to do", async ({ p
   await expect(panel(page).getByTestId("ai-allowance")).toContainText(
     /resets (1 November|November 1)/,
   );
+});
+
+test("coming back to the window with the network away does not end a request out", async ({
+  page,
+}) => {
+  const service = await fakeAiService(page);
+  await openApp(page);
+  await signIn(page, service);
+  const account = `${AI_SERVICE}/v1/account`;
+  service.latency = 2500;
+  await ask(page, CIRCLE);
+  const thinking = panel(page).getByTestId("ai-thinking");
+  await expect(thinking).toBeVisible();
+
+  await page.route(account, (route) => route.abort("connectionrefused"));
+  const failed = page.waitForEvent("requestfailed", (request) => request.url() === account);
+  await page.evaluate(() => void window.dispatchEvent(new Event("focus")));
+  await failed;
+  await settle(page);
+  await expect(thinking).toBeVisible();
+  await expect(panel(page).getByTestId("ai-error")).toHaveCount(0);
+  await expect(panel(page).getByRole("button", { name: "Ask" })).toBeDisabled();
+
+  await expect(panel(page).getByTestId("ai-proposal")).toContainText("Adds 1 object");
+  await expect(thinking).toHaveCount(0);
+  expect(service.interpreted).toHaveLength(1);
 });
 
 test("signing out and deleting the account; everything else works signed out", async ({ page }) => {

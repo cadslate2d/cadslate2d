@@ -209,7 +209,11 @@ export class AiAssistant {
     for (const listener of this.#listeners) listener();
   }
 
-  #fail(error: unknown): void {
+  /**
+   * Says why a call failed. `changes` go with it: a call that made the
+   * panel busy frees it, and no other does (#592).
+   */
+  #fail(error: unknown, changes: Partial<AiSnapshot> = {}): void {
     const failure =
       error instanceof AiError
         ? error
@@ -221,10 +225,11 @@ export class AiAssistant {
         email: undefined,
         allowance: undefined,
         billing: undefined,
+        busy: false,
       });
     }
     this.#set({
-      busy: false,
+      ...changes,
       error: {
         kind: failure.kind,
         message: failure.message,
@@ -301,7 +306,11 @@ export class AiAssistant {
     try {
       await this.#refreshAccount();
     } catch (failure) {
-      if (this.#current(asker)) this.#fail(failure);
+      if (!this.#current(asker)) return;
+      // Read in the background: while a request is being answered, only that
+      // the session is over is worth a word (#592).
+      const over = failure instanceof AiError && failure.kind === "signed-out";
+      if (over || !this.#snapshot.busy) this.#fail(failure);
       return;
     }
     if (!this.#current(asker)) return;
@@ -336,7 +345,7 @@ export class AiAssistant {
       this.host.openPage(url);
       this.#set({ busy: false });
     } catch (error) {
-      this.#fail(error);
+      this.#fail(error, { busy: false });
     }
   }
 
@@ -348,7 +357,7 @@ export class AiAssistant {
       await this.client.requestLink(email.trim());
       this.#set({ status: "link-sent", email: email.trim(), busy: false });
     } catch (error) {
-      this.#fail(error);
+      this.#fail(error, { busy: false });
     }
   }
 
@@ -604,7 +613,7 @@ export class AiAssistant {
       }
       // Not answered: the picture is there to ask again with.
       if (attachment && !this.#attachment) this.#attach(attachment);
-      this.#fail(error);
+      this.#fail(error, { busy: false });
     }
   }
 
@@ -800,7 +809,7 @@ export class AiAssistant {
         busy: false,
       });
     } catch (error) {
-      this.#fail(error);
+      this.#fail(error, { busy: false });
     }
   }
 
