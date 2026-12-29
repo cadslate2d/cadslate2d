@@ -103,3 +103,32 @@ test("the quick actions at the row's right run their commands", async ({ page })
   expect(file.text).toContain("AcDbLine");
   await expect(logLines(page).filter({ hasText: "Command: EXPORT" })).toHaveCount(1);
 });
+
+test("every submenu opens inside the window, however small it is", async ({ page }) => {
+  await page.setViewportSize({ width: 760, height: 480 });
+  await openApp(page);
+  const titles = page.getByRole("menubar", { name: "Menus" }).locator(".menubar__title");
+  const outside: string[] = [];
+  let opened = 0;
+  for (const heading of await titles.all()) {
+    await heading.click();
+    const cascades = lists(page).first().locator(':scope > [aria-haspopup="menu"]');
+    for (const cascade of await cascades.all()) {
+      const at = await cascade.boundingBox();
+      // An item below a window this short is not there to hover.
+      if (!at || at.y + at.height > 480 || at.x + 40 > 760) continue;
+      await page.mouse.move(at.x + 30, at.y + at.height / 2);
+      const box = await lists(page).nth(1).boundingBox();
+      if (!box) throw new Error("the submenu is not shown");
+      opened += 1;
+      if (box.x < 0 || box.y < 0 || box.x + box.width > 760 || box.y + box.height > 480) {
+        outside.push(`${await cascade.getAttribute("aria-label")}: ${JSON.stringify(box)}`);
+      }
+    }
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    await expect(lists(page)).toHaveCount(0);
+  }
+  expect(opened).toBeGreaterThan(10);
+  expect(outside).toEqual([]);
+});

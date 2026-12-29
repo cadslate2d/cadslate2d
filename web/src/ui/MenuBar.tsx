@@ -1,5 +1,12 @@
 import { AI_SERVICE_URL } from "../app/ai-service";
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import type { CadApp } from "../app/cad-app";
 import { classifyMenuKey, menuShortcut } from "../app/key-routing";
 import { macroText } from "../app/macro";
@@ -13,6 +20,7 @@ import {
   type Panel,
 } from "./menu-model";
 import { entriesAt, openedByKeyboard, stepMenu, type OpenState } from "./menu-nav";
+import { submenuCorner } from "./menu-place";
 
 export interface MenuBarProps {
   readonly app: CadApp;
@@ -56,8 +64,28 @@ export function MenuList({
   labelledBy?: string;
 }): ReactNode {
   const highlighted = state.path[level];
+  const ref = useRef<HTMLDivElement>(null);
+
+  // A submenu is kept inside the window: measured where the styles put it,
+  // beside its item, and moved from there when it would pass an edge (#587).
+  useLayoutEffect(() => {
+    const list = ref.current;
+    const item = list?.parentElement;
+    if (level === 0 || !list || !item) return;
+    list.style.left = "";
+    list.style.top = "";
+    const from = item.getBoundingClientRect();
+    const { left, top } = submenuCorner(list.getBoundingClientRect(), from, {
+      width: window.innerWidth,
+      height: window.innerHeight,
+    });
+    list.style.left = `${left - from.left}px`;
+    list.style.top = `${top - from.top}px`;
+  });
+
   return (
     <div
+      ref={ref}
       className={`menubar__list${level > 0 ? " menubar__list--cascade" : ""}`}
       role="menu"
       aria-labelledby={labelledBy}
