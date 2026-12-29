@@ -15,4 +15,4 @@ Closes #
 - [ ] `make check` passes.
 - [ ] Tests are in the same commit as the change.
 - [ ] README.md, AGENTS.md, and the matrices are updated where they are affected.
-- [ ] I have signed the [CLA](../CLA.md), or will when the check asks.
+- [ ] I have read the [CLA](../CLA.md), which submitting this pull request accepts.
