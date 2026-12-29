@@ -230,6 +230,28 @@ function Body({
       );
     case "starting":
       return <p className="ai__note">Checking your sign-in…</p>;
+    case "unreached":
+      return (
+        <div className="ai__section" data-testid="ai-unreached">
+          <Problem assistant={assistant} snapshot={snapshot} />
+          <p className="ai__note">
+            You are still signed in as <strong>{snapshot.email}</strong>. The panel asks the service
+            again when you come back to this window.
+          </p>
+          <div className="ai__actions">
+            <button
+              type="button"
+              className="ai__button ai__button--primary"
+              onClick={() => void assistant.refresh()}
+            >
+              Try again
+            </button>
+            <button type="button" className="ai__button" onClick={() => void assistant.signOut()}>
+              Sign out
+            </button>
+          </div>
+        </div>
+      );
     case "signed-out":
       return <SignIn assistant={assistant} snapshot={snapshot} privacy={privacy} />;
     case "link-sent":
