@@ -945,25 +945,24 @@ fn attach_leader_notes(mut list: Vec<(Entity, Pending)>) -> (Vec<(Entity, Pendin
     )
 }
 
-/// The one width a polyline's groups give (#204), and whether something
-/// was dropped to get it: the constant width (43), or the start and end
-/// widths when every one agrees; a width that varies along the polyline
-/// is not held, and neither is a negative one.
-fn polyline_width(constant: Option<f64>, starts: &[f64], ends: &[f64]) -> (f64, bool) {
-    let mut all: Vec<f64> = starts.iter().chain(ends).copied().collect();
-    if let Some(constant) = constant {
-        all.push(constant);
-    }
-    let Some(first) = all.first().copied() else {
-        return (0.0, false);
-    };
-    if !first.is_finite() || first < 0.0 {
-        return (0.0, true);
-    }
-    if all
-        .iter()
-        .any(|width| !width.is_finite() || (*width - first).abs() > 0.0)
-    {
+/// The start and end widths a vertex gives (40, 41) of the segment that
+/// starts there.
+type Widths = [Option<f64>; 2];
+
+/// The one width of a polyline whose segments start and end as wide as
+/// `widths` says (#204), and whether something was dropped to get it: a
+/// width that varies along the polyline is not held, and neither is a
+/// negative one. A vertex that gives no width has the polyline's `own`
+/// (#636).
+fn polyline_width(own: [f64; 2], widths: &[Widths]) -> (f64, bool) {
+    let mut all = widths.iter().flat_map(|[start, end]| {
+        let [own_start, own_end] = own;
+        [start.unwrap_or(own_start), end.unwrap_or(own_end)]
+    });
+    let first = all.next().unwrap_or(0.0);
+    #[allow(clippy::float_cmp)] // The very same number, not one near it.
+    let varies = all.any(|width| width != first);
+    if varies || !first.is_finite() || first < 0.0 {
         return (0.0, true);
     }
     (first, false)
@@ -992,13 +991,15 @@ struct PolylineBuilder {
     /// One per vertex: the bulge of the segment that starts there.
     bulges: Vec<f64>,
     closed: bool,
-    /// The widths the file gave (#204): a constant width (43), and every
-    /// start (40) and end (41) width in order — one pair per vertex, or
-    /// a POLYLINE's defaults. One width when they all agree; anything
-    /// else is dropped and counted.
+    /// The widths the file gave (#204): the polyline's own — a constant
+    /// width (43), or the start and end (40, 41) a POLYLINE has for its
+    /// vertices, zero where it says none — and one pair per vertex. One
+    /// width when they all agree; anything else is dropped and counted.
+    own_widths: [f64; 2],
+    /// The constant width (43) an LWPOLYLINE gave, which the widths of its
+    /// vertices override: counted as dropped when it is not the width read.
     constant_width: Option<f64>,
-    start_widths: Vec<f64>,
-    end_widths: Vec<f64>,
+    widths: Vec<Widths>,
     /// Not a 2D polyline at all (mesh, 3D polyline): already reported; its
     /// vertices are swallowed.
     unsupported: bool,
@@ -1542,9 +1543,9 @@ impl<'a> Reader<'a> {
                     bulges: body.bulges.clone(),
                     unsupported: false,
                     properties: body.pending(),
+                    own_widths: [body.constant_width.unwrap_or(0.0); 2],
                     constant_width: body.constant_width,
-                    start_widths: body.start_widths.clone(),
-                    end_widths: body.end_widths.clone(),
+                    widths: body.widths.clone(),
                     facing: body.facing(),
                 };
                 self.finish_polyline(builder)?;
@@ -1563,14 +1564,7 @@ impl<'a> Reader<'a> {
                     unsupported,
                     facing: body.facing(),
                     properties: body.pending(),
-                    constant_width: match (body.radius, body.width) {
-                        (Some(start), Some(end)) if (start - end).abs() < f64::EPSILON => {
-                            Some(start)
-                        }
-                        (Some(start), None) => Some(start),
-                        (None, Some(end)) => Some(end),
-                        _ => None,
-                    },
+                    own_widths: [body.radius, body.width].map(|width| width.unwrap_or(0.0)),
                     ..Default::default()
                 });
             }
@@ -1587,8 +1581,7 @@ impl<'a> Reader<'a> {
                         .vertices
                         .extend(body.points(record.line, "VERTEX")?);
                     polyline.bulges.extend(&body.bulges);
-                    polyline.start_widths.extend(&body.start_widths);
-                    polyline.end_widths.extend(&body.end_widths);
+                    polyline.widths.extend(&body.widths);
                 }
             }
             (_, "SEQEND") if entities => {
@@ -2431,13 +2424,17 @@ impl<'a> Reader<'a> {
         if polyline.vertices.len() < 2 {
             self.report.count_unsupported(INVALID);
         } else {
-            let (width, dropped) = polyline_width(
-                polyline.constant_width,
-                &polyline.start_widths,
-                &polyline.end_widths,
-            );
+            // No segment starts at the last vertex of an open polyline.
+            let segments = polyline.vertices.len() - usize::from(!polyline.closed);
+            let widths = polyline.widths.get(..segments).unwrap_or(&polyline.widths);
+            let (width, dropped) = polyline_width(polyline.own_widths, widths);
+            // A constant width of zero is none, and none is lost with it.
+            #[allow(clippy::float_cmp)] // The very same number, not one near it.
+            let overridden = polyline
+                .constant_width
+                .is_some_and(|given| given != 0.0 && given != width);
             let mut properties = polyline.properties;
-            properties.dropped |= dropped;
+            properties.dropped |= dropped || overridden;
             let entity = Entity::Polyline(
                 PolylineEntity::with_bulges(polyline.vertices, polyline.bulges, polyline.closed)
                     .with_width(width),
@@ -3627,10 +3624,9 @@ struct RecordBody {
     handle: Option<String>,
     annotation: Option<String>,
     constant_width: Option<f64>,
-    /// Every group 40 and 41 in order (#204): an LWPOLYLINE's start and
-    /// end widths, one per vertex, or a POLYLINE's or VERTEX's widths.
-    start_widths: Vec<f64>,
-    end_widths: Vec<f64>,
+    /// Groups 40 and 41 of each vertex (#204), in step with `xs`: the
+    /// widths the segment that starts there has at its start and its end.
+    widths: Vec<Widths>,
     /// Group 66: vertices follow a POLYLINE, attributes an INSERT.
     follow: bool,
     /// Groups 71, 72, 73: attachment, and horizontal and vertical justification.
@@ -3704,6 +3700,7 @@ impl RecordBody {
                 self.x0.get_or_insert(x);
                 self.xs.push(x);
                 self.bulges.push(0.0);
+                self.widths.push([None, None]);
             }
             20 => {
                 let y = real(group)?;
@@ -3743,7 +3740,9 @@ impl RecordBody {
             40 => {
                 let value = real(group)?;
                 self.radius = Some(value);
-                self.start_widths.push(value);
+                if let Some([start, _]) = self.widths.last_mut() {
+                    *start = Some(value);
+                }
             }
             50 => self.start_degrees = Some(real(group)?),
             51 => self.end_degrees = Some(real(group)?),
@@ -3760,7 +3759,9 @@ impl RecordBody {
             41 => {
                 let value = real(group)?;
                 self.width = Some(value);
-                self.end_widths.push(value);
+                if let Some([_, end]) = self.widths.last_mut() {
+                    *end = Some(value);
+                }
             }
             71 => self.attachment = group.value.parse().ok(),
             72 => self.halign = group.value.parse().ok(),
@@ -4914,6 +4915,84 @@ mod tests {
                 true
             )]
         );
+    }
+
+    /// #636: a vertex that gives no width has the polyline's own, zero where
+    /// it has none, as writers leave out a width that is zero. So a width at
+    /// one vertex varies along the polyline and is dropped and counted, in
+    /// either form; the last vertex of an open one starts no segment, and
+    /// its width is no width of the polyline. Vertices that all give a width
+    /// other than the constant one have theirs, and the constant one is
+    /// counted as dropped.
+    #[test]
+    fn a_vertex_without_a_width_has_the_polylines_own() {
+        type Pairs = &'static [(i32, &'static str)];
+        const FIVE: Pairs = &[(40, "5"), (41, "5")];
+        const ZERO: Pairs = &[(40, "0"), (41, "0")];
+        const NONE: Pairs = &[];
+        // Open or closed (70), the polyline's own widths, each vertex's; the
+        // width read, and whether one was dropped.
+        type Case = (&'static str, Pairs, [Pairs; 3], f64, bool);
+        let light: &[Case] = &[
+            ("0", NONE, [NONE, NONE, NONE], 0.0, false),
+            ("0", NONE, [FIVE, NONE, NONE], 0.0, true),
+            ("0", NONE, [NONE, FIVE, NONE], 0.0, true),
+            ("0", NONE, [FIVE, FIVE, NONE], 5.0, false),
+            ("1", NONE, [FIVE, FIVE, NONE], 0.0, true),
+            ("1", NONE, [FIVE, FIVE, FIVE], 5.0, false),
+            ("0", NONE, [&[(40, "5")], &[(40, "5")], NONE], 0.0, true),
+            ("0", &[(43, "5")], [NONE, NONE, NONE], 5.0, false),
+            ("0", &[(43, "-5")], [NONE, NONE, NONE], 0.0, true),
+            ("0", &[(43, "5")], [FIVE, FIVE, FIVE], 5.0, false),
+            ("0", &[(43, "5")], [ZERO, ZERO, ZERO], 0.0, true),
+            ("0", &[(43, "2")], [FIVE, FIVE, FIVE], 5.0, true),
+            ("0", &[(43, "5")], [ZERO, NONE, NONE], 0.0, true),
+            ("0", &[(43, "0")], [FIVE, FIVE, FIVE], 5.0, false),
+        ];
+        let heavy: &[Case] = &[
+            ("0", FIVE, [NONE, NONE, NONE], 5.0, false),
+            ("0", FIVE, [FIVE, NONE, NONE], 5.0, false),
+            ("0", NONE, [FIVE, NONE, NONE], 0.0, true),
+            ("0", &[(40, "5"), (41, "2")], [NONE, NONE, NONE], 0.0, true),
+        ];
+        const AT: [Pairs; 3] = [
+            &[(10, "0"), (20, "0")],
+            &[(10, "10"), (20, "0")],
+            &[(10, "10"), (20, "10")],
+        ];
+        let check = |body: &[(i32, &str)], case: &Case| {
+            let import = import(entities(body).as_bytes()).unwrap();
+            let read = polylines_of(&import);
+            assert_eq!(read.len(), 1, "{case:?}");
+            let dropped = import.report.with_dropped_properties == 1;
+            assert_eq!((read[0].width(), dropped), (case.3, case.4), "{case:?}");
+        };
+        for case in light {
+            let (closed, own, vertices, ..) = case;
+            let mut body = vec![(0, "LWPOLYLINE"), (90, "3"), (70, closed)];
+            body.extend_from_slice(own);
+            for (at, widths) in AT.iter().zip(vertices) {
+                body.extend_from_slice(at);
+                body.extend_from_slice(widths);
+            }
+            check(&body, case);
+        }
+        for case in heavy
+            .iter()
+            .chain(light.iter().filter(|case| case.1.is_empty()))
+        {
+            let (closed, own, vertices, ..) = case;
+            let mut body = vec![(0, "POLYLINE"), (66, "1"), (10, "0"), (20, "0")];
+            body.push((70, closed));
+            body.extend_from_slice(own);
+            for (at, widths) in AT.iter().zip(vertices) {
+                body.push((0, "VERTEX"));
+                body.extend_from_slice(at);
+                body.extend_from_slice(widths);
+            }
+            body.push((0, "SEQEND"));
+            check(&body, case);
+        }
     }
 
     /// A polyline PEDIT has fitted (#395): a spline's frame (vertex flag
