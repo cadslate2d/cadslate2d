@@ -72,6 +72,15 @@ pub struct ProposalSummary {
     pub error: Option<String>,
 }
 
+/// What Accept did (#589).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Accepted {
+    pub dirty: Dirty,
+    /// Why nothing was applied, as the log says it; none when the proposal
+    /// was.
+    pub refused: Option<String>,
+}
+
 impl Proposal {
     /// How many objects it adds, changes, and removes, in words.
     pub fn summary(&self) -> ProposalSummary {
@@ -266,17 +275,21 @@ impl Session {
     /// Applies the proposal to the drawing as one undo step, running its
     /// intent again on the drawing itself — the same commands, the same
     /// answers, the same IDs — and drops it. Nothing happens without one.
-    pub fn accept_proposal(&mut self) -> Dirty {
+    /// Whoever asked is told when it was not applied, and why (#589).
+    pub fn accept_proposal(&mut self) -> Accepted {
         let Some(proposal) = self.take_proposal() else {
-            return Dirty::NONE;
+            return Accepted {
+                dirty: Dirty::NONE,
+                refused: Some("There is no proposal to accept.".to_owned()),
+            };
         };
         // Computed against another drawing: what it showed is not what it
         // would do now, so it is not run (#433).
         if !proposal.current(self) {
-            return Dirty::OVERLAY
-                | Dirty::UI
-                | self
-                    .notify("The drawing or the space has changed since the proposal: ask again.");
+            return self.proposal_refused(
+                Dirty::OVERLAY,
+                "The drawing or the space has changed since the proposal: ask again.".to_owned(),
+            );
         }
         // A command still asking is ended first, outside the proposal's
         // group: what it already made is its own undo step, not part of
@@ -301,12 +314,28 @@ impl Session {
         }
         self.end_undo_group();
         let dirty = Dirty::SCENE | Dirty::OVERLAY | Dirty::UI | cancelled;
-        match outcome {
-            Ok(_) => dirty | self.notify("Proposal accepted."),
+        let said = match outcome {
+            Ok(_) => "Proposal accepted.".to_owned(),
             Err(error) if unforeseen => {
-                dirty | self.notify(format!("Proposal not applied, nothing changed: {error}."))
+                return self.proposal_refused(
+                    dirty,
+                    format!("Proposal not applied, nothing changed: {error}."),
+                );
             }
-            Err(error) => dirty | self.notify(format!("Proposal stopped: {error}.")),
+            Err(error) => format!("Proposal stopped: {error}."),
+        };
+        Accepted {
+            dirty: dirty | self.notify(said),
+            refused: None,
+        }
+    }
+
+    /// A proposal not applied, for `why`: said in the log, and to whoever
+    /// asked.
+    fn proposal_refused(&mut self, dirty: Dirty, why: String) -> Accepted {
+        Accepted {
+            dirty: dirty | self.notify(why.clone()),
+            refused: Some(why),
         }
     }
 

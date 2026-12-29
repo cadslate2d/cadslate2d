@@ -123,6 +123,11 @@ export function App() {
         app = cad;
         countEvent("app-visit");
         const assistant = assistantFor(app);
+        // A proposal the drawing has moved on from leaves the panel (#589).
+        // An engine that has stopped answers nothing more.
+        cad.ui.subscribe(() => {
+          if (!cad.ui.getSnapshot().failure) assistant.follow();
+        });
         setCore({ status: "ready", app, assistant, version: coreVersion() });
         // A drawing kept by a tab that closed before exporting is offered back.
         // Then the part a page's link asked for, which leaves the address
