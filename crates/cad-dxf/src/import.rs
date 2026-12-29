@@ -123,14 +123,14 @@ const INSERT_ARRAY: &str = "(INSERT array)";
 /// Report key for an MTEXT set in more columns than one, which release
 /// 2018 says in its embedded object (#625): its words are kept, in one.
 const MTEXT_COLUMNS: &str = "(MTEXT in columns)";
-/// Report key for an MTEXT with a background (90, bits 1 and 2): its words
-/// are kept, and what the background hid behind them shows.
 /// A multiline text with its lines nearer or farther apart than the
 /// drawing's are (#646).
 const MTEXT_SPACING: &str = "(MTEXT line spacing)";
 /// A linear dimension whose extension lines slant; they are drawn square
 /// (#646).
 const DIMENSION_OBLIQUE: &str = "(DIMENSION with oblique extension lines)";
+/// Report key for an MTEXT with a background (90, bits 1 and 2): its words
+/// are kept, and what the background hid behind them shows.
 const MTEXT_BACKGROUND: &str = "(MTEXT background)";
 /// Report key for an MTEXT with a frame drawn round it (90, bit 16), which
 /// release 2018 has.
@@ -3822,8 +3822,6 @@ impl RecordBody {
             // #398): a 2D drawing keeps neither. Zero is the default and
             // loses nothing.
             30 | 31 | 38 | 39 => self.has_dropped_properties |= real(group)? != 0.0,
-            // Invisible (60, #398): the drawing shows what it holds, so an
-            // invisible object comes in visible, and the file is lossy.
             // Its transparency (#646): the high byte says whose — 0 the
             // layer's, 1 the reference's it is in, 2 or 3 its own — and the
             // low one how much covers, 255 being all.
@@ -3831,6 +3829,8 @@ impl RecordBody {
                 let value: i64 = group.value.parse().unwrap_or(0);
                 self.has_dropped_properties |= value >> 24 >= 2 && value & 0xff != 255;
             }
+            // Invisible (60, #398): the drawing shows what it holds, so an
+            // invisible object comes in visible, and the file is lossy.
             60 => self.has_dropped_properties |= group.value.trim() != "0",
             _ => {}
         }
