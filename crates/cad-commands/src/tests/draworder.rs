@@ -134,6 +134,31 @@ fn texttofront_brings_every_text_or_dimension_in_front() {
     assert_eq!(order(&h, ids[2]), 0);
 }
 
+/// #569: a multileader is a leader here as a leader is, by `Leaders` and by
+/// `All`, and is no text or dimension.
+#[test]
+fn texttofront_brings_multileaders_with_the_leaders() {
+    for (option, moves) in [("L", true), ("", true), ("T", false), ("D", false)] {
+        let mut h = Harness::new();
+        h.enter_all(&["MLEADER", "0,0", "10,10", "NOTE"]);
+        h.enter_all(&["L", "0,5", "20,5", ""]);
+        h.click_world(p(18.0, 5.0));
+        h.enter_all(&["DRAWORDER", "F"]);
+        assert_eq!(orders(&h), [0, 1], "{:?}", h.log());
+        h.enter_all(&["TEXTTOFRONT", option]);
+        if moves {
+            assert_eq!(
+                h.log().last().unwrap(),
+                "1 object brought to the front.",
+                "{option:?}"
+            );
+            assert_eq!(orders(&h), [2, 1], "{option:?}");
+            h.undo();
+        }
+        assert_eq!(orders(&h), [0, 1], "{option:?}");
+    }
+}
+
 fn wipeouts(h: &Harness) -> Vec<WipeoutEntity> {
     h.entities()
         .into_iter()

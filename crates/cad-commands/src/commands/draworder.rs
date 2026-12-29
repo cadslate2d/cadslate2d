@@ -201,8 +201,22 @@ impl Command for TextToFrontCommand {
                 which == TEXT || which == ALL
             }
             Entity::Dimension(_) => which == DIMENSIONS || which == ALL,
-            Entity::Leader(_) => which == LEADERS || which == ALL,
-            _ => false,
+            Entity::Leader(_) | Entity::MLeader(_) => which == LEADERS || which == ALL,
+            // Each named, so that a new kind has to be decided on (#569).
+            Entity::Line(_)
+            | Entity::Circle(_)
+            | Entity::Arc(_)
+            | Entity::Polyline(_)
+            | Entity::Ellipse(_)
+            | Entity::Spline(_)
+            | Entity::Point(_)
+            | Entity::BlockRef(_)
+            | Entity::Hatch(_)
+            | Entity::Viewport(_)
+            | Entity::Wipeout(_)
+            | Entity::Image(_)
+            | Entity::XLine(_)
+            | Entity::Ray(_) => false,
         };
         let chosen: HashSet<EntityId> = ctx
             .drawing
