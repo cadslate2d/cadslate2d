@@ -4,6 +4,7 @@
 // table and decides nothing about layers.
 import { useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 import type { CadApp } from "../app/cad-app";
+import { composes } from "../app/key-routing";
 import type { LayerRow } from "../cad/engine";
 import { ChoiceField } from "./ChoiceField";
 import {
@@ -96,7 +97,7 @@ function NameField({
         autoFocus
         autoComplete="off"
         onKeyDown={(event) => {
-          if (event.key === "Escape") onCancel();
+          if (event.key === "Escape" && !composes(event.nativeEvent)) onCancel();
           // Keep every other key — Space included — in the field.
           event.stopPropagation();
         }}

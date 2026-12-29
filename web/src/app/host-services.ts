@@ -199,7 +199,7 @@ const DRAWING_FORMAT_TYPES: Record<DocumentFormat, FilePickerAcceptType> = {
   dwg2004: { description: "DWG drawing (AutoCAD 2004)", accept: { "application/acad": [".dwg"] } },
   dwg2007: { description: "DWG drawing (AutoCAD 2007)", accept: { "application/acad": [".dwg"] } },
 };
-/** What OPEN shows (#318): DXF and DWG; the format is read from the bytes. */
+/** What OPEN and INSERT show (#318, #585): DXF and DWG; the format is read from the bytes. */
 const DRAWING_TYPES = [
   {
     description: "Drawings",

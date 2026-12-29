@@ -1409,6 +1409,32 @@ describe("saving to a file", () => {
     }
   });
 
+  // #585: the picker offered DWG to INSERT, which read DXF alone.
+  test("INSERT is offered DXF and DWG, and takes either", async () => {
+    const dwg = await readFile(
+      new URL("../../../test-data/dwg/valid/ezdxf-r12-three-lines.AC1018.dwg", import.meta.url),
+    );
+    const offered: string[][] = [];
+    vi.stubGlobal("window", {
+      showOpenFilePicker: (options: { types: { accept: Record<string, string[]> }[] }) => {
+        offered.push(options.types.flatMap((type) => Object.values(type.accept).flat()));
+        const file = { name: "two.dwg", arrayBuffer: () => Promise.resolve(dwg) };
+        return Promise.resolve([{ name: "two.dwg", getFile: () => Promise.resolve(file) }]);
+      },
+    });
+    try {
+      const { app, tick, enter } = harness(fileSystemAccessFiles);
+      enter("INSERT", "~");
+      await tick();
+      await tick();
+      expect(offered).toEqual([[".dxf", ".dwg"]]);
+      expect(app.ui.getSnapshot().log.at(-1)).toBe('Block "two" made from two.dwg: 3 objects.');
+      expect(app.ui.getSnapshot().prompt).toBe("Specify insertion point:");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   test("a record whose name is not its file's is written to neither without asking (#575)", async () => {
     const { app, host, tick, enter } = harness();
     host.files.writesBack = true;

@@ -82,3 +82,21 @@ test("INSERT ~ with a file that is no drawing says why, and the command line goe
   const file = await downloadFrom(page, () => enter(page, "DXFOUT"));
   expect(entities(file.text, "LINE")).toHaveLength(1);
 });
+
+test("INSERT ~ places a DWG as a block", async ({ page }) => {
+  await openApp(page);
+  await chooseFile(page, () => enter(page, "INSERT", "~"), {
+    name: "lines.dwg",
+    mimeType: "application/acad",
+    buffer: readFileSync(
+      new URL("../../test-data/dwg/valid/ezdxf-r12-three-lines.AC1021.dwg", import.meta.url),
+    ),
+  });
+  await expect(
+    logLines(page).filter({ hasText: 'Block "lines" made from lines.dwg: 3 objects.' }),
+  ).toHaveCount(1);
+  await enter(page, "0,0", "", "");
+  await expect(prompt(page)).toHaveText("Command:");
+  const file = await downloadFrom(page, () => enter(page, "DXFOUT"));
+  expect(entities(file.text, "INSERT").map((insert) => group(insert, 2))).toEqual(["lines"]);
+});

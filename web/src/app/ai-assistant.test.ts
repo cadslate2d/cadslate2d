@@ -739,6 +739,19 @@ describe("plans (#9, ADR-0002)", () => {
       message: "There is no subscription to manage.",
     });
   });
+
+  test("a suspended account's refusal stays through a refresh, even on Pro", async () => {
+    const { assistant, client } = await signedIn();
+    client.plan = "pro";
+    client.answer = new AiError("refused", "This account may not use the AI.");
+    await assistant.ask("a circle");
+    expect(assistant.getSnapshot().error?.kind).toBe("refused");
+    await assistant.refresh();
+    expect(assistant.getSnapshot().error).toMatchObject({
+      kind: "refused",
+      message: "This account may not use the AI.",
+    });
+  });
 });
 
 describe("options (#10)", () => {

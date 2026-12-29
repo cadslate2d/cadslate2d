@@ -597,17 +597,17 @@ impl CadSession {
         self.report(dirty)
     }
 
-    /// The file `INSERT ~` asked for (#222), read and handed to the
-    /// command as a drawing; what the file held that the drawing cannot
-    /// goes to the log. A file that is not a drawing is said so, and the
-    /// command ends.
-    pub fn insert_dxf(&mut self, bytes: &[u8], name: &str) -> u32 {
-        let dirty = match cad_dxf::import(bytes) {
-            Ok(import) => {
+    /// The file `INSERT ~` asked for (#222), read as `load_drawing` reads
+    /// one (#585) and handed to the command as a drawing; what the file
+    /// held that the drawing cannot goes to the log. A file that is not a
+    /// drawing is said so, and the command ends.
+    pub fn insert_drawing(&mut self, bytes: &[u8], name: &str) -> u32 {
+        let dirty = match open_drawing_file(bytes) {
+            Ok((import, _)) => {
                 let messages = import.report.unsupported_line().into_iter().collect();
                 self.session.insert_drawing(import.drawing, name, messages)
             }
-            Err(error) => self.session.refuse_drawing(name, &error.to_string()),
+            Err(error) => self.session.refuse_drawing(name, &error),
         };
         self.report(dirty)
     }
@@ -1229,6 +1229,53 @@ mod tests {
             }),
             "{log:?}"
         );
+    }
+
+    /// #585: INSERT reads what OPEN reads: the same drawing as a DXF and as
+    /// each version of DWG makes the same block, named after its file.
+    #[test]
+    fn insert_takes_a_dwg_as_it_takes_a_dxf() {
+        let block = |bytes: &[u8], name: &str| {
+            let mut cad = CadSession::new();
+            cad.submit_text("INSERT");
+            cad.submit_text("~");
+            cad.insert_drawing(bytes, name);
+            for answer in ["0,0", "", ""] {
+                cad.submit_text(answer);
+            }
+            let drawing = cad.session.drawing();
+            assert_eq!(drawing.len(), 1, "{name}: {:?}", cad.session.log_since(0));
+            // The file's format is not the drawing's.
+            assert_eq!(cad.session.ui_state().document_format, FileFormat::Dxf);
+            let blocks = drawing.blocks();
+            let id = blocks.find("lines").expect(name);
+            blocks.get(id).unwrap().entities.clone()
+        };
+        let lines = |entities: &[cad_document::EntityRecord]| {
+            entities
+                .iter()
+                .map(|record| record.entity.clone())
+                .collect::<Vec<_>>()
+        };
+        let dxf = block(&fixture("dxf/valid/ezdxf-r12-three-lines.dxf"), "lines.dxf");
+        assert_eq!(dxf.len(), 3);
+        for version in ["AC1015", "AC1018", "AC1021"] {
+            let bytes = fixture(&format!("dwg/valid/ezdxf-r12-three-lines.{version}.dwg"));
+            assert_eq!(lines(&block(&bytes, "lines.dwg")), lines(&dxf), "{version}");
+        }
+
+        let mut cad = CadSession::new();
+        cad.submit_text("INSERT");
+        cad.submit_text("~");
+        cad.insert_drawing(b"AC1024 is a later release", "new.dwg");
+        let log = cad.session.log_since(0);
+        assert!(
+            log.iter().any(|line| {
+                line.starts_with("Cannot insert new.dwg: DWG version AC1024 is not supported")
+            }),
+            "{log:?}"
+        );
+        assert!(cad.session.drawing().blocks().find("new").is_none());
     }
 
     /// #319: SAVEAS with each format keyword asks the host for that format

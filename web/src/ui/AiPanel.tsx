@@ -13,6 +13,7 @@ import {
   type ReactNode,
 } from "react";
 import type { AiAssistant, AiSnapshot, ShownPicture } from "../app/ai-assistant";
+import { composes } from "../app/key-routing";
 import { PROMPT_LIMIT, promptLength, type Trail } from "../app/ai-client";
 
 /** How many selected objects the consent lists before "and N more". */
@@ -581,6 +582,8 @@ function Conversation({
             aria-describedby="ai-prompt-count"
             onChange={(event) => setText(event.target.value)}
             onKeyDown={(event) => {
+              // An input method's Enter accepts a word, and its arrows choose one.
+              if (composes(event.nativeEvent)) return;
               if (event.key === "Enter" && !event.shiftKey) {
                 event.preventDefault();
                 event.currentTarget.form?.requestSubmit();

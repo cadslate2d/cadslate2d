@@ -153,6 +153,7 @@ export type AiErrorKind =
   | "signed-out" // the session ended or was never there
   | "limit" // the month's allowance is spent
   | "plan" // the account's plan does not hold the feature
+  | "refused" // the service refuses the account outright, as when it is suspended
   | "offline" // the service could not be reached
   | "unavailable" // the service or the model is not available right now
   | "invalid"; // the service refused what was sent
@@ -263,7 +264,10 @@ export function httpAiClient(service: URL, fetcher: typeof fetch = globalThis.fe
           body.allowance ? allowanceOf(body.allowance) : undefined,
         );
       case 403:
-        throw new AiError("plan", message, undefined, body.needs ?? { plan: "pro", feature: "" });
+        // A 403 is a plan refusal only when the service names the plan it needs;
+        // a suspended account gets the same status with the reason alone.
+        if (body.needs) throw new AiError("plan", message, undefined, body.needs);
+        throw new AiError("refused", message);
       case 400:
       case 404:
       case 409:

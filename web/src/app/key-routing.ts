@@ -38,6 +38,22 @@ export interface KeyLike {
   readonly metaKey: boolean;
   readonly altKey: boolean;
   readonly shiftKey: boolean;
+  /** What the event says of an input method; a key the tests make up says nothing. */
+  readonly isComposing?: boolean;
+  readonly keyCode?: number;
+}
+
+/** What `keyCode` is for a key an input method took. */
+const TAKEN_BY_INPUT_METHOD = 229;
+
+/**
+ * Whether a key is an input method's — Japanese, Chinese, Korean — rather
+ * than the page's (#583): Enter then accepts a word and Escape drops it, and
+ * neither says anything to the field it is written in. Safari ends the
+ * composition before the key that ended it, which only its code then tells.
+ */
+export function composes(event: Pick<KeyLike, "isComposing" | "keyCode">): boolean {
+  return event.isComposing === true || event.keyCode === TAKEN_BY_INPUT_METHOD;
 }
 
 /** Function keys from DESIGN §13.4. Browsers bind several of these; the app takes them. */
@@ -101,6 +117,9 @@ export function classifyKey(
   inputEmpty = false,
   textSelected = false,
 ): KeyIntent {
+  // The letter that begins a word may be pressed with the focus elsewhere;
+  // any other key of an input method's is for the word alone.
+  if (composes(event)) return { kind: event.key.length === 1 ? "text" : "ignore" };
   const command = event.ctrlKey || event.metaKey;
   if (command) {
     const key = event.key.toLowerCase();
