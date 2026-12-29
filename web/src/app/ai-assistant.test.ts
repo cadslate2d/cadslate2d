@@ -123,8 +123,9 @@ class FakeHost implements AssistantHost {
     if (this.picks instanceof Error) throw this.picks;
     return this.picks;
   }
-  acceptProposal() {
+  acceptProposal(): string | undefined {
     this.accepted += 1;
+    return undefined;
   }
   rejectProposal() {
     this.rejected += 1;
@@ -172,12 +173,23 @@ class EngineHost extends FakeHost {
     super.propose(intent, picture);
     this.engine.propose(intent, picture);
   }
+  override acceptProposal() {
+    super.acceptProposal();
+    return this.engine.acceptProposal().refused;
+  }
   override rejectProposal() {
     super.rejectProposal();
     this.engine.rejectProposal();
   }
   override proposalSummary() {
     return this.engine.proposalSummary();
+  }
+  /** Types each line at the command line. */
+  enter(...lines: string[]) {
+    for (const line of lines) this.engine.submitText(line);
+  }
+  lastSaid() {
+    return this.engine.logSince(0).at(-1);
   }
 }
 
@@ -865,6 +877,90 @@ describe("plans (#9, ADR-0002)", () => {
       kind: "refused",
       message: "This account may not use the AI.",
     });
+  });
+});
+
+// #589, over the real engine: what the panel says is what the engine did.
+describe("a proposal the drawing has moved on from", () => {
+  beforeAll(loadEngineForTests);
+
+  const waiting = async () => {
+    const all = await signedIn(new EngineHost());
+    all.host.enter("LAYOUT", "N", "Sheet", "MODEL");
+    await all.assistant.ask("a circle");
+    expect(all.assistant.getSnapshot().proposal?.headline).toBe("Adds 1 object");
+    return all;
+  };
+
+  test("is not said to be accepted, to the user, the service, or the AI", async () => {
+    const { assistant, client, host } = await waiting();
+    host.enter("L", "0,0", "10,0", "");
+    assistant.accept();
+    expect(assistant.getSnapshot()).toMatchObject({ proposal: undefined, revising: undefined });
+    expect(assistant.getSnapshot().turns.at(-1)).toEqual({
+      role: "notice",
+      text: "The drawing or the space has changed since the proposal: ask again.",
+    });
+    expect(host.lastSaid()).toBe(assistant.getSnapshot().turns.at(-1)?.text);
+    expect(client.outcomes).toEqual([]);
+    await assistant.ask("move it up");
+    expect(client.asked.at(-1)?.request.history?.at(-1)).toMatchObject({ accepted: false });
+
+    // The one asked for next is applied, and said to be.
+    assistant.accept();
+    expect(host.lastSaid()).toBe("Proposal accepted.");
+    expect(assistant.getSnapshot().turns.at(-1)?.text).toBe("Accepted: U undoes it.");
+    expect(client.outcomes.at(-1)).toEqual([1, "accepted"]);
+    host.engine.dispose();
+  });
+
+  test("is taken off the panel, which says so where it was shown", async () => {
+    const changes: ((host: EngineHost) => void)[] = [
+      (host) => host.enter("L", "0,0", "10,0", ""),
+      (host) => host.enter("LAYER", "N", "WALLS", ""),
+      (host) => host.enter("LAYOUT", "S", "Sheet"),
+      (host) => void host.engine.newDrawing(),
+    ];
+    for (const change of changes) {
+      const { assistant, client, host } = await waiting();
+      assistant.revise();
+      assistant.follow();
+      expect(assistant.getSnapshot().proposal).toBeDefined();
+      change(host);
+      assistant.follow();
+      expect(assistant.getSnapshot(), String(change)).toMatchObject({
+        proposal: undefined,
+        revising: undefined,
+      });
+      const { turns } = assistant.getSnapshot();
+      expect(turns.at(-1)?.text).toMatch(/^Adds 1 object: no longer offered, /);
+      expect(client.outcomes).toEqual([]);
+      // Said once, and Accept has nothing left to do.
+      assistant.follow();
+      assistant.accept();
+      expect(assistant.getSnapshot().turns).toEqual(turns);
+      expect(host.accepted).toBe(0);
+      host.engine.dispose();
+    }
+  });
+
+  test("stays while only the view and the selection change", async () => {
+    const host = new EngineHost();
+    const { assistant } = await signedIn(host);
+    host.engine.resize(800, 600);
+    host.enter("L", "0,0", "10,0", "");
+    await assistant.ask("a circle");
+    // The overlay's grid follows the view: another view, another grid.
+    const grid = () => host.engine.readOverlay((frame) => Array.from(frame.segments));
+    const before = grid();
+    host.enter("ZOOM", "E");
+    expect(grid()).not.toEqual(before);
+    expect(host.engine.uiState().selectionCount).toBe(0);
+    host.enter("ALL");
+    expect(host.engine.uiState().selectionCount).toBe(1);
+    assistant.follow();
+    expect(assistant.getSnapshot().proposal).toBeDefined();
+    host.engine.dispose();
   });
 });
 

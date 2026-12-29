@@ -375,6 +375,31 @@ test("what the engine refuses is explained, and nothing is proposed", async ({ p
   expect(service.outcomes).toEqual([]);
 });
 
+test("a line drawn under a proposal takes it off the panel, and U undoes the line", async ({
+  page,
+}) => {
+  const service = await fakeAiService(page);
+  await openApp(page);
+  await signIn(page, service);
+  const proposal = panel(page).getByTestId("ai-proposal");
+  const last = panel(page).getByTestId("ai-turns").locator(".ai__turn").last();
+  await ask(page, CIRCLE);
+  await expect(proposal).toContainText("Adds 1 object");
+  await enter(page, "L", "0,0", "50,0", "");
+  await expect(proposal).toHaveCount(0);
+  await expect(last).toContainText("Adds 1 object: no longer offered");
+  expect(await contents(page)).toBe("1 line");
+  expect(service.outcomes).toEqual([]);
+
+  // Asked for again, it is accepted, and U undoes it alone.
+  await ask(page, CIRCLE);
+  await proposal.getByRole("button", { name: "Accept" }).click();
+  await expect(last).toContainText("Accepted: U undoes it.");
+  expect(await contents(page)).toBe("2 objects: 1 line, 1 circle");
+  await enter(page, "U");
+  expect(await contents(page)).toBe("1 line");
+});
+
 test("an answer in a newer version than the page reads asks for a reload", async ({ page }) => {
   const service = await fakeAiService(page);
   const answer = recordedAnswer(CIRCLE);
