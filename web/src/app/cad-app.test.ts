@@ -2219,6 +2219,7 @@ describe("pictures (ADR-0042 §3, #525)", () => {
     expect(host.pictures.asked).toEqual(["JPEG 1024 × 768"]);
     app.key(KeyAction.Escape);
     app.setPictureSide(100_000);
+    expect(host.settings.kept.pictureSide).toBe(8192);
     enter("IAT");
     await tick();
     expect(host.pictures.asked.at(-1)).toBe("JPEG 4000 × 3000");

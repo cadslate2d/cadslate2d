@@ -85,6 +85,8 @@ function nameFor(documentName: string | undefined, format: DocumentFormat): stri
 
 /** How long after the last change the drawing is kept (ADR-0019). */
 export const AUTOSAVE_DELAY_MS = 1000;
+/** The least that pause may be. */
+export const AUTOSAVE_DELAY_MIN_MS = 100;
 
 /** How many times the pointer has rested, and where, in canvas pixels, it last did. */
 export interface PointerRests {
@@ -507,22 +509,18 @@ export class CadApp {
     this.#keepSettings();
   }
 
-  /** The pause after a change before the drawing is kept, in milliseconds; never less than a tenth of a second. */
+  /** The pause after a change before the drawing is kept, in milliseconds; never less than `AUTOSAVE_DELAY_MIN_MS`. */
   setAutosaveDelay(ms: number): void {
-    const delay = Math.max(100, Math.round(ms));
+    const delay = Math.max(AUTOSAVE_DELAY_MIN_MS, Math.round(ms));
     this.#autosaveDelay = delay;
     this.settings.set({ autosaveDelayMs: delay });
     this.#keepSettings();
   }
 
-  /**
-   * The longest side a picture is made at (ADR-0042 §3). Kept as typed, so
-   * the field can be typed into; held within what the engine takes when a
-   * picture is made.
-   */
+  /** The longest side a picture is made at (ADR-0042 §3), within what the engine takes. */
   setPictureSide(pixels: number): void {
     if (!Number.isFinite(pixels) || pixels <= 0) return;
-    this.settings.set({ pictureSide: Math.round(pixels) });
+    this.settings.set({ pictureSide: pictureSideWithin(pixels) });
     this.#keepSettings();
   }
 
