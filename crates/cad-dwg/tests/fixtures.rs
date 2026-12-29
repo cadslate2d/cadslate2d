@@ -701,6 +701,7 @@ fn the_matrix_names_only_tests_and_fixtures_that_exist() {
         "src/write/r2004.rs",
         "src/write/r2007.rs",
         "src/write/rs.rs",
+        "src/write/tables.rs",
         "src/write/crc64.rs",
         "tests/fixtures.rs",
         "tests/drawing.rs",

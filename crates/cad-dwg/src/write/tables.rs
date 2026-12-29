@@ -23,8 +23,9 @@ fn row_head(w: &mut ObjectWriter, name: &str) {
     w.data.bit(0);
 }
 
-/// A control object (§20.4.49, …): the count of its entries, then the
-/// entries as soft owners, and what the kind names after them.
+/// A control object (§20.4.49, …): the count of its entries, a bit long in
+/// every table, then the entries as soft owners, and what the kind names
+/// after them.
 pub fn control(
     name: &str,
     handle: u64,
@@ -32,16 +33,16 @@ pub fn control(
     entries: &[u64],
     names: &Names,
 ) -> Result<ObjectBytes, WriteError> {
-    let (type_code, long_count) = match name {
-        "BLOCK_RECORD" => (types::BLOCK_CONTROL, true),
-        "LAYER" => (types::LAYER_CONTROL, true),
-        "STYLE" => (types::STYLE_CONTROL, true),
-        "LTYPE" => (types::LTYPE_CONTROL, false),
-        "VIEW" => (types::VIEW_CONTROL, true),
-        "UCS" => (types::UCS_CONTROL, false),
-        "VPORT" => (types::VPORT_CONTROL, false),
-        "APPID" => (types::APPID_CONTROL, false),
-        "DIMSTYLE" => (types::DIMSTYLE_CONTROL, false),
+    let type_code = match name {
+        "BLOCK_RECORD" => types::BLOCK_CONTROL,
+        "LAYER" => types::LAYER_CONTROL,
+        "STYLE" => types::STYLE_CONTROL,
+        "LTYPE" => types::LTYPE_CONTROL,
+        "VIEW" => types::VIEW_CONTROL,
+        "UCS" => types::UCS_CONTROL,
+        "VPORT" => types::VPORT_CONTROL,
+        "APPID" => types::APPID_CONTROL,
+        "DIMSTYLE" => types::DIMSTYLE_CONTROL,
         other => return Err(WriteError::new(other, "a table this crate does not write")),
     };
     // The block and linetype controls keep their built-in rows apart from
@@ -61,11 +62,7 @@ pub fn control(
     };
     let mut w = ObjectWriter::new(type_code, handle, names.version);
     w.object_common(xdic);
-    if long_count {
-        w.data.bl(listed.len() as i32);
-    } else {
-        w.data.bs(listed.len() as i16);
-    }
+    w.data.bl(listed.len() as i32);
     if name == "DIMSTYLE" {
         w.data.rc(0); // no more handles
     }
@@ -627,4 +624,82 @@ fn block_header(
     h.handle(3, block.map_or(0, |b| b.end));
     h.handle(5, f.handle(340).unwrap_or(0));
     w.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use acadrust::DxfVersion;
+    use acadrust::io::dwg::dwg_stream_readers::object_reader::{DwgObjectReader, tables};
+
+    use super::*;
+    use crate::Version;
+
+    /// Every table's control object, on both sides of 256 rows, where a bit
+    /// short and a bit long part, says how many rows it lists and which:
+    /// read by acadrust from the object itself, since a reader that looks
+    /// for the rows by their type finds them whatever the control says.
+    #[test]
+    fn a_control_object_counts_its_rows_past_255() {
+        let versions = [
+            (Version::R2000, DxfVersion::AC1015),
+            (Version::R2004, DxfVersion::AC1018),
+            (Version::R2007, DxfVersion::AC1021),
+        ];
+        let mut wrong = Vec::new();
+        for (version, theirs) in versions {
+            let names = Names {
+                version,
+                layers: HashMap::new(),
+                linetypes: HashMap::new(),
+                text_styles: HashMap::new(),
+                dim_styles: HashMap::new(),
+                block_records: HashMap::new(),
+                classes: HashMap::new(),
+                layer_zero: 0,
+                standard_style: 0,
+                standard_dim_style: 0,
+                model_space: 0x21,
+                paper_space: 0x22,
+                ltype_byblock: 0x23,
+                ltype_bylayer: 0x24,
+                ltype_continuous: 0,
+                viewports: HashMap::new(),
+            };
+            for table in [
+                "BLOCK_RECORD",
+                "LAYER",
+                "STYLE",
+                "LTYPE",
+                "VIEW",
+                "UCS",
+                "VPORT",
+                "APPID",
+                "DIMSTYLE",
+            ] {
+                for count in [0, 255, 256, 300] {
+                    let rows: Vec<u64> = (0x1000..0x1000 + count).collect();
+                    let object = control(table, 0x20, 0, &rows, &names).unwrap();
+                    let reader = DwgObjectReader::new(object.bytes, theirs, HashMap::new());
+                    let reader = reader.unwrap();
+                    let (type_code, mut record) = reader.read_record_at(0).unwrap();
+                    reader.read_common_non_entity_data(&mut record, type_code);
+                    let read = tables::read_table_control(&mut record);
+                    if u64::try_from(read.entry_count) != Ok(count) || read.entry_handles != rows {
+                        wrong.push(format!(
+                            "{version:?} {table}: {count} rows read as {}",
+                            read.entry_count
+                        ));
+                    }
+                    // LibreDWG reads some of these counts as a bit short,
+                    // and finds the same number in a bit long.
+                    let (_, mut record) = reader.read_record_at(0).unwrap();
+                    reader.read_common_non_entity_data(&mut record, type_code);
+                    assert_eq!(record.read_bit_short() as u64, count, "{table}");
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    }
 }

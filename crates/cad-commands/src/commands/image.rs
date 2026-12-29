@@ -15,7 +15,7 @@
 use std::collections::HashSet;
 
 use cad_core::{EntityId, Point2, Vec2};
-use cad_document::{Entity, ImageDef, ImageDefId, ImageEntity, ImageFormat, MOST_FADE};
+use cad_document::{Drawing, Entity, ImageDef, ImageDefId, ImageEntity, ImageFormat, MOST_FADE};
 use cad_input::{ExpectedInput, InputKind, Keyword};
 
 use super::modify::{NOTHING_SELECTED, SELECT_OBJECTS, counted, selection_expected};
@@ -52,6 +52,14 @@ fn held(ctx: &CommandContext<'_>, picture: &ImageDef) -> Option<ImageDefId> {
         .image_defs()
         .iter()
         .find(|(_, mine)| mine.digest == picture.digest && mine.bytes == picture.bytes)
+        .map(|(id, _)| id)
+}
+
+/// The images of `def` the drawing holds, in every space, on any layer.
+fn images_of(drawing: &Drawing, def: ImageDefId) -> impl Iterator<Item = EntityId> {
+    drawing
+        .entities()
+        .filter(move |(_, entity)| matches!(entity, Entity::Image(image) if image.def == def))
         .map(|(id, _)| id)
 }
 
@@ -271,12 +279,7 @@ impl ImageCommand {
             .image_defs()
             .iter()
             .map(|(id, def)| {
-                let shown = drawing
-                    .records()
-                    .filter(|(_, record)| {
-                        matches!(&*record.entity, Entity::Image(image) if image.def == id)
-                    })
-                    .count();
+                let shown = images_of(drawing, id).count();
                 let held = if def.is_missing() {
                     "missing: reload it".to_owned()
                 } else {
@@ -340,6 +343,12 @@ impl Command for ImageCommand {
                 let Some(id) = Self::find(ctx, &name) else {
                     return Step::Continue;
                 };
+                // The command finds the images itself, so the session has
+                // not kept what a locked layer holds from it (#562).
+                if images_of(ctx.drawing, id).any(|image| ctx.drawing.is_locked(image)) {
+                    ctx.message("An image of it is on a locked layer: it stays.");
+                    return Step::Finished;
+                }
                 let name = ctx.drawing.image_defs().get(id).map(|d| d.name.clone());
                 let mut transaction = ctx.transaction();
                 match transaction.detach_image_def(id) {
