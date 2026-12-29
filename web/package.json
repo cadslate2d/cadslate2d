@@ -46,7 +46,7 @@
     "pngjs": "^7.0.0",
     "prettier": "^3.10.2",
     "typescript": "^6.0.3",
-    "typescript-eslint": "^8.75.0",
+    "typescript-eslint": "^8.76.0",
     "vite": "^8.4.3",
     "vitest": "^5.1.2"
   },
