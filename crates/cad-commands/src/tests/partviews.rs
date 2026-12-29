@@ -163,6 +163,33 @@ fn a_turned_part_has_a_front_and_a_side_and_a_drawn_front_view_its_depth() {
     assert!(hidden.iter().any(|(a, _)| (a.x - 214.0).abs() < 1e-9));
 }
 
+/// #595: the commonest shaft, the same diameter at both ends, seen end on.
+#[test]
+fn a_shaft_with_equal_ends_shows_the_end_that_faces_the_eye() {
+    let mut h = Harness::new();
+    h.enter_all(&[
+        "PARTVIEWS",
+        "",
+        r#"{"steps": [[20, 30], [30, 40], [20, 30]]}"#,
+        "",
+        "",
+        "0,0",
+    ]);
+    let radii = |layer: &str| {
+        let mut radii: Vec<f64> = on(&h, layer)
+            .iter()
+            .filter_map(|e| match e {
+                Entity::Circle(c) => Some(c.radius),
+                _ => None,
+            })
+            .collect();
+        radii.sort_by(f64::total_cmp);
+        radii
+    };
+    assert_eq!(radii("PART-VISIBLE"), [10.0, 15.0]);
+    assert!(on(&h, "PART-HIDDEN").is_empty());
+}
+
 #[test]
 fn what_cannot_be_a_part_is_refused_and_asked_again() {
     let mut h = Harness::new();
