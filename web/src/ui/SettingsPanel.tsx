@@ -4,10 +4,11 @@
 // change through the command line, as everything in the drawing does; the
 // theme and the delay are the shell's. Nothing here leaves the browser.
 import { useSyncExternalStore } from "react";
-import type { CadApp } from "../app/cad-app";
+import { AUTOSAVE_DELAY_MIN_MS, type CadApp } from "../app/cad-app";
 import type { Theme } from "../app/host-services";
 import { PICTURE_SIDE_MAX, PICTURE_SIDE_MIN } from "../app/pictures";
 import { TOGGLES } from "../app/toggles";
+import { NumberField, type Limits } from "./NumberField";
 
 /** The units UNITS knows, as its keywords and the suffix the state reports. */
 const UNITS: readonly { keyword: string; suffix: string; label: string }[] = [
@@ -18,6 +19,9 @@ const UNITS: readonly { keyword: string; suffix: string; label: string }[] = [
   { keyword: "IN", suffix: "in", label: "Inches" },
   { keyword: "FT", suffix: "ft", label: "Feet" },
 ];
+
+const AUTOSAVE_SECONDS: Limits = { min: AUTOSAVE_DELAY_MIN_MS / 1000 };
+const PICTURE_SIDES: Limits = { min: PICTURE_SIDE_MIN, max: PICTURE_SIDE_MAX, whole: true };
 
 export function SettingsPanel({ app }: { app: CadApp }) {
   const settings = useSyncExternalStore(app.settings.subscribe, app.settings.getSnapshot);
@@ -50,35 +54,26 @@ export function SettingsPanel({ app }: { app: CadApp }) {
         <label className="settings__label" htmlFor="settings-autosave">
           Autosave after (seconds)
         </label>
-        <input
+        <NumberField
           id="settings-autosave"
           className="settings__field"
-          type="number"
-          min={0.1}
+          limits={AUTOSAVE_SECONDS}
           step={0.5}
           value={settings.autosaveDelayMs / 1000}
-          onChange={(event) => {
-            const seconds = Number(event.target.value);
-            if (Number.isFinite(seconds)) app.setAutosaveDelay(seconds * 1000);
-          }}
+          onChange={(seconds) => app.setAutosaveDelay(seconds * 1000)}
         />
 
         <label className="settings__label" htmlFor="settings-picture-side">
           Pictures at most (pixels)
         </label>
-        <input
+        <NumberField
           id="settings-picture-side"
           className="settings__field"
-          type="number"
-          min={PICTURE_SIDE_MIN}
-          max={PICTURE_SIDE_MAX}
+          limits={PICTURE_SIDES}
           step={256}
           value={settings.pictureSide}
           title="The longest side a picture is made at when it is attached"
-          onChange={(event) => {
-            const pixels = Number(event.target.value);
-            if (Number.isFinite(pixels) && pixels > 0) app.setPictureSide(pixels);
-          }}
+          onChange={(pixels) => app.setPictureSide(pixels)}
         />
 
         <label className="settings__label" htmlFor="settings-unit">

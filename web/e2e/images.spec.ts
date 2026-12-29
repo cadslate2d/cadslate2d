@@ -210,6 +210,43 @@ test("page 2 of a two-page PDF is attached as a picture, pdf.js fetched only the
   expect(await around(page, canvas, -60, 0, red)).toBe(0);
 });
 
+test("a page's number is typed as it is, and one past the last is shown before it is taken (#582)", async ({
+  page,
+}) => {
+  await openApp(page);
+  await chooseFile(page, () => enter(page, "IAT"), {
+    name: "set.pdf",
+    mimeType: "application/pdf",
+    buffer: pdfOf(Array.from({ length: 12 }, () => "0 0 1 rg 0 0 400 300 re f")),
+  });
+  const dialog = page.getByRole("dialog", { name: "Choose a page" });
+  const number = dialog.getByLabel("Page", { exact: true });
+  await expect(number).toBeFocused();
+  for (const text of ["5", "12"]) {
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.press("Backspace");
+    await expect(number).toHaveValue("");
+    await page.keyboard.type(text);
+    await expect(number).toHaveValue(text);
+    await expect(dialog.getByRole("img", { name: `Page ${text}`, exact: true })).toBeVisible();
+  }
+  await dialog.getByRole("button", { name: "Previous page" }).click();
+  await expect(number).toHaveValue("11");
+
+  // Enter puts the last page in place of one there is not; the next takes it.
+  await number.click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.type("40");
+  await page.keyboard.press("Enter");
+  await expect(number).toHaveValue("12");
+  await expect(dialog.getByRole("img", { name: "Page 12" })).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect(dialog).toBeHidden();
+  await expect(
+    logLines(page).filter({ hasText: '"set page 12": 2048 × 1536 pixels, PNG.' }),
+  ).toHaveCount(1);
+});
+
 test("a plotted page read back shows its picture where it was (#527)", async ({ page }) => {
   const canvas = await openApp(page);
   await chooseFile(page, () => enter(page, "IAT"), {

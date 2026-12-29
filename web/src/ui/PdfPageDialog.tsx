@@ -4,6 +4,7 @@
 // dialog over the canvas (§5), as the export warning is.
 import { useEffect, useSyncExternalStore } from "react";
 import type { CadApp } from "../app/cad-app";
+import { NumberField } from "./NumberField";
 
 export function PdfPageDialog({ app }: { app: CadApp }) {
   const snapshot = useSyncExternalStore(app.ui.subscribe, app.ui.getSnapshot);
@@ -54,15 +55,13 @@ export function PdfPageDialog({ app }: { app: CadApp }) {
           <label className="settings__label" htmlFor="pdf-page-number">
             Page
           </label>
-          <input
+          <NumberField
             id="pdf-page-number"
             className="settings__field pdf-page__number"
-            type="number"
-            min={1}
-            max={choice.pages}
+            limits={{ min: 1, max: choice.pages, whole: true }}
             value={choice.page}
             autoFocus
-            onChange={(event) => app.showPdfPage(Number(event.target.value))}
+            onChange={(page) => app.showPdfPage(page)}
           />
           <span className="settings__label">of {choice.pages}</span>
           <button
