@@ -263,6 +263,14 @@ pub trait Command: Debug {
         None
     }
 
+    /// The distance a point supplied where a distance is expected stands
+    /// for: how far it is from the base point. A command whose distance has
+    /// a direction — the spacing of an array, which may go the other way —
+    /// reads it here, and previews what it reads (#561).
+    fn distance_at(&self, point: Point2) -> Option<f64> {
+        self.base_point().map(|base| (point - base).length())
+    }
+
     /// The point ORTHO and POLAR constrain the pointer from: the anchor of a
     /// rubber-band line. It is the base point unless the next point is not
     /// reached along such a line — the opposite corner of a rectangle.

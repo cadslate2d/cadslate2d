@@ -171,6 +171,13 @@ impl ArrayCommand {
         }
     }
 
+    /// The spacings a point gives, along the columns and up the rows: its
+    /// offset from the selection's corner, negative to the left and below.
+    /// The preview and the click both read this (#561).
+    fn spacings_at(&self, point: Point2) -> Vec2 {
+        point - self.bounds.min()
+    }
+
     fn commit(&self, ctx: &mut CommandContext<'_>) -> Step {
         let transforms = self.transforms();
         if transforms.is_empty() {
@@ -363,16 +370,16 @@ impl Command for ArrayCommand {
     /// selection's corner, the fill as the pointer's angle about the
     /// centre. Nothing before a count is known.
     fn preview(&self, cursor: Point2, out: &mut Vec<OverlayItem>) {
-        let corner = self.bounds.min();
+        let spacings = self.spacings_at(cursor);
         let transforms = match (self.kind, &self.state) {
             (Kind::Rectangular, State::RowSpacing) => Rectangular {
-                row_spacing: cursor.y - corner.y,
-                column_spacing: cursor.x - corner.x,
+                row_spacing: spacings.y,
+                column_spacing: spacings.x,
                 ..self.rectangular
             }
             .transforms(),
             (Kind::Rectangular, State::ColumnSpacing) => Rectangular {
-                column_spacing: cursor.x - corner.x,
+                column_spacing: spacings.x,
                 ..self.rectangular
             }
             .transforms(),
@@ -403,6 +410,14 @@ impl Command for ArrayCommand {
             State::Count | State::Fill | State::Rotate => Some(self.polar.center),
             State::RowSpacing | State::ColumnSpacing => Some(self.bounds.min()),
             _ => None,
+        }
+    }
+
+    fn distance_at(&self, point: Point2) -> Option<f64> {
+        match self.state {
+            State::RowSpacing => Some(self.spacings_at(point).y),
+            State::ColumnSpacing => Some(self.spacings_at(point).x),
+            _ => self.base_point().map(|base| (point - base).length()),
         }
     }
 }

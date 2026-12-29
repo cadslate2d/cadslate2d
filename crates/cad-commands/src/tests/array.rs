@@ -330,6 +330,82 @@ fn the_preview_is_the_array_the_commit_makes_and_touches_nothing() {
     );
 }
 
+/// The transforms the overlay previews the selection under.
+fn previewed(h: &Harness) -> Vec<Transform> {
+    h.session
+        .overlay()
+        .into_iter()
+        .filter_map(|item| match item {
+            OverlayItem::PreviewTransformed { transform, .. } => Some(transform),
+            _ => None,
+        })
+        .collect()
+}
+
+/// #561: a spacing given with the pointer is the one previewed — the
+/// pointer's offset from the selection's corner along the rows or the
+/// columns, negative below and to the left — not how far away it is.
+#[test]
+fn a_spacing_clicked_is_the_one_previewed_below_and_to_the_left_too() {
+    let circle = || CircleEntity::new(p(0.0, 0.0), 10.0).into();
+    // The issue's steps: the corner is (-10, -10), the pointer 50 below it.
+    let mut h = Harness::with_entities([circle()]);
+    let id = h.ids()[0];
+    h.click_world(p(10.0, 0.0));
+    h.enter_all(&["ARRAY", "R", "2", "1"]);
+    h.move_to_world(p(20.0, -60.0));
+    let preview = previewed(&h);
+    h.click_world(p(20.0, -60.0));
+    assert_eq!(last(&h), "2 rows by 1 columns: 1 copies made.");
+    let source = h.session.drawing().entity(id).unwrap().clone();
+    let made = copies(&h, &[id]);
+    assert_eq!(made[0].1, source.transformed(&preview[0]));
+    let Entity::Circle(copy) = &made[0].1 else {
+        panic!("a circle's copy is a circle");
+    };
+    assert!(copy.center.distance_to(p(0.0, -50.0)) < 1e-9);
+
+    // Both spacings clicked, each off its axis, in every direction.
+    for (x, y) in [(-70.0, -60.0), (50.0, -60.0), (-70.0, 40.0), (50.0, 40.0)] {
+        let mut h = Harness::with_entities([circle()]);
+        h.click_world(p(10.0, 0.0));
+        h.enter_all(&["ARRAY", "R", "2", "3"]);
+        h.click_world(p(33.0, y));
+        assert_eq!(h.prompt(), "Specify the distance between columns:");
+        h.move_to_world(p(x, 27.0));
+        let preview = previewed(&h);
+        h.click_world(p(x, 27.0));
+        let made = copies(&h, &[id]);
+        assert_eq!(made.len(), 5);
+        for ((_, copy), transform) in made.iter().zip(&preview) {
+            assert_eq!(copy, &source.transformed(transform), "to ({x}, {y})");
+        }
+        let Entity::Circle(copy) = &made[4].1 else {
+            panic!("a circle's copy is a circle");
+        };
+        let want = p(2.0 * (x + 10.0), y + 10.0);
+        assert!(copy.center.distance_to(want) < 1e-9, "to ({x}, {y})");
+    }
+}
+
+/// #561: a pointer level with the selection's corner gives no distance
+/// between rows, and is refused as a typed zero is.
+#[test]
+fn a_spacing_clicked_level_with_the_corner_is_asked_for_again() {
+    let mut h = Harness::with_entities([LineEntity::new(p(0.0, 0.0), p(10.0, 0.0)).into()]);
+    h.click_world(p(5.0, 0.0));
+    h.enter_all(&["ARRAY", "R", "2", "1", "40,0"]);
+    assert_eq!(last(&h), "The distance between rows cannot be zero.");
+    assert_eq!(h.prompt(), "Specify the distance between rows:");
+    h.enter("40,-25");
+    assert_eq!(last(&h), "2 rows by 1 columns: 1 copies made.");
+    let made = copies(&h, &h.ids()[..1]);
+    assert_eq!(
+        made[0].1,
+        LineEntity::new(p(0.0, -25.0), p(10.0, -25.0)).into()
+    );
+}
+
 #[test]
 fn counts_spacings_and_fills_are_checked_and_an_array_of_one_is_nothing() {
     let mut h = Harness::with_entities([LineEntity::new(p(0.0, 0.0), p(10.0, 0.0)).into()]);
