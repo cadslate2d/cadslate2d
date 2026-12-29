@@ -3,8 +3,8 @@
 //!
 //! A block by name is written with its base point at the file's origin;
 //! the selection, with a base point asked for. The file holds the objects
-//! and every row they refer to (`TransactionBuilder::bring_in`), so it
-//! opens, or inserts, as they were. The objects stay where they are. The
+//! and every row they refer to (`TransactionBuilder::bring_in`), painted in
+//! the order they were (#568), so it opens, or inserts, as they were. The objects stay where they are. The
 //! file is written by the host: the command leaves the drawing in the
 //! session and asks for it to be saved.
 
@@ -37,7 +37,7 @@ pub(crate) struct WBlockCommand {
 fn about(records: impl Iterator<Item = EntityRecord>, base: Point2) -> Vec<EntityRecord> {
     let offset: Vec2 = Point2::ORIGIN - base;
     records
-        .map(|record| EntityRecord::new(record.entity.translated(offset), record.properties))
+        .map(|record| record.with_entity(record.entity.translated(offset)))
         .collect()
 }
 
@@ -54,13 +54,7 @@ impl WBlockCommand {
         let mut transaction = file.transaction();
         let written = transaction
             .bring_in(ctx.drawing, records)
-            .and_then(|brought| {
-                brought.into_iter().try_for_each(|record| {
-                    transaction
-                        .insert_with((*record.entity).clone(), record.properties)
-                        .map(|_| ())
-                })
-            });
+            .and_then(|brought| transaction.insert_brought(brought));
         if let Err(error) = written {
             drop(transaction);
             ctx.message(format!("The objects cannot be written: {error}."));

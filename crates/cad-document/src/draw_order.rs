@@ -48,6 +48,22 @@ pub fn tiers_of(painted: &[(EntityId, bool)]) -> Vec<i16> {
         .collect()
 }
 
+/// The tiers of objects put over others, given the tiers they had: the same
+/// order among them, a tier apart, the lowest at `from`. Past `i16::MAX`,
+/// the rest share the last.
+pub fn stacked(tiers: &[i16], from: i16) -> Vec<i16> {
+    let mut used = tiers.to_vec();
+    used.sort_unstable();
+    used.dedup();
+    tiers
+        .iter()
+        .map(|tier| {
+            let rank = used.binary_search(tier).expect("a tier in use");
+            i16::try_from(i64::from(from) + rank as i64).unwrap_or(i16::MAX)
+        })
+        .collect()
+}
+
 /// Where `DRAWORDER` puts what it moves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Placement {
@@ -191,6 +207,18 @@ mod tests {
         // A text brought in front of a line made after it.
         let painted = [(id(2), false), (id(1), false)];
         assert_eq!(tiers_of(&painted), [0, 1]);
+    }
+
+    #[test]
+    fn stacked_objects_keep_their_order_a_tier_apart_from_the_lowest_up() {
+        assert_eq!(stacked(&[], 3), Vec::<i16>::new());
+        assert_eq!(stacked(&[4, -2, 4, 900], 3), [4, 3, 4, 5]);
+        assert_eq!(stacked(&[i16::MIN, i16::MAX], 0), [0, 1]);
+        assert_eq!(
+            stacked(&[0, 1, 2], i16::MAX - 1),
+            [i16::MAX - 1, i16::MAX, i16::MAX],
+            "out of tiers"
+        );
     }
 
     fn moved(all: &[(u64, i16)], chosen: &[u64], placement: Placement) -> Vec<(u64, i16)> {

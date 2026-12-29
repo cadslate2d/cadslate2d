@@ -47,6 +47,10 @@ fn copy_back(out: &mut Vec<u8>, offset: usize, len: usize, limit: usize) -> Resu
     Ok(())
 }
 
+/// The least distance an R2004 match with the high bit set says: 0x4000 for
+/// the opcode's range, and 0x4000 for the bit.
+const HIGH_BIT_REACHES: usize = 0x8000;
+
 /// Decompresses R2004 section data (§4.7) to at most `out_size` bytes:
 /// what the input yields, which a writer pads to the page size (§4.5) and
 /// the caller cuts to the logical size.
@@ -116,16 +120,25 @@ pub fn decompress_2004(src: &[u8], out_size: usize) -> Result<Vec<u8>, DwgError>
         }
         let (run, offset, lit_count) = match opcode {
             0x00..=0x0f => return Err(input.corrupt("a compression opcode")),
-            0x10 => {
-                let run = long_offset(&mut input)? + 9;
-                let (offset, lit) = two_byte_offset(&mut input)?;
-                (run, offset + 0x3fff, lit)
-            }
             0x11 => break,
-            0x12..=0x1f => {
-                let run = usize::from(opcode & 0x0f) + 2;
+            // §4.7 gives the length four bits and `opcode & 0x0f`; the files
+            // give it three, a zero saying a long one follows, and bit 3 is
+            // the high bit of the distance (`docs/dwg-matrix.md`).
+            0x10..=0x1f => {
+                let high = usize::from(opcode & 8) << 11;
+                let (run, high) = if high != 0 && out.len() < HIGH_BIT_REACHES {
+                    // With the bit this would reach before the start: it is
+                    // a length of 10 to 17 as §4.7 has it, which this crate
+                    // wrote up to 0.4.0. No page of a section is long enough
+                    // for the two to be confused.
+                    (usize::from(opcode & 0x0f) + 2, 0)
+                } else if opcode & 7 == 0 {
+                    (long_offset(&mut input)? + 9, high)
+                } else {
+                    (usize::from(opcode & 7) + 2, high)
+                };
                 let (offset, lit) = two_byte_offset(&mut input)?;
-                (run, offset + 0x3fff, lit)
+                (run, offset + high + 0x3fff, lit)
             }
             0x20 => {
                 let run = long_offset(&mut input)? + 0x21;
@@ -372,6 +385,57 @@ mod tests {
         src.push(0x11);
         let want = 4 + 0x232 + 0x21;
         assert_eq!(decompress_2004(&src, want).unwrap().len(), want);
+    }
+
+    /// Holds a far match to `(distance, length)`: `opcode`, with the two-byte
+    /// offset `d` after it, over a literal run of `before` bytes that do not
+    /// repeat.
+    #[track_caller]
+    fn holds(before: usize, opcode: &[u8], d: usize, (distance, length): (usize, usize)) {
+        let mut state = 0x2545_F491u32;
+        let data: Vec<u8> = (0..before)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                (state >> 24) as u8
+            })
+            .collect();
+        let rest = before - 0x12;
+        let mut src = vec![0; 1 + (rest - 1) / 0xff];
+        src.push(((rest - 1) % 0xff + 1) as u8);
+        src.extend(&data);
+        src.extend(opcode);
+        src.extend([((d & 0x3f) << 2) as u8, (d >> 6) as u8, 0x11]);
+        let out = decompress_2004(&src, before + 0x400).unwrap();
+        let from = before - distance;
+        assert_eq!(out[before..], data[from..from + length], "{opcode:x?}");
+    }
+
+    #[test]
+    fn a_far_match_has_three_bits_of_length_and_a_high_bit_of_distance() {
+        // Lengths of 4 to 9 in the opcode, from 10 in the bytes after 0x10.
+        for length in 4..=9 {
+            holds(0x7000, &[0x0e + length as u8], 5, (0x4005, length));
+        }
+        holds(0x7000, &[0x10, 1], 5, (0x4005, 10));
+        holds(0x7000, &[0x10, 0, 2], 5, (0x4005, 0x10a));
+        // Bit 3: 0x4000 farther, the length read alike.
+        for length in 3..=9 {
+            holds(0x9000, &[0x16 + length as u8], 5, (0x8005, length));
+        }
+        holds(0x9000, &[0x18, 1], 5, (0x8005, 10));
+        holds(0x8000, &[0x19], 0, (0x8000, 3));
+    }
+
+    /// The files this crate wrote up to 0.4.0, whose lengths of 10 to 17
+    /// took four bits, as §4.7 says: no page of theirs reaches as far back
+    /// as the high bit would mean.
+    #[test]
+    fn a_far_match_as_the_specification_has_it_is_still_read() {
+        for length in 10..=17 {
+            holds(0x7000, &[0x0e + length as u8], 5, (0x4005, length));
+        }
     }
 
     #[test]
