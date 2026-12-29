@@ -3,7 +3,7 @@
 //! closed by jambs, with the glass or the leaf and swing, as one undo;
 //! and what is refused.
 
-use cad_core::Point2;
+use cad_core::{LengthUnit, Point2};
 use cad_document::{Entity, LineEntity, PolylineEntity};
 use cad_layout::{Room, Setbacks, Spec, Terrain};
 
@@ -20,6 +20,7 @@ fn wall() -> Harness {
         LineEntity::new(p(0.0, 0.0), p(10.0, 0.0)).into(),
         LineEntity::new(p(10.0, 0.2), p(0.0, 0.2)).into(),
     ])
+    .in_unit(LengthUnit::Metres)
 }
 
 fn on(h: &Harness, layer: &str) -> Vec<Entity> {
@@ -140,7 +141,8 @@ fn a_door_asks_its_side_and_draws_a_leaf_and_a_swing() {
 #[test]
 fn what_is_not_a_wall_and_an_opening_that_does_not_fit_are_refused() {
     // A lone line has no face across from it.
-    let mut h = Harness::with_entities([LineEntity::new(p(0.0, 0.0), p(10.0, 0.0)).into()]);
+    let mut h = Harness::with_entities([LineEntity::new(p(0.0, 0.0), p(10.0, 0.0)).into()])
+        .in_unit(LengthUnit::Metres);
     h.enter("WINDOW");
     h.click_world(p(5.0, 0.0));
     assert_eq!(
@@ -172,7 +174,8 @@ fn what_is_not_a_wall_and_an_opening_that_does_not_fit_are_refused() {
     assert_eq!(h.prompt(), "Command:");
     assert_eq!(on(&h, WINDOWS).len(), 2);
     // A circle is not a face.
-    let mut h = Harness::with_entities([cad_document::CircleEntity::new(p(0.0, 0.0), 5.0).into()]);
+    let mut h = Harness::with_entities([cad_document::CircleEntity::new(p(0.0, 0.0), 5.0).into()])
+        .in_unit(LengthUnit::Metres);
     h.enter("DOOR");
     h.click_world(p(5.0, 0.0));
     assert!(
@@ -192,7 +195,8 @@ fn a_wall_whose_face_across_is_on_a_locked_layer_is_refused() {
         let mut h = Harness::with_entities([
             LineEntity::new(p(0.0, 0.0), p(10.0, 0.0)).into(),
             LineEntity::new(p(0.0, 0.6), p(10.0, 0.6)).into(),
-        ]);
+        ])
+        .in_unit(LengthUnit::Metres);
         h.enter_all(&["LAYER", "New", "A", "Set", "A", ""]);
         h.enter_all(&["LINE", "0,0.2", "10,0.2", ""]);
         h.enter_all(&["LAYER", "Set", "0", "Lock", "A", ""]);
@@ -249,7 +253,7 @@ fn a_window_goes_through_a_generated_plans_exterior_wall() {
         seed: 0,
     };
     let layout = cad_layout::solve(&spec).unwrap();
-    let mut h = Harness::new();
+    let mut h = Harness::new().in_unit(LengthUnit::Metres);
     h.enter_all(&["FLOORPLAN", "B", &spec.to_json(), "", ""]);
     assert!(h.log().last().unwrap().starts_with("Plan 1 drawn"));
     let outer_before = on(&h, EXTERIOR_WALLS).len();
@@ -329,7 +333,7 @@ fn a_door_goes_through_a_generated_plans_interior_wall() {
     );
     let room = layout.rooms[face.room].inner;
     let inside = Point2::new(room.x + room.w / 2.0, room.y + room.h / 2.0);
-    let mut h = Harness::new();
+    let mut h = Harness::new().in_unit(LengthUnit::Metres);
     h.enter_all(&["FLOORPLAN", "B", &spec.to_json(), "", ""]);
     let interior_before = on(&h, crate::floorplan::INTERIOR_WALLS).len();
     let doors_before = on(&h, DOORS).len();
@@ -397,6 +401,7 @@ fn a_closed_face_running_the_other_way_loses_only_the_opening() {
             .into(),
             LineEntity::new(p(9.0, 0.25), p(1.0, 0.25)).into(),
         ])
+        .in_unit(LengthUnit::Metres)
     };
     // The opening's width is its default: 1.2 for a window, 0.9 for a door,
     // which also asks the side it opens into.
@@ -432,7 +437,8 @@ fn an_opening_hands_a_cut_faces_constraints_to_the_pieces_that_have_them() {
         LineEntity::new(p(0.0, 0.0), p(10.0, 0.0)).into(),
         LineEntity::new(p(10.0, 0.2), p(0.0, 0.2)).into(),
         LineEntity::new(p(10.0, 0.0), p(10.0, -5.0)).into(),
-    ]);
+    ])
+    .in_unit(LengthUnit::Metres);
     h.enter_all(&["GCCOINCIDENT", "10,0", "10,0"]);
     h.enter("GCHORIZONTAL");
     h.click_world(p(2.0, 0.0));
@@ -472,4 +478,31 @@ fn an_opening_hands_a_cut_faces_constraints_to_the_pieces_that_have_them() {
     assert!(rows[0].refers_to(far) && rows[0].refers_to(cad_core::EntityId::from_raw(3)));
     assert!(rows[1].refers_to(cad_core::EntityId::from_raw(1)));
     assert!(drawing.unsatisfied_constraints().is_empty());
+}
+
+/// #601: a wall drawn by WALLS takes a door whatever the drawing's unit,
+/// and in none, where both take the numbers for millimetres.
+#[test]
+fn a_door_goes_in_a_wall_drawn_by_walls_in_every_unit_and_in_none() {
+    for unit in std::iter::once(None).chain(LengthUnit::ALL.map(Some)) {
+        let mut h = Harness::new();
+        if let Some(unit) = unit {
+            h = h.in_unit(unit);
+        }
+        // Units to the metre: a unitless drawing is in millimetres.
+        let metre = LengthUnit::Metres.convert(1.0, unit.unwrap_or(LengthUnit::Millimetres));
+        let at = |x: f64, y: f64| format!("{},{}", x * metre, y * metre);
+        h.enter_all(&["WALLS", "", "0,0", &at(5.0, 0.0), "", "ZOOM", "E", "DOOR"]);
+        h.click_world(p(2.0 * metre, 0.1 * metre));
+        h.enter_all(&[&at(2.0, 0.0), "", &at(2.0, 1.0)]);
+        assert_eq!(h.prompt(), "Command:", "{unit:?}: {:?}", h.log());
+        let swing = on(&h, DOORS)
+            .into_iter()
+            .find_map(|e| match e {
+                Entity::Arc(arc) => Some(arc.radius),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{unit:?}: no door: {:?}", h.log()));
+        assert!((swing / metre - 0.9).abs() < 1e-9, "{unit:?}: {swing}");
+    }
 }

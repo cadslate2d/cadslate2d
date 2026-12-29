@@ -1642,6 +1642,15 @@ impl Drawing {
         }
     }
 
+    /// The unit a real size is drawn in, in `space`: its own, and
+    /// millimetres where the drawing is unitless (ADR-0027). The one rule
+    /// for what draws, plots, or converts something of a known size — a
+    /// door, a sheet of paper, an intent in metres; a typed `25mm` still
+    /// needs a unit that was said, `unit_in` (DESIGN §14).
+    pub fn sizing_unit_in(&self, space: LayoutId) -> LengthUnit {
+        self.unit_in(space).unwrap_or(LengthUnit::Millimetres)
+    }
+
     /// The same drawing with its unit set, and still no history: for a
     /// drawing being put together from a file.
     #[must_use]
@@ -6127,6 +6136,21 @@ mod tests {
         assert_eq!(drawing.current_lineweight(), Lineweight::ByLayer);
         drawing.redo().unwrap();
         assert_eq!(drawing.current_lineweight(), heavy);
+    }
+
+    /// #601: real sizes are drawn in the space's own unit, and in
+    /// millimetres where the drawing has said none.
+    #[test]
+    fn a_unitless_drawing_sizes_things_in_millimetres() {
+        let drawing = Drawing::new();
+        assert_eq!(
+            drawing.sizing_unit_in(LayoutId::MODEL),
+            LengthUnit::Millimetres
+        );
+        for unit in LengthUnit::ALL {
+            let drawing = Drawing::new().with_unit(Some(unit));
+            assert_eq!(drawing.sizing_unit_in(LayoutId::MODEL), unit);
+        }
     }
 
     /// #113: changing the drawing unit is undoable, and changes no geometry.

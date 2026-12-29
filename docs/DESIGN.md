@@ -859,7 +859,7 @@ Initial display/unit support may include:
 
 Architectural feet-inch parsing is FUTURE but the parser must remain extensible enough to support it.
 
-> **Resolved in M4:** the unit list is confirmed as unitless (the default), millimetres, centimetres, metres, inches, and feet. The drawing unit is a drawing setting, changed with `UNITS` in a transaction. It rescales nothing; it is what a typed length with a suffix — `mm`, `cm`, `m`, `in`, `ft` — is converted into. A bare number is so many drawing units, as before; a suffix in a unitless drawing is refused, not guessed at. Angles and factors take no unit. The suffix is the letters that end a number, which leaves the marks of feet-and-inches input free.
+> **Resolved in M4:** the unit list is confirmed as unitless (the default), millimetres, centimetres, metres, inches, and feet. The drawing unit is a drawing setting, changed with `UNITS` in a transaction. It rescales nothing; it is what a typed length with a suffix — `mm`, `cm`, `m`, `in`, `ft` — is converted into. A bare number is so many drawing units, as before; a suffix in a unitless drawing is refused, not guessed at. What has a real size of its own — a door, a sheet of paper, a request in metres — is drawn in a unitless drawing as in one in millimetres (`Drawing::sizing_unit_in`, ADR-0027, #601). Angles and factors take no unit. The suffix is the letters that end a number, which leaves the marks of feet-and-inches input free.
 
 ---
 

@@ -14,7 +14,7 @@
 //! slot as a polyline, a sheet round a stair.
 
 use cad_core::{Aabb, EntityId};
-use cad_document::{Drawing, Entity};
+use cad_document::{Drawing, Entity, LayoutId};
 use cad_intent::{Check, Intent, Requirement};
 
 use crate::compose::{sheet_of, view_group, views_on};
@@ -239,10 +239,10 @@ pub fn check_document(
     let (session, _) = crate::intent::run_on_empty(intent, unit).ok()?;
     let drawing = session.drawing();
     sheet_of(drawing)?;
-    let factor = match (intent.units, drawing.unit()) {
-        (Some(from), Some(to)) => from.length_unit().metres() / to.metres(),
-        _ => 1.0,
-    };
+    let factor = intent.units.map_or(1.0, |from| {
+        from.length_unit()
+            .convert(1.0, drawing.sizing_unit_in(LayoutId::MODEL))
+    });
     Some(check(drawing, requirements, factor))
 }
 

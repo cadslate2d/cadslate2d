@@ -2,7 +2,7 @@
 //! catalogue makes the drawing a user typing the same would make; what
 //! cannot run is refused typed; any valid document runs without a panic.
 
-use cad_core::{EntityId, Point2, Vec2};
+use cad_core::{EntityId, LengthUnit, Point2, Vec2};
 use cad_document::{
     CircleEntity, EllipseEntity, Entity, LineEntity, Part, PointEntity, PolylineEntity, Reference,
 };
@@ -21,7 +21,16 @@ fn document(operations: &str) -> Intent {
 
 /// Runs `operations` on a fresh drawing and gives the harness back.
 fn run(operations: &str) -> Harness {
-    let mut h = Harness::new();
+    run_in(Harness::new(), operations)
+}
+
+/// A new drawing in metres.
+fn metres() -> Harness {
+    Harness::new().in_unit(LengthUnit::Metres)
+}
+
+/// Runs `operations` on `h`'s drawing.
+fn run_in(mut h: Harness, operations: &str) -> Harness {
     h.session.run_intent(&document(operations)).unwrap();
     assert_eq!(h.prompt(), "Command:");
     h
@@ -872,10 +881,13 @@ fn an_elevation_of_the_plan_just_drawn_is_the_one_typed() {
 #[test]
 fn a_building_section_is_the_one_typed() {
     let brief = r#"{"terrain": {"width": 15, "depth": 20}, "rooms": [{"name": "living", "area": 24, "entrance": true}, {"name": "kitchen", "area": 10}], "windows": 1.2}"#;
-    let by_intent = run(&format!(
-        r#"{{"op": "floor_plan", "brief": {brief}}}, {{"op": "building_section", "plan": "PLAN-1", "from": [0, 2], "to": [15, 2], "at": [0, -12]}}"#
-    ));
-    let mut by_hand = Harness::new();
+    let by_intent = run_in(
+        metres(),
+        &format!(
+            r#"{{"op": "floor_plan", "brief": {brief}}}, {{"op": "building_section", "plan": "PLAN-1", "from": [0, 2], "to": [15, 2], "at": [0, -12]}}"#
+        ),
+    );
+    let mut by_hand = metres();
     by_hand.enter_all(&["FLOORPLAN", "B", brief, "", ""]);
     by_hand.enter_all(&["BSECTION", "N", "PLAN-1", "0,2", "15,2", "0,-12"]);
     assert!(
@@ -1007,8 +1019,8 @@ fn a_stair_is_the_one_typed_and_a_briefs_stair_room_holds_one() {
             vec!["STAIR", "3", "1.2", "Helical", "0.1", "Section", "0,0", "0"],
         ),
     ] {
-        let by_intent = run(operation);
-        let mut by_hand = Harness::new();
+        let by_intent = run_in(metres(), operation);
+        let mut by_hand = metres();
         by_hand.enter_all(&typed);
         assert!(!by_intent.entities().is_empty());
         assert_eq!(by_intent.entities(), by_hand.entities(), "{operation}");
@@ -2333,4 +2345,42 @@ fn an_answer_with_an_underlay_is_still_reviewed_compared_and_checked() {
     assert!(changes(false).is_some_and(|c| !c.is_empty()));
     assert_eq!(changes(true), changes(false));
     assert!(crate::requirements::check_document(&sheet(20.0, true), &[], Some("mm")).is_some());
+}
+
+/// #601: a document in metres draws in a unitless drawing what it draws in
+/// one in millimetres, whatever the command: its lengths, a part's, and the
+/// walls' are converted by the one rule the commands size things by.
+#[test]
+fn a_document_in_metres_is_drawn_in_millimetres_in_a_unitless_drawing() {
+    for operations in [
+        r#"{"op": "line", "points": [[0, 0], [2.5, 0]]}"#,
+        r#"{"op": "stair", "height": 2.8, "width": 0.9, "kind": "u", "at": [1, 2]}"#,
+        r#"{"op": "walls", "walls": [{"from": [0, 0], "to": [5, 0], "thickness": 0.2}],
+            "openings": [{"wall": 0, "at": 2, "width": 0.9, "kind": "door"}]}"#,
+        r#"{"op": "part_views", "part": {"profile": [[0, 0], [0.1, 0], [0.1, 0.06], [0, 0.06]], "depth": 0.04}, "at": [0, 0]}"#,
+        r#"{"op": "title_block", "paper": "A3", "scale": 50, "title": "Plan", "at": [0, 0]}"#,
+    ] {
+        let intent = parse(&format!(
+            r#"{{"version": {VERSION}, "units": "m", "operations": [{operations}]}}"#
+        ))
+        .unwrap();
+        let drawn = |mut h: Harness| {
+            h.session.run_intent(&intent).unwrap();
+            h.entities()
+        };
+        let unitless = drawn(Harness::new());
+        assert!(!unitless.is_empty(), "{operations}");
+        assert_eq!(
+            unitless,
+            drawn(Harness::new().in_unit(LengthUnit::Millimetres)),
+            "{operations}"
+        );
+    }
+    let mut h = Harness::new();
+    let line = parse(&format!(
+        r#"{{"version": {VERSION}, "units": "m", "operations": [{{"op": "line", "points": [[0, 0], [2.5, 0]]}}]}}"#
+    ));
+    h.session.run_intent(&line.unwrap()).unwrap();
+    let bounds = h.session.drawing().extents().unwrap();
+    assert!((bounds.max().x - 2500.0).abs() < 1e-9, "{bounds:?}");
 }

@@ -2,7 +2,7 @@
 //! drawn on STAIR in plan or section, scaled to the drawing's unit, turned
 //! to the direction it climbs; one undo; a helix without headroom refused.
 
-use cad_core::Point2;
+use cad_core::{LengthUnit, Point2};
 use cad_document::Entity;
 
 use crate::stair::STAIRS;
@@ -22,7 +22,7 @@ fn on_stair(h: &Harness) -> Vec<Entity> {
 
 #[test]
 fn a_straight_stair_in_plan_is_sized_said_and_drawn_as_one_undo() {
-    let mut h = Harness::new();
+    let mut h = Harness::new().in_unit(LengthUnit::Metres);
     h.enter("STAIR");
     assert_eq!(h.prompt(), "Specify floor-to-floor height <2.8>:");
     h.enter_all(&["", ""]);
@@ -148,7 +148,7 @@ fn a_u_stair_cut_across_is_two_flights_side_by_side() {
 
 #[test]
 fn a_helix_without_headroom_is_refused_and_asked_again() {
-    let mut h = Harness::new();
+    let mut h = Harness::new().in_unit(LengthUnit::Metres);
     h.enter_all(&["STAIR", "", "0.6", "H", "0.1"]);
     assert!(
         h.log()
@@ -165,4 +165,18 @@ fn a_helix_without_headroom_is_refused_and_asked_again() {
         on_stair(&h).iter().any(|e| matches!(e, Entity::Circle(_))),
         "the newel"
     );
+}
+
+/// #601: a unitless drawing is taken in millimetres, as WALLS and a title
+/// block take it, not one unit to the metre.
+#[test]
+fn a_stair_in_a_unitless_drawing_is_the_one_in_millimetres() {
+    let mut unitless = Harness::new();
+    unitless.enter("STAIR");
+    assert_eq!(unitless.prompt(), "Specify floor-to-floor height <2800>:");
+    unitless.enter_all(&["2800", "", "", "", "0,0", ""]);
+    let mut millimetres = Harness::new().in_unit(LengthUnit::Millimetres);
+    millimetres.enter_all(&["STAIR", "2800", "", "", "", "0,0", ""]);
+    assert_eq!(on_stair(&unitless).len(), 19, "{:?}", unitless.log());
+    assert_eq!(unitless.entities(), millimetres.entities());
 }

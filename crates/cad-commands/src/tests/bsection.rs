@@ -3,7 +3,7 @@
 //! marked on the plan with its letter, one undo; a cut that misses the
 //! building refused.
 
-use cad_core::Point2;
+use cad_core::{LengthUnit, Point2};
 use cad_document::Entity;
 
 use crate::floorplan::drawn_plan;
@@ -14,7 +14,7 @@ const BRIEF: &str = r#"{"terrain": {"width": 15, "depth": 20}, "windows": 1.2,
     {"name": "hall", "area": 12, "stair": true}], "adjacent": [["living", "kitchen"], ["hall", "living"]]}"#;
 
 fn planned() -> Harness {
-    let mut h = Harness::new();
+    let mut h = Harness::new().in_unit(LengthUnit::Metres);
     h.enter_all(&["FLOORPLAN", "B", &BRIEF.replace('\n', " "), "", ""]);
     assert!(
         h.log().last().unwrap().starts_with("Plan 1 drawn"),

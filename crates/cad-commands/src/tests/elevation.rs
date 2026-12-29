@@ -2,7 +2,7 @@
 //! name, each side, the brief's roof or another, one undo, in a group of
 //! its own; what is not a plan refused.
 
-use cad_core::Point2;
+use cad_core::{LengthUnit, Point2};
 use cad_document::Entity;
 use cad_layout::{Side, elevation};
 
@@ -15,7 +15,7 @@ const BRIEF: &str = r#"{"terrain": {"width": 15, "depth": 20}, "setbacks": {"fro
 
 /// A drawing in millimetres with the brief's plan drawn at the origin.
 fn planned() -> Harness {
-    let mut h = Harness::new();
+    let mut h = Harness::new().in_unit(LengthUnit::Metres);
     h.enter_all(&[
         "UNITS",
         "mm",

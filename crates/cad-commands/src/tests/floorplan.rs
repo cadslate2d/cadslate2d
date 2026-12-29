@@ -2,7 +2,7 @@
 //! file, to drawings; the plans previewed and cycled; the one accepted
 //! drawn as one undo; briefs with no plan refused with the reasons.
 
-use cad_core::Point2;
+use cad_core::{LengthUnit, Point2};
 use cad_document::Entity;
 use cad_layout::{Room, Setbacks, Spec, Terrain};
 
@@ -62,7 +62,7 @@ fn house() -> Spec {
 
 #[test]
 fn a_brief_asked_for_is_planned_previewed_cycled_and_drawn_as_one_undo() {
-    let mut h = Harness::new();
+    let mut h = Harness::new().in_unit(LengthUnit::Metres);
     h.enter("FLOORPLAN");
     assert_eq!(h.prompt(), "Specify terrain width or [Brief/File] <15>:");
     h.enter("15");
@@ -176,7 +176,7 @@ fn a_brief_asked_for_is_planned_previewed_cycled_and_drawn_as_one_undo() {
 #[test]
 fn a_brief_as_json_or_from_a_file_and_where_the_terrain_goes() {
     let json = house().to_json();
-    let mut h = Harness::new();
+    let mut h = Harness::new().in_unit(LengthUnit::Metres);
     h.enter_all(&["FLOORPLAN", "B"]);
     assert_eq!(h.prompt(), "Enter the brief as JSON:");
     h.enter("{not a brief");
@@ -201,7 +201,7 @@ fn a_brief_as_json_or_from_a_file_and_where_the_terrain_goes() {
     assert!(lowest >= 53.0, "{lowest}");
 
     // File: the host is asked for one, and types its text in.
-    let mut h = Harness::new();
+    let mut h = Harness::new().in_unit(LengthUnit::Metres);
     h.enter_all(&["FLOORPLAN", "F"]);
     assert_eq!(h.session.take_host_request(), Some(HostRequest::OpenBrief));
     assert_eq!(h.prompt(), "Enter the brief as JSON:");
@@ -262,7 +262,7 @@ fn a_drawing_in_millimetres_takes_lengths_in_millimetres() {
 
 #[test]
 fn a_brief_with_no_plan_is_refused_as_impossible_or_as_not_found() {
-    let mut h = Harness::new();
+    let mut h = Harness::new().in_unit(LengthUnit::Metres);
     let revision = h.session.drawing().revision();
     h.enter_all(&[
         "FLOORPLAN",
@@ -320,7 +320,7 @@ fn a_brief_with_no_plan_is_refused_as_impossible_or_as_not_found() {
 #[test]
 fn the_preview_is_the_plan_drawn() {
     let json = house().to_json();
-    let mut h = Harness::new();
+    let mut h = Harness::new().in_unit(LengthUnit::Metres);
     h.enter_all(&["FLOORPLAN", "B", &json, ""]);
     h.move_to_world(Point2::new(1.0, 1.0));
     let mut previewed: Vec<Entity> = h
@@ -356,7 +356,7 @@ fn a_room_given_the_stair_has_it_drawn_inside_it_as_part_of_the_one_undo() {
     // The plan the search makes of the brief with the hall sized for a stair.
     let plan = &cad_layout::alternatives(&crate::floorplan::searched(&spec), 3).unwrap()[0];
     let inner = plan.rooms[4].inner;
-    let mut h = Harness::new();
+    let mut h = Harness::new().in_unit(LengthUnit::Metres);
     h.enter_all(&["FLOORPLAN", "B", &spec.to_json(), "", ""]);
     let said = h.log().last().unwrap().clone();
     assert!(
@@ -406,7 +406,7 @@ fn a_room_given_the_stair_has_it_drawn_inside_it_as_part_of_the_one_undo() {
 #[test]
 fn a_stair_asked_for_at_the_command_line_climbs_the_storey_in_a_room_made_for_it() {
     let typed = |stair_room: &str| {
-        let mut h = Harness::new();
+        let mut h = Harness::new().in_unit(LengthUnit::Metres);
         h.enter_all(&["UNITS", "mm"]);
         h.enter_all(&[
             "FLOORPLAN",
@@ -464,7 +464,7 @@ fn a_stair_hall_that_is_the_way_in_is_sized_for_a_passage_either_side() {
             r#"{{"terrain":{{"width":12,"depth":15}},"rooms":[{{"name":"living room","area":22}},{{"name":"kitchen","area":9}},{{"name":"stair hall","area":{area},"entrance":true,"stair":true}},{{"name":"toilet","area":3}}],"adjacent":[["living room","kitchen"],["living room","stair hall"],["stair hall","toilet"]],"storey_height":3}}"#
         )
     };
-    let mut h = Harness::new();
+    let mut h = Harness::new().in_unit(LengthUnit::Metres);
     h.enter_all(&["FLOORPLAN", "B", &brief(12.0), ""]);
     let said = h
         .log()
@@ -485,7 +485,7 @@ fn a_stair_hall_that_is_the_way_in_is_sized_for_a_passage_either_side() {
     for plan in crate::floorplan::plans(&spec).unwrap() {
         assert_eq!(crate::floorplan::stair_misfits(&spec, &plan), None);
     }
-    let mut h = Harness::new();
+    let mut h = Harness::new().in_unit(LengthUnit::Metres);
     h.enter_all(&["FLOORPLAN", "B", &brief(16.0), "", ""]);
     let said = h.log().last().unwrap().clone();
     assert!(
@@ -493,4 +493,21 @@ fn a_stair_hall_that_is_the_way_in_is_sized_for_a_passage_either_side() {
         "{said}"
     );
     assert!(on(&h, STAIRS) > 15);
+}
+
+/// #601: a unitless drawing's plan is the one drawn in millimetres, beside
+/// walls and on sheets that are in them too.
+#[test]
+fn a_plan_in_a_unitless_drawing_is_the_one_in_millimetres() {
+    let mut unitless = Harness::new();
+    unitless.enter("FLOORPLAN");
+    assert_eq!(
+        unitless.prompt(),
+        "Specify terrain width or [Brief/File] <15000>:"
+    );
+    unitless.enter_all(&["B", &house().to_json(), "", ""]);
+    let mut millimetres = Harness::new().in_unit(LengthUnit::Millimetres);
+    millimetres.enter_all(&["FLOORPLAN", "B", &house().to_json(), "", ""]);
+    assert!(on(&unitless, EXTERIOR_WALLS) > 0, "{:?}", unitless.log());
+    assert_eq!(unitless.entities(), millimetres.entities());
 }

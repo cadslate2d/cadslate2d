@@ -200,10 +200,13 @@ impl Session {
         intent: &Intent,
         picture: Option<&ImageDef>,
     ) -> Result<Vec<Ran>, RunError> {
-        let scale = unit_scale(
-            intent.units.map(cad_intent::Unit::length_unit),
-            self.drawing().unit_in(self.space()),
-        );
+        // The document's lengths are in the units it says, or the drawing's
+        // own; a unitless drawing's are millimetres, as they are to the
+        // commands that draw what the document asks for (#601).
+        let unit = self.drawing().sizing_unit_in(self.space());
+        let scale = intent
+            .units
+            .map_or(1.0, |said| said.length_unit().convert(1.0, unit));
         let mut ran = Vec::new();
         // What each view's operations made, for its VIEWFRAME (#351).
         let mut views: Vec<(String, Vec<EntityId>)> = Vec::new();
@@ -242,10 +245,7 @@ impl Session {
         // second sheet — the upper floor of a house whose ground floor is
         // drawn — names its corner as the first did, at the origin (#358).
         let held = self.drawing().extents();
-        let unit_per_mm = self
-            .drawing()
-            .unit_in(self.space())
-            .map_or(1.0, |unit| 0.001 / unit.metres());
+        let unit_per_mm = LengthUnit::Millimetres.convert(1.0, unit);
         let beside = |op: &cad_intent::Operation| -> Option<Vec2> {
             let cad_intent::Operation::TitleBlock {
                 paper,
@@ -752,14 +752,6 @@ impl Session {
             }
             None => first.closest_point(first.closest_point(Point2::ORIGIN)),
         })
-    }
-}
-
-/// How many drawing units a document unit is; one when either is unknown.
-fn unit_scale(document: Option<LengthUnit>, drawing: Option<LengthUnit>) -> f64 {
-    match (document, drawing) {
-        (Some(document), Some(drawing)) => document.metres() / drawing.metres(),
-        _ => 1.0,
     }
 }
 

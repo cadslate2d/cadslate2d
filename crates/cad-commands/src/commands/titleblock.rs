@@ -6,7 +6,7 @@
 //! the drawing's unit. One undo, on `TITLE`, in a group `TITLE-n` holding
 //! its fields (`crate::titleblock`).
 
-use cad_core::Point2;
+use cad_core::{LengthUnit, Point2};
 use cad_document::LayoutId;
 use cad_input::{ExpectedInput, InputKind, Keyword};
 
@@ -129,8 +129,7 @@ impl TitleBlockCommand {
 impl Command for TitleBlockCommand {
     fn start(&mut self, ctx: &mut CommandContext<'_>) -> Step {
         self.on_paper = ctx.space != LayoutId::MODEL;
-        // A unitless drawing is taken in millimetres.
-        self.unit_per_mm = ctx.unit().map_or(1.0, |unit| 0.001 / unit.metres());
+        self.unit_per_mm = LengthUnit::Millimetres.convert(1.0, ctx.sizing_unit());
         Step::Continue
     }
 
