@@ -6,6 +6,7 @@ import { type DocumentFormat } from "../cad/engine";
 import { browserPdfReader } from "../renderer/pdf-reader";
 import { browserPictureDecoder } from "../renderer/picture-decoder";
 import { SlotAutosave, webLockClaims, type SlotStorage } from "./autosave";
+import { keptByBrowser } from "./browser-storage";
 import { countEvent, type Count } from "./counts";
 import type { PdfReader, PictureDecoder } from "./pictures";
 
@@ -466,20 +467,9 @@ export function parseSettings(text: string | null): Partial<Settings> {
 }
 
 export const localStorageSettings: SettingsStore = {
-  load() {
-    try {
-      return parseSettings(localStorage.getItem(SETTINGS_KEY));
-    } catch {
-      return {};
-    }
-  },
-  save(settings) {
-    try {
-      localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
-    } catch {
-      // Storage that refuses — private mode, a full quota — loses the preference, not the drawing.
-    }
-  },
+  load: () => parseSettings(keptByBrowser.read(SETTINGS_KEY)),
+  // Storage that refuses — private mode, a full quota — loses the preference, not the drawing.
+  save: (settings) => keptByBrowser.write(SETTINGS_KEY, JSON.stringify(settings)),
 };
 
 export const browserHost: HostServices = {

@@ -6,6 +6,7 @@
 // the session token, nothing of the drawing: the proposal lives in the engine's session, the context is read
 // from the engine when the user is asked about it and dropped after.
 
+import { keptByBrowser } from "./browser-storage";
 import type { Count } from "./counts";
 import type { AiContext, ProposalSummary } from "../cad/engine";
 import {
@@ -43,7 +44,7 @@ export interface AssistantHost {
   readonly count: Count;
 }
 
-/** Somewhere to keep the session between visits: `localStorage`, or a map in tests. */
+/** Somewhere to keep the session between visits: the browser's storage, or a map in tests. */
 export interface SessionStore {
   get(): string | undefined;
   set(value: string | undefined): void;
@@ -810,21 +811,10 @@ export class AiAssistant {
   }
 }
 
-/** The browser's `localStorage`, when it lets us. */
+const SESSION_KEY = "cadslate2d.ai.session";
+
+/** The session as the browser keeps it; one that keeps nothing signs in each visit. */
 export const browserSessionStore: SessionStore = {
-  get() {
-    try {
-      return localStorage.getItem("cadslate2d.ai.session") ?? undefined;
-    } catch {
-      return undefined;
-    }
-  },
-  set(value) {
-    try {
-      if (value === undefined) localStorage.removeItem("cadslate2d.ai.session");
-      else localStorage.setItem("cadslate2d.ai.session", value);
-    } catch {
-      // A browser that keeps nothing signs in each visit.
-    }
-  },
+  get: () => keptByBrowser.read(SESSION_KEY) ?? undefined,
+  set: (value) => keptByBrowser.write(SESSION_KEY, value ?? null),
 };
