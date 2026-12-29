@@ -2,7 +2,7 @@
 // selects it and offers what to do with it, Properties among them; during a
 // command, Enter, Cancel, and the command's options.
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { enter, openApp, prompt } from "./support";
+import { enter, logLines, openApp, prompt } from "./support";
 
 const menu = (page: Page) => page.locator(".shortcut-menu");
 const headline = (page: Page) => page.getByTestId("selection-headline");
@@ -64,5 +64,32 @@ test.describe("the shortcut menu", () => {
     await expect(menu(page)).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(menu(page)).toHaveCount(0);
+  });
+
+  test("a submenu near the window's edge opens on the other side of its item", async ({ page }) => {
+    // The side panels hidden, so that the drawing area reaches the edge (#587).
+    await page.addInitScript(() => {
+      for (const panel of ["layers", "properties", "ai"]) {
+        localStorage.setItem(`cadslate2d.${panel}`, "hidden");
+      }
+    });
+    const canvas = await openApp(page);
+    await enter(page, "L", "600,-50", "600,50", "");
+    await rightClickWorld(page, canvas, 600, 0);
+    const item = menu(page).getByRole("menuitem", { name: "Draw Order", exact: true });
+    await item.hover();
+    const submenu = page.getByRole("menu").nth(1);
+    const [from, box] = [await item.boundingBox(), await submenu.boundingBox()];
+    if (!from || !box) throw new Error("the submenu is not shown");
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeCloseTo(from.x, 0);
+
+    // The pointer reaches it, across from its item, and what it chooses runs.
+    await page.mouse.move(from.x + 5, from.y + from.height / 2);
+    await page.mouse.move(box.x + box.width - 10, from.y + from.height / 2, { steps: 5 });
+    await submenu.getByRole("menuitem", { name: "Bring to Front" }).click();
+    await expect(menu(page)).toHaveCount(0);
+    await expect(logLines(page).filter({ hasText: "Command: DRAWORDER" })).toHaveCount(1);
+    await expect(prompt(page)).toHaveText("Command:");
   });
 });

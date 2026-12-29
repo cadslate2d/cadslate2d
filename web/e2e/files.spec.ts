@@ -395,3 +395,27 @@ test.describe("unsaved work", () => {
     expect(messages[0]).toContain("have not been exported");
   });
 });
+
+// #586: the drive is gone, or the file has changed since it was chosen.
+test("a file that cannot be read once chosen is said in the log, and the drawing stays", async ({
+  page,
+}) => {
+  await openApp(page);
+  await page.evaluate(() => {
+    const read = File.prototype.arrayBuffer;
+    File.prototype.arrayBuffer = () => {
+      File.prototype.arrayBuffer = read;
+      return Promise.reject(
+        new DOMException("The requested file could not be read.", "NotReadableError"),
+      );
+    };
+  });
+  const plan = fixturePath("valid/minimal-line.dxf");
+  await chooseFile(page, () => enter(page, "OPEN"), plan);
+  await expect(logLines(page).last()).toHaveText(
+    "The file could not be opened: The requested file could not be read.",
+  );
+  await expect(prompt(page)).toHaveText("Command:");
+  await chooseFile(page, () => enter(page, "OPEN"), plan);
+  await expect(page).toHaveTitle(/^minimal-line\.dxf/);
+});
