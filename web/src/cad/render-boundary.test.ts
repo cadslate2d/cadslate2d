@@ -42,8 +42,8 @@ describe("WASM API surface", () => {
       // the drawing's pictures by fingerprint, read with the scene.
       "image_bytes",
       "image_sources",
-      // #222: a file INSERT asked for, read whole and handed over in one call.
-      "insert_dxf",
+      // #222, #585: a file INSERT asked for, DWG or DXF, read whole and handed over in one call.
+      "insert_drawing",
       "invoke",
       "key",
       // #318: a drawing file read whole, DWG or DXF by its bytes, in one call.

@@ -708,9 +708,9 @@ export class CadEngine {
     return this.#session.attach_picture(bytes, name);
   }
 
-  /** The file INSERT asked for (#222), read and handed to the waiting command. */
-  insertDxf(bytes: Uint8Array, name: string): number {
-    return this.#session.insert_dxf(bytes, name);
+  /** The file INSERT asked for (#222), a DXF or a DWG by its bytes, read and handed to the waiting command. */
+  insertDrawing(bytes: Uint8Array, name: string): number {
+    return this.#session.insert_drawing(bytes, name);
   }
 
   /** The file WBLOCK made (#222), once: its name and its text. */

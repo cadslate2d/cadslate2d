@@ -177,7 +177,7 @@ Escape
 
 ## Use another drawing, or a picture
 
-- **A DXF file as a block.** At `INSERT`'s first question, type `~` and choose a file. It arrives as a block with the file's name.
+- **A DXF or DWG file as a block.** At `INSERT`'s first question, type `~` and choose a file. It arrives as a block with the file's name.
 - **A picture to draw over.** `IMAGEATTACH` places a photograph, a scan, or a page of a PDF in the drawing. It asks how wide the picture is in the drawing's units, so if you know that a scanned plan shows 12 m from edge to edge, answer `12m`, and what you trace is at true size. `IMAGEADJUST` fades it, so that your lines stand out.
 
 ## If something went wrong
