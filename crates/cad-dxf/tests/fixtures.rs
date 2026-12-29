@@ -1347,7 +1347,11 @@ fn a_dimension_whose_text_was_suppressed_shows_no_value() {
     // The style measures in centimetres (DIMLFAC 100).
     assert_eq!(read[3], ("10000.00".to_owned(), None));
     assert_eq!(import.report.formatting_dropped, 0);
-    let back = cad_dxf::import(export(&import.drawing).as_bytes()).unwrap();
+    let text = export(&import.drawing);
+    // Of their four blocks, only that of the one that says its value holds
+    // a text.
+    assert_eq!(text.matches("\nTEXT\n").count(), 1);
+    let back = cad_dxf::import(text.as_bytes()).unwrap();
     assert_eq!(shown(&back), read);
 }
 
@@ -2687,7 +2691,7 @@ fn a_dimension_style_scale_from_another_writer_scales_its_sizes() {
         })
         .expect("the dimension");
     let layout = dimension.layout(drawing.tables().dim_style(dimension.style));
-    assert_eq!(layout.text.height, 10.0);
+    assert_eq!(layout.text.unwrap().height, 10.0);
     assert!(
         (layout.value - 1200.0).abs() < 1e-9,
         "the value is not scaled"
@@ -2723,11 +2727,8 @@ fn a_dimension_style_linear_factor_from_another_writer_scales_the_value_shown() 
         })
         .expect("the dimension");
     let layout = dimension.layout(drawing.tables().dim_style(dimension.style));
-    assert!(
-        layout.text.content.starts_with("30"),
-        "{}",
-        layout.text.content
-    );
+    let shown = layout.text.unwrap().content;
+    assert!(shown.starts_with("30"), "{shown}");
     let text = export(drawing);
     assert!(text.contains("144\n0.5\n"), "DIMLFAC written as group 144");
     let back = cad_dxf::import(text.as_bytes()).unwrap();

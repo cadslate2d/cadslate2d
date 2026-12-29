@@ -1924,10 +1924,7 @@ impl<'a> Reader<'a> {
         if let Some(turn) = body.text_rotation
             && turn != 0.0
         {
-            let on_its_own = dimension
-                .layout(&DimStyle::named(DimStyle::STANDARD))
-                .text
-                .rotation;
+            let (_, on_its_own) = dimension.text_place(&DimStyle::named(DimStyle::STANDARD));
             dimension.text_angle = Some(on_its_own + turn.to_radians());
         }
         if dimension.check().is_err() {

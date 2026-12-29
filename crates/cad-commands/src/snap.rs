@@ -229,12 +229,12 @@ pub fn entity_snap_points(entity: &Entity, mode: SnapMode, tables: Tables<'_>) -
                     Vec::new()
                 }
             },
-            SnapMode::Insertion => vec![
-                dimension
-                    .layout(tables.dim_style(dimension.style))
-                    .text
-                    .insertion,
-            ],
+            SnapMode::Insertion => dimension
+                .layout(tables.dim_style(dimension.style))
+                .text
+                .iter()
+                .map(|text| text.insertion)
+                .collect(),
             _ => Vec::new(),
         };
     }

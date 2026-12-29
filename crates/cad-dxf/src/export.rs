@@ -1966,10 +1966,11 @@ impl Writer {
         self.dimensions_named += 1;
         self.group(100, "AcDbDimension");
         self.group(2, &dimension_block_name(self.dimensions_named));
+        let (text_at, _) = dimension.text_place(style_row);
         let (kind, definition, text_point) = match dimension.measure {
-            Measure::Linear { .. } => (0, dimension.line_point, layout.text.insertion),
-            Measure::Aligned { .. } => (1, dimension.line_point, layout.text.insertion),
-            Measure::Angular { .. } => (5, dimension.line_point, layout.text.insertion),
+            Measure::Linear { .. } => (0, dimension.line_point, text_at),
+            Measure::Aligned { .. } => (1, dimension.line_point, text_at),
+            Measure::Angular { .. } => (5, dimension.line_point, text_at),
             Measure::Radius { center, .. } => (4, center, dimension.line_point),
             // The point on the circle opposite the leader.
             Measure::Diameter { .. } => (
@@ -1980,9 +1981,7 @@ impl Writer {
                 dimension.line_point,
             ),
             // The datum; 64 marks an X, its absence a Y (#227).
-            Measure::Ordinate { origin, x, .. } => {
-                (if x { 6 | 64 } else { 6 }, origin, layout.text.insertion)
-            }
+            Measure::Ordinate { origin, x, .. } => (if x { 6 | 64 } else { 6 }, origin, text_at),
         };
         self.point(10, definition);
         self.point(11, text_point);
@@ -1995,12 +1994,7 @@ impl Writer {
             self.group(1, &mtext_codes(text));
         }
         if let Some(angle) = dimension.text_angle {
-            let on_its_own = dimension
-                .clone()
-                .turned(None)
-                .layout(style_row)
-                .text
-                .rotation;
+            let (_, on_its_own) = dimension.clone().turned(None).text_place(style_row);
             self.real(53, (angle - on_its_own).to_degrees());
         }
         self.group(3, &style);
