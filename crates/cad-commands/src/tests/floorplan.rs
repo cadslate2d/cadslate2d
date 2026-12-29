@@ -406,7 +406,7 @@ fn a_room_given_the_stair_has_it_drawn_inside_it_as_part_of_the_one_undo() {
 #[test]
 fn a_stair_asked_for_at_the_command_line_climbs_the_storey_in_a_room_made_for_it() {
     let typed = |stair_room: &str| {
-        let mut h = Harness::new().in_unit(LengthUnit::Metres);
+        let mut h = Harness::new();
         h.enter_all(&["UNITS", "mm"]);
         h.enter_all(&[
             "FLOORPLAN",
