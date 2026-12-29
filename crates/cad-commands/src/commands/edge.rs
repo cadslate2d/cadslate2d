@@ -85,7 +85,8 @@ impl EdgeCommand {
         }
     }
 
-    /// The edges that could matter to `target` within `region`, never the
+    /// The edges that could matter to `target` within `region`, and the
+    /// construction lines, which no region holds; never the
     /// target itself: an object that is both an edge and a target is cut or
     /// bounded by the others.
     fn edges_near<'a>(
@@ -99,7 +100,15 @@ impl EdgeCommand {
             // Candidates come from the index, never from a scan of the drawing.
             // An object on a locked layer is an edge like any other; one on
             // a layer that is off is not there.
-            Edges::All => drawing.query_shown_in(space, region),
+            Edges::All => {
+                let mut ids = drawing.query_shown_in(space, region);
+                // The region comes from the extents, which leave construction
+                // lines out (ADR-0031): one may be met beyond it, so every one
+                // shown is a candidate, wherever it is (#565).
+                ids.retain(|id| !drawing.entity(*id).is_some_and(Entity::is_unbounded));
+                ids.extend(drawing.unbounded_shown_in(space).map(|(id, _)| id));
+                ids
+            }
             Edges::Chosen(ids) => ids.clone(),
         };
         ids.into_iter()

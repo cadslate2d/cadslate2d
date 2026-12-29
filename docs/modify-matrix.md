@@ -199,10 +199,12 @@ Choose the boundary edges as for TRIM, or press Enter for all. Then each pick le
 | Circle | yes | yes | yes | no | no |
 | Arc | yes | yes | yes | no | no |
 | Polyline (any of its segments, straight or arc) | yes | yes | yes | no | no |
+| Construction line (an xline or a ray) | yes | yes | yes | no | no |
 
 Rules:
 
 - A line continues straight on; an arc continues along its own circle, counter-clockwise from its end or clockwise from its start.
+- With Enter for all, every construction line shown is a boundary, also one beyond the extents of everything else, which leave it out.
 - The first meeting with any boundary in that direction is taken. An end already on a boundary goes on to the next meeting, if there is one.
 - If the object would never meet a boundary: "The object does not meet a boundary edge when extended." An arc that would come back round to its own other end first counts as never meeting one.
 - An open polyline is extended at its first or last segment, whichever end is nearer the pick: a straight segment straight on, an arc segment along its circle.
