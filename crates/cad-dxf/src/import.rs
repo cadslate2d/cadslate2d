@@ -136,9 +136,10 @@ const ATTRIBUTE_PARAGRAPH: &str = "(attribute of several lines)";
 /// Report key for an XLINE or a RAY in a block's definition: a block
 /// cannot hold one, so it is left out (#415).
 const CONSTRUCTION_IN_BLOCK: &str = "(XLINE or RAY in a block)";
-/// Report key for an INSERT of a block the file never defines: not imported.
-/// Most of a path the report gives: a file name is no longer.
+/// Most of a path the report gives, counted from its end: a file name is no
+/// longer.
 const MAX_PATH_SHOWN: usize = 255;
+/// Report key for an INSERT of a block the file never defines: not imported.
 const INSERT_UNDEFINED: &str = "(INSERT of an undefined block)";
 /// Report key for the text and shapes of a complex linetype: the dashes
 /// are kept, the rest is not.
@@ -1663,7 +1664,12 @@ impl<'a> Reader<'a> {
         if external {
             let path = body.text.as_deref().map(str::trim).unwrap_or_default();
             let path = if path.is_empty() { name } else { path };
-            let path: String = path.chars().take(MAX_PATH_SHOWN).collect();
+            // Its end says which drawing it is; its folders give way.
+            let cut = path.char_indices().rev().nth(MAX_PATH_SHOWN - 1);
+            let path = match cut {
+                Some((start, _)) if start > 0 => format!("…{}", &path[start..]),
+                _ => path.to_owned(),
+            };
             self.report
                 .count_unsupported(&format!("(external reference to {path})"));
             self.tables.external.insert(Tables::key(name));
@@ -6102,9 +6108,14 @@ mod tests {
         // Nor is a block one for the other flags: anonymous, attributes.
         let own = read("2", "site", "", true);
         assert!(own.report.unsupported.is_empty());
-        let long = "x".repeat(10_000);
-        let long = read("4", "site", &long, false);
-        assert_eq!(reported(&long), said(&"x".repeat(MAX_PATH_SHOWN)));
+        // Of a path too long to show, the end, which names the drawing.
+        let name = r"\étage 2.dwg";
+        let folders = |n: usize| "é".repeat(n - name.chars().count()) + name;
+        let long = read("4", "site", &folders(10_000), false);
+        let shown = folders(MAX_PATH_SHOWN);
+        assert_eq!(reported(&long), said(&format!("…{shown}")));
+        let whole = read("4", "site", &shown, false);
+        assert_eq!(reported(&whole), said(&shown));
     }
 
     #[test]
