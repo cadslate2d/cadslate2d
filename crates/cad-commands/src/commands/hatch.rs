@@ -16,10 +16,11 @@
 
 use cad_core::tolerance::LinearTolerance;
 use cad_core::{EntityId, Point2};
-use cad_document::{Entity, HatchEntity, join};
+use cad_document::{Entity, HatchEntity, Tables, join};
 use cad_geometry::faces::Faces;
 use cad_geometry::{
     Arc, Path, Primitive, Segment, arc_chords, flatten_path, ring_contains, signed_area,
+    without_retraced,
 };
 use cad_input::{ExpectedInput, Keyword};
 
@@ -287,7 +288,10 @@ pub(crate) fn region_at(candidates: &[Candidate], point: Point2) -> Option<Vec<P
 }
 
 /// The loops `entities` make: every closed polyline and circle as it is,
-/// and every chain of the open curves that meets end to end.
+/// and every chain of the open curves that meets end to end. A loop drawn
+/// again on top of another, as BOUNDARY draws one, is that loop, once: a
+/// fill is even-odd, and one counted twice would bound nothing (#573). So
+/// is a curve drawn over another, which would lead the chain astray.
 pub(crate) fn loops_of(entities: &[&Entity]) -> Vec<Path> {
     let mut loops = Vec::new();
     let mut open: Vec<&Entity> = Vec::new();
@@ -328,6 +332,8 @@ pub(crate) fn loops_of(entities: &[&Entity]) -> Vec<Path> {
             _ => {}
         }
     }
+    // None of these kinds is laid out by a table.
+    let open = without_retraced(open, |entity| entity.primitives(Tables::none()));
     if open.len() >= 2
         && let Ok(joined) = join(&open)
     {
@@ -339,7 +345,7 @@ pub(crate) fn loops_of(entities: &[&Entity]) -> Vec<Path> {
             }
         }
     }
-    loops
+    without_retraced(loops, Path::primitives)
 }
 
 impl Command for HatchCommand {
