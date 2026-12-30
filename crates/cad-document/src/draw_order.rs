@@ -9,8 +9,34 @@
 //! order a page is painted in. A file keeps an order as a sequence (DXF
 //! `SORTENTSTABLE`): [`paint_key`] turns tiers into one, [`tiers_of`] one
 //! into tiers.
+//!
+//! A block's objects are painted in its definition's order, which one tier
+//! cannot say of an area over a stroke. So a reference's parts lie in
+//! levels of its tier ([`levels_beneath`], #632): a level is painted as a
+//! tier is, over the levels before it, and all but the last are beneath
+//! everything else in the tier.
+
+use std::collections::BTreeMap;
 
 use cad_core::EntityId;
+
+/// How many levels a reference's parts may lie in: the screen divides the
+/// depth between two tiers into as many (ADR-0032 §8), and the page paints
+/// the same ones.
+pub const LEVELS_PER_TIER: usize = 64;
+
+/// What an object is painted as, for the tier it needs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Painted {
+    /// An area alone: beneath every stroke of its tier.
+    Area,
+    /// Strokes, or a block's areas beneath its strokes.
+    Strokes,
+    /// A reference to a block that covers what is beneath it
+    /// ([`crate::BlockTable::painted`]): an area to what it is painted
+    /// over, and strokes to what is painted over it.
+    Both,
+}
 
 /// Where an object is painted: sorting by this is painting in the drawing
 /// order, first beneath.
@@ -19,32 +45,69 @@ pub fn paint_key(id: EntityId, order: i16, fill: bool) -> (i16, bool, EntityId) 
 }
 
 /// The tiers that paint objects in the sequence given — each an ID and
-/// whether it is an area — as nearly as tiers can: the fewest, from 0 up.
+/// what it is painted as — as nearly as tiers can: the fewest, from 0 up.
 /// A new tier begins where an object must be over one the tiers would
-/// put above it: an area after a stroke, or an object made before the
-/// last of its kind in the tier. Past `i16::MAX` tiers, the rest share
-/// the last.
-pub fn tiers_of(painted: &[(EntityId, bool)]) -> Vec<i16> {
+/// put above it: an area after a stroke, an object made before the last of
+/// its kind in the tier, or a reference that covers what is beneath it
+/// after anything. Past `i16::MAX` tiers, the rest share the last.
+pub fn tiers_of(painted: &[(EntityId, Painted)]) -> Vec<i16> {
     let mut tier: i16 = 0;
     let mut latest_area: Option<EntityId> = None;
     let mut latest_stroke: Option<EntityId> = None;
     painted
         .iter()
-        .map(|&(id, fill)| {
-            let latest = if fill { latest_area } else { latest_stroke };
-            let after_stroke = fill && latest_stroke.is_some();
-            if (after_stroke || latest.is_some_and(|latest| id < latest)) && tier < i16::MAX {
+        .map(|&(id, kind)| {
+            let after = |latest: Option<EntityId>| latest.is_some_and(|latest| id < latest);
+            let opens = match kind {
+                Painted::Area => latest_stroke.is_some() || after(latest_area),
+                Painted::Strokes => after(latest_stroke),
+                Painted::Both => latest_area.is_some() || latest_stroke.is_some(),
+            };
+            if opens && tier < i16::MAX {
                 tier += 1;
                 latest_area = None;
                 latest_stroke = None;
             }
-            if fill {
+            if kind != Painted::Strokes {
                 latest_area = Some(id);
-            } else {
+            }
+            if kind != Painted::Area {
                 latest_stroke = Some(id);
             }
             tier
         })
+        .collect()
+}
+
+/// The tiers, from 0 up, that paint objects made one after another in the
+/// order they are made: a definition's, as objects of a drawing.
+pub fn tiers_in_turn(painted: impl IntoIterator<Item = Painted>) -> Vec<i16> {
+    let numbered: Vec<(EntityId, Painted)> = (1..).map(EntityId::from_raw).zip(painted).collect();
+    tiers_of(&numbered)
+}
+
+/// The level of each part of a reference in its tier (#632), the parts in
+/// the order they are painted and whether each is an area: how many levels
+/// it lies beneath the last. A level holds areas and then the strokes over
+/// them, so an area after a stroke begins the next. Past
+/// [`LEVELS_PER_TIER`], the rest share the lowest.
+pub fn levels_beneath(areas: impl IntoIterator<Item = bool>) -> Vec<u8> {
+    let mut level: usize = 0;
+    let mut stroked = false;
+    let levels: Vec<usize> = areas
+        .into_iter()
+        .map(|area| {
+            if area && stroked {
+                level += 1;
+                stroked = false;
+            }
+            stroked |= !area;
+            level
+        })
+        .collect();
+    levels
+        .into_iter()
+        .map(|of_part| (level - of_part).min(LEVELS_PER_TIER - 1) as u8)
         .collect()
 }
 
@@ -154,33 +217,98 @@ pub fn reordered(
             (id, tier, then)
         })
         .collect();
-    let fits = wanted
-        .iter()
-        .all(|(_, _, then)| i16::try_from(*then).is_ok());
-    if fits {
-        return wanted
-            .into_iter()
-            .filter(|(_, now, then)| i32::from(*now) != *then)
-            .map(|(id, _, then)| (id, then as i16))
-            .collect();
-    }
-    // Out of tiers: the same order, every tier one apart, about zero.
-    let mut used: Vec<i32> = wanted.iter().map(|(_, _, then)| *then).collect();
-    used.sort_unstable();
-    used.dedup();
-    let middle = (used.len() / 2) as i32;
+    let fitted = fitted(wanted.iter().map(|(_, _, then)| *then).collect());
     wanted
         .into_iter()
-        .filter_map(|(id, now, then)| {
-            let renumbered = used.binary_search(&then).expect("a tier in use") as i32 - middle;
-            let renumbered = i16::try_from(renumbered).unwrap_or(if renumbered < 0 {
-                i16::MIN
-            } else {
-                i16::MAX
-            });
-            (renumbered != now).then_some((id, renumbered))
-        })
+        .map(|(id, now, then)| (id, now, fitted(then)))
+        .filter(|(_, now, then)| now != then)
+        .map(|(id, _, then)| (id, then))
         .collect()
+}
+
+/// The tier for each of `wanted`: itself, or where the tiers would run out,
+/// the same order renumbered, every tier one apart, about zero.
+fn fitted(mut wanted: Vec<i32>) -> impl Fn(i32) -> i16 {
+    wanted.sort_unstable();
+    wanted.dedup();
+    let fits = wanted.iter().all(|then| i16::try_from(*then).is_ok());
+    move |then| {
+        if fits {
+            return then as i16;
+        }
+        let rank = wanted.binary_search(&then).expect("a tier in use") as i32;
+        let renumbered = rank - (wanted.len() / 2) as i32;
+        i16::try_from(renumbered).unwrap_or(if renumbered < 0 { i16::MIN } else { i16::MAX })
+    }
+}
+
+/// Where the objects of a drawing and the parts of what is exploded go:
+/// see [`exploded`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Exploded {
+    /// The new tier of every other object that moves.
+    pub moved: Vec<(EntityId, i16)>,
+    /// The tier of each part, for each object exploded.
+    pub parts: Vec<Vec<i16>>,
+}
+
+/// The tiers when objects come apart where they are (#632). `all` is every
+/// record with its tier; each of `opened` is one that comes apart, with the
+/// tiers its parts need among them, from 0 up ([`tiers_in_turn`]). The last
+/// of its parts stay with its tier's other objects, and those beneath them
+/// go in tiers of their own just under: the tier and all above it move up
+/// to make the room, and nothing moves where every part shares one tier.
+pub fn exploded(all: &[(EntityId, i16)], opened: &[(EntityId, Vec<i16>)]) -> Exploded {
+    let last = |parts: &[i16]| parts.iter().copied().max().unwrap_or(0);
+    let by_id: std::collections::HashMap<EntityId, &[i16]> = opened
+        .iter()
+        .map(|(id, parts)| (*id, parts.as_slice()))
+        .collect();
+    let mut tier_of = std::collections::HashMap::new();
+    // How many tiers go in under each tier: the most any object of it needs.
+    let mut under: BTreeMap<i16, i32> = BTreeMap::new();
+    for (id, tier) in all {
+        if let Some(parts) = by_id.get(id) {
+            tier_of.insert(*id, *tier);
+            let needed = under.entry(*tier).or_default();
+            *needed = (*needed).max(i32::from(last(parts)));
+        }
+    }
+    let mut shift = 0;
+    for needed in under.values_mut() {
+        shift += *needed;
+        *needed = shift;
+    }
+    let now_at = |tier: i16| {
+        let shift = under.range(..=tier).next_back().map_or(0, |(_, up)| *up);
+        i32::from(tier) + shift
+    };
+    let others = || all.iter().filter(|(id, _)| !by_id.contains_key(id));
+    let parts: Vec<Vec<i32>> = opened
+        .iter()
+        .map(|(id, parts)| {
+            let top = now_at(tier_of.get(id).copied().unwrap_or(0));
+            let beneath = |part: &i16| i32::from(last(parts)) - i32::from(*part);
+            parts.iter().map(|part| top - beneath(part)).collect()
+        })
+        .collect();
+    let fitted = fitted(
+        others()
+            .map(|(_, tier)| now_at(*tier))
+            .chain(parts.iter().flatten().copied())
+            .collect(),
+    );
+    Exploded {
+        moved: others()
+            .map(|&(id, tier)| (id, tier, fitted(now_at(tier))))
+            .filter(|(_, now, then)| now != then)
+            .map(|(id, _, then)| (id, then))
+            .collect(),
+        parts: parts
+            .into_iter()
+            .map(|parts| parts.into_iter().map(&fitted).collect())
+            .collect(),
+    }
 }
 
 #[cfg(test)]
@@ -195,18 +323,85 @@ mod tests {
 
     #[test]
     fn made_order_with_strokes_over_areas_needs_one_tier() {
-        let painted = [(id(2), true), (id(5), true), (id(1), false), (id(3), false)];
+        let painted = [
+            (id(2), Painted::Area),
+            (id(5), Painted::Area),
+            (id(1), Painted::Strokes),
+            (id(3), Painted::Strokes),
+        ];
         assert_eq!(tiers_of(&painted), [0, 0, 0, 0]);
     }
 
     #[test]
     fn an_area_over_a_stroke_or_an_older_object_over_a_newer_needs_another() {
         // A wipeout made after the lines it hides, then a note over it.
-        let painted = [(id(1), false), (id(2), true), (id(3), false)];
+        let painted = [
+            (id(1), Painted::Strokes),
+            (id(2), Painted::Area),
+            (id(3), Painted::Strokes),
+        ];
         assert_eq!(tiers_of(&painted), [0, 1, 1]);
         // A text brought in front of a line made after it.
-        let painted = [(id(2), false), (id(1), false)];
+        let painted = [(id(2), Painted::Strokes), (id(1), Painted::Strokes)];
         assert_eq!(tiers_of(&painted), [0, 1]);
+    }
+
+    /// #632: a block that covers is over all before it, whatever that is,
+    /// and strokes after it lie over it in its tier.
+    #[test]
+    fn a_reference_that_covers_opens_a_tier() {
+        use Painted::{Area, Both, Strokes};
+        assert_eq!(tiers_in_turn([Strokes, Both, Strokes, Both]), [0, 1, 1, 2]);
+        assert_eq!(tiers_in_turn([Both, Area, Both]), [0, 1, 2]);
+        assert_eq!(tiers_in_turn([]), Vec::<i16>::new());
+    }
+
+    #[test]
+    fn a_level_is_areas_and_the_strokes_over_them() {
+        assert_eq!(levels_beneath([]), Vec::<u8>::new());
+        assert_eq!(levels_beneath([true, true, false, false]), [0, 0, 0, 0]);
+        // A line, a wipeout over it, its letter, and a fill over the letter.
+        assert_eq!(levels_beneath([false, true, false, true]), [2, 1, 1, 0]);
+        // More than a tier holds: the first share the lowest.
+        let many = levels_beneath([false, true].repeat(100));
+        assert_eq!((many[0], many[2], many[199]), (63, 63, 0));
+    }
+
+    #[test]
+    fn what_comes_apart_keeps_its_place_and_makes_its_own_room() {
+        let all = [(id(1), 0), (id(2), 1), (id(3), 1), (id(4), 2), (id(5), 2)];
+        // Parts of one tier: they take the object's, and nothing moves.
+        assert_eq!(
+            exploded(&all, &[(id(2), vec![0, 0])]),
+            Exploded {
+                moved: vec![],
+                parts: vec![vec![1, 1]],
+            }
+        );
+        // Two in a tier and one over them, of three tiers, two, and two.
+        assert_eq!(
+            exploded(
+                &all,
+                &[
+                    (id(2), vec![0, 1, 2]),
+                    (id(3), vec![0, 1]),
+                    (id(4), vec![0, 1])
+                ]
+            ),
+            Exploded {
+                moved: vec![(id(5), 5)],
+                parts: vec![vec![1, 2, 3], vec![2, 3], vec![4, 5]],
+            }
+        );
+        // Out of tiers: renumbered, in the same order.
+        let all = [(id(1), i16::MAX), (id(2), i16::MAX), (id(3), 0)];
+        assert_eq!(
+            exploded(&all, &[(id(1), vec![0, 1])]),
+            Exploded {
+                moved: vec![(id(2), 1), (id(3), -1)],
+                parts: vec![vec![0, 1]],
+            }
+        );
     }
 
     #[test]
@@ -276,15 +471,38 @@ mod tests {
     proptest! {
         /// Whatever sequence a file keeps, the tiers paint it back in that
         /// sequence.
+        /// #632: whatever a definition's order, an area lies over every
+        /// stroke before it, and nothing under what comes before it.
+        #[test]
+        fn levels_paint_any_definition_in_its_order(
+            areas in prop::collection::vec(any::<bool>(), 0..60),
+        ) {
+            let levels = levels_beneath(areas.iter().copied());
+            for (later, area) in areas.iter().enumerate() {
+                for earlier in 0..later {
+                    let over = if *area && !areas[earlier] {
+                        levels[later] < levels[earlier]
+                    } else {
+                        levels[later] <= levels[earlier]
+                    };
+                    prop_assert!(over, "{earlier} and {later} of {levels:?}");
+                }
+            }
+            prop_assert!(levels.last().is_none_or(|last| *last == 0));
+        }
+
         #[test]
         fn tiers_paint_any_sequence_as_it_was(
-            fills in prop::collection::vec(any::<bool>(), 0..40),
+            kinds in prop::collection::vec(
+                prop::sample::select(vec![Painted::Area, Painted::Strokes, Painted::Both]),
+                0..40,
+            ),
             seed in any::<u64>(),
         ) {
-            let mut painted: Vec<(EntityId, bool)> = fills
+            let mut painted: Vec<(EntityId, Painted)> = kinds
                 .iter()
                 .enumerate()
-                .map(|(n, fill)| (id(n as u64 + 1), *fill))
+                .map(|(n, kind)| (id(n as u64 + 1), *kind))
                 .collect();
             // A shuffle, from the seed.
             let mut state = seed | 1;
@@ -295,10 +513,10 @@ mod tests {
                 painted.swap(i, (state % (i as u64 + 1)) as usize);
             }
             let tiers = tiers_of(&painted);
-            let mut again: Vec<(EntityId, bool)> = painted.clone();
+            let mut again: Vec<(EntityId, Painted)> = painted.clone();
             let tier_of: std::collections::HashMap<EntityId, i16> =
                 painted.iter().zip(&tiers).map(|((id, _), tier)| (*id, *tier)).collect();
-            again.sort_by_key(|(id, fill)| paint_key(*id, tier_of[id], *fill));
+            again.sort_by_key(|(id, kind)| paint_key(*id, tier_of[id], *kind == Painted::Area));
             prop_assert_eq!(again, painted);
         }
     }

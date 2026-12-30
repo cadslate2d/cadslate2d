@@ -23,6 +23,7 @@ use cad_core::Aabb;
 use cad_core::Point2;
 use cad_geometry::Transform;
 
+use crate::draw_order::Painted;
 use crate::layer::LayerId;
 use crate::names::Named;
 use crate::properties::{Color, Linetype, Lineweight};
@@ -313,6 +314,35 @@ impl BlockTable {
             .any(|inner| inner == id || self.reaches(inner, id))
     }
 
+    /// What `entity` is painted as (ADR-0032, #632). A reference covers
+    /// what is beneath it, and needs a tier over it as a wipeout does, when
+    /// its definition holds a wipeout, or an area over a stroke, whose
+    /// stroke would lie beneath the areas already in the tier.
+    pub fn painted(&self, entity: &Entity) -> Painted {
+        self.all_painted()(entity)
+    }
+
+    /// [`Self::painted`] for many entities: each definition is read once.
+    pub fn all_painted(&self) -> impl FnMut(&Entity) -> Painted + '_ {
+        painted_with(|id| self.get(id))
+    }
+
+    /// The tiers, from 0 up, that paint `parts` — a definition's objects,
+    /// or those a reference comes apart into — in the order given, as
+    /// objects of a drawing. A nested block holding any area counts as one
+    /// here, for in the definition it is painted over what is before it.
+    pub fn tiers<'e>(&self, parts: impl IntoIterator<Item = &'e Entity>) -> Vec<i16> {
+        let find = |id| self.get(id);
+        let mut read = HashMap::new();
+        crate::draw_order::tiers_in_turn(parts.into_iter().map(|part| {
+            match (part, contents_of(part, &find, &mut read, 0).areas) {
+                (_, false) => Painted::Strokes,
+                (Entity::BlockRef(_), true) => Painted::Both,
+                (_, true) => Painted::Area,
+            }
+        }))
+    }
+
     /// The geometry of a reference in the drawing: every entity of its
     /// definition, nested definitions included, placed where the reference
     /// puts it, each with the properties it is drawn with. A reference to
@@ -325,6 +355,29 @@ impl BlockTable {
         let mut out = Vec::new();
         self.flatten_into(reference, properties, 0, &mut out);
         out
+    }
+
+    /// What is painted for `entity`: itself, or the geometry of a reference
+    /// ([`Self::flatten`]), each part with its properties and the level of
+    /// the tier it lies in, 0 the uppermost
+    /// ([`crate::draw_order::levels_beneath`]). The screen and the page both
+    /// paint these.
+    pub fn painted_parts(
+        &self,
+        entity: &Entity,
+        properties: Properties,
+    ) -> Vec<(Entity, Properties, u8)> {
+        let Entity::BlockRef(reference) = entity else {
+            return vec![(entity.clone(), properties, 0)];
+        };
+        let parts = self.flatten(reference, properties);
+        let levels =
+            crate::draw_order::levels_beneath(parts.iter().map(|(part, _)| part.is_fill()));
+        parts
+            .into_iter()
+            .zip(levels)
+            .map(|((part, properties), level)| (part, properties, level))
+            .collect()
     }
 
     fn flatten_into(
@@ -360,6 +413,72 @@ impl BlockTable {
             }
         }
     }
+}
+
+/// What a definition paints, one object after another.
+#[derive(Clone, Copy, Default)]
+struct Contents {
+    areas: bool,
+    strokes: bool,
+    /// It holds a wipeout, or an area over a stroke.
+    covers: bool,
+}
+
+impl Contents {
+    fn then(self, next: Self) -> Self {
+        Self {
+            areas: self.areas || next.areas,
+            strokes: self.strokes || next.strokes,
+            covers: self.covers || next.covers || (self.strokes && next.areas),
+        }
+    }
+}
+
+/// What an entity is painted as, its definitions found by `find` and each
+/// read once: see [`BlockTable::painted`].
+pub(crate) fn painted_with<'b>(
+    find: impl Fn(BlockId) -> Option<&'b Block>,
+) -> impl FnMut(&Entity) -> Painted {
+    let mut read = HashMap::new();
+    move |entity| {
+        let contents = contents_of(entity, &find, &mut read, 0);
+        match entity {
+            Entity::BlockRef(_) if contents.covers => Painted::Both,
+            Entity::BlockRef(_) => Painted::Strokes,
+            _ if contents.areas => Painted::Area,
+            _ => Painted::Strokes,
+        }
+    }
+}
+
+/// What `entity` paints: itself, or what its definition holds, which is
+/// kept in `read`.
+fn contents_of<'b>(
+    entity: &Entity,
+    find: &impl Fn(BlockId) -> Option<&'b Block>,
+    read: &mut HashMap<BlockId, Contents>,
+    depth: usize,
+) -> Contents {
+    let Entity::BlockRef(reference) = entity else {
+        return Contents {
+            areas: entity.is_fill(),
+            strokes: !entity.is_fill(),
+            covers: matches!(entity, Entity::Wipeout(_)),
+        };
+    };
+    if let Some(known) = read.get(&reference.block) {
+        return *known;
+    }
+    let Some(block) = find(reference.block).filter(|_| depth <= MAX_DEPTH) else {
+        return Contents::default();
+    };
+    let whole = block
+        .entities
+        .iter()
+        .map(|record| contents_of(&record.entity, find, read, depth + 1))
+        .fold(Contents::default(), Contents::then);
+    read.insert(reference.block, whole);
+    whole
 }
 
 #[cfg(test)]

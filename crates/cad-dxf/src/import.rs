@@ -16,6 +16,7 @@ use std::collections::{HashMap, HashSet};
 
 use cad_core::tolerance::{LinearTolerance, ParametricTolerance};
 use cad_core::{Aabb, EntityId, LengthUnit, Point2, Vec2};
+use cad_document::draw_order::{Painted, tiers_of};
 use cad_document::{
     ArcEntity, AttributeDefinitionEntity, Axis, Block, BlockId, BlockReferenceEntity, BlockTable,
     CircleEntity, Color, Constraint, DimStyle, DimStyleId, DimensionEntity, Drawing, DrawingParts,
@@ -3223,8 +3224,9 @@ impl<'a> Reader<'a> {
         // Each space's entities by their sort key, read once; a space with
         // an entity that has no handle keeps the order of its records.
         // A drawing has a few spaces: they are found by looking.
-        // Each entry: a sort key, the entity, and whether it is an area.
-        type Sequence = Vec<(u64, EntityId, bool)>;
+        // Each entry: a sort key, the entity, and what it is painted as.
+        type Sequence = Vec<(u64, EntityId, Painted)>;
+        let mut painted_as = drawing.blocks().all_painted();
         let mut painted: Vec<(LayoutId, Sequence)> = Vec::new();
         let mut unkeyed: Vec<LayoutId> = Vec::new();
         for (id, record) in drawing.records() {
@@ -3247,20 +3249,21 @@ impl<'a> Reader<'a> {
                     painted.len() - 1
                 }
             };
-            painted[at].1.push((key, id, record.entity.is_fill()));
+            painted[at].1.push((key, id, painted_as(&record.entity)));
         }
+        drop(painted_as);
         let mut orders: Vec<(EntityId, i16)> = Vec::new();
         for (space, mut sequence) in painted {
             if unkeyed.contains(&space) {
                 continue;
             }
             // Most files paint in the order they list: nothing to sort.
-            if !sequence.is_sorted() {
-                sequence.sort_unstable();
+            if !sequence.is_sorted_by_key(|(key, id, _)| (*key, *id)) {
+                sequence.sort_unstable_by_key(|(key, id, _)| (*key, *id));
             }
-            let ids: Vec<(EntityId, bool)> =
-                sequence.iter().map(|(_, id, fill)| (*id, *fill)).collect();
-            let tiers = cad_document::draw_order::tiers_of(&ids);
+            let ids: Vec<(EntityId, Painted)> =
+                sequence.iter().map(|(_, id, kind)| (*id, *kind)).collect();
+            let tiers = tiers_of(&ids);
             orders.extend(
                 ids.into_iter()
                     .map(|(id, _)| id)

@@ -2123,12 +2123,12 @@ impl TransactionBuilder<'_> {
         source: EntityId,
         entity: impl Into<Entity>,
     ) -> Result<EntityId, TransactionError> {
-        let properties = self
+        let record = self
             .drawing
             .record(source)
-            .ok_or(TransactionError::UnknownEntity(source))?
-            .properties;
-        self.insert_from(source, entity, properties)
+            .ok_or(TransactionError::UnknownEntity(source))?;
+        let (space, properties, order) = (record.space, record.properties, record.order);
+        self.insert_ordered(space, entity.into(), properties, order)
     }
 
     /// Adds a new entity to `space` — the model, or a layout — with the
@@ -2153,23 +2153,51 @@ impl TransactionBuilder<'_> {
         Ok(self.insert_record(record.in_order(self.drawing.top_order())))
     }
 
-    /// Adds a new entity made from `source` — a part of it exploded — with
-    /// properties of its own, in `source`'s space and draw-order tier
-    /// (ADR-0032, #427), as [`Self::insert_like`] puts a copy. `source` is
-    /// read from the drawing as it was when the transaction began, so it
-    /// may be removed in it.
-    pub fn insert_from(
+    /// Takes objects apart (#632): each of `apart` is removed, and what it
+    /// comes apart into put in where it was, painted as the object was. The
+    /// parts lie in its draw-order tier, unless they need more than one —
+    /// an area over a stroke — when the tiers of its space make room.
+    pub fn take_apart(
         &mut self,
-        source: EntityId,
-        entity: impl Into<Entity>,
-        properties: Properties,
-    ) -> Result<EntityId, TransactionError> {
-        let record = self
-            .drawing
-            .record(source)
-            .ok_or(TransactionError::UnknownEntity(source))?;
-        let (space, order) = (record.space, record.order);
-        self.insert_ordered(space, entity.into(), properties, order)
+        apart: Vec<(EntityId, Vec<(Entity, Properties)>)>,
+    ) -> Result<(), TransactionError> {
+        let mut opened: BTreeMap<LayoutId, Vec<(EntityId, Vec<i16>)>> = BTreeMap::new();
+        for (id, parts) in &apart {
+            let record = self
+                .drawing
+                .record(*id)
+                .ok_or(TransactionError::UnknownEntity(*id))?;
+            // Only a definition has an order to keep: the parts of anything
+            // else are painted as the object is, in one tier.
+            let tiers = match &*record.entity {
+                Entity::BlockRef(_) => self.drawing.blocks.tiers(parts.iter().map(|(e, _)| e)),
+                _ => vec![0; parts.len()],
+            };
+            opened.entry(record.space).or_default().push((*id, tiers));
+        }
+        let mut tiers_of: HashMap<EntityId, Vec<i16>> = HashMap::new();
+        for (space, opened) in opened {
+            let all: Vec<(EntityId, i16)> = self
+                .drawing
+                .records()
+                .filter(|(_, record)| record.space == space)
+                .map(|(id, record)| (id, record.order))
+                .collect();
+            let placed = crate::draw_order::exploded(&all, &opened);
+            for (id, order) in placed.moved {
+                self.set_order(id, order)?;
+            }
+            tiers_of.extend(opened.into_iter().map(|(id, _)| id).zip(placed.parts));
+        }
+        for (id, parts) in apart {
+            let space = self.existing(id)?.space;
+            self.remove(id)?;
+            let tiers = tiers_of.remove(&id).unwrap_or_default();
+            for ((entity, properties), order) in parts.into_iter().zip(tiers) {
+                self.insert_ordered(space, entity, properties, order)?;
+            }
+        }
+        Ok(())
     }
 
     /// Adds a new entity to `space` with the given properties.
@@ -2207,12 +2235,23 @@ impl TransactionBuilder<'_> {
         &mut self,
         entity: impl Into<Entity>,
     ) -> Result<EntityId, TransactionError> {
+        self.insert_at(self.drawing.top_order().saturating_add(1), entity)
+    }
+
+    /// Adds a new entity in tier `order` of the drawing order, as a
+    /// reference goes where the objects it replaces were (#632). The
+    /// properties are those new objects take.
+    pub fn insert_at(
+        &mut self,
+        order: i16,
+        entity: impl Into<Entity>,
+    ) -> Result<EntityId, TransactionError> {
         let id = self.insert(entity)?;
         let Some(Change::Entity(EntityChange::Insert { record, .. })) = self.changes.last_mut()
         else {
             unreachable!("an insert was just recorded");
         };
-        record.order = self.drawing.top_order().saturating_add(1);
+        record.order = order;
         Ok(id)
     }
 
@@ -8336,8 +8375,7 @@ mod tests {
 
     #[test]
     fn an_exploded_part_takes_its_source_s_tier_and_its_own_properties() {
-        // #427: the source is removed in the same transaction, and read as
-        // it was when the transaction began.
+        // #427: a part is painted where what came apart was.
         let mut drawing = Drawing::new();
         let mut tx = drawing.transaction();
         let walls = tx.add_layer(Layer::named("walls")).unwrap();
@@ -8348,30 +8386,27 @@ mod tests {
         tx.set_order(back, -1).unwrap();
         tx.commit();
 
-        let mut tx = drawing.transaction();
-        tx.remove(back).unwrap();
-        let properties = Properties {
-            layer: walls,
-            ..Properties::default()
+        let part_on = |layer| {
+            let properties = Properties {
+                layer,
+                ..Properties::default()
+            };
+            vec![(back, vec![(line(0.0, 0.0, 5.0, 0.0).into(), properties)])]
         };
-        let part = tx
-            .insert_from(back, line(0.0, 0.0, 5.0, 0.0), properties)
-            .unwrap();
+        let nowhere = LayerId::from_raw(99);
         assert_eq!(
-            tx.insert_from(
-                back,
-                line(5.0, 0.0, 10.0, 0.0),
-                Properties {
-                    layer: LayerId::from_raw(99),
-                    ..Properties::default()
-                }
-            ),
-            Err(TransactionError::UnknownLayer(LayerId::from_raw(99)))
+            drawing.transaction().take_apart(part_on(nowhere)),
+            Err(TransactionError::UnknownLayer(nowhere))
         );
+        let mut tx = drawing.transaction();
+        tx.take_apart(part_on(walls)).unwrap();
         tx.commit();
-        let record = drawing.record(part).unwrap();
+        assert!(drawing.record(back).is_none());
+        let (_, record) = drawing
+            .records()
+            .find(|(_, record)| record.properties.layer == walls)
+            .expect("the part, with its own properties");
         assert_eq!(record.order, -1, "the source's tier, not the top");
-        assert_eq!(record.properties.layer, walls, "its own properties");
     }
 
     #[test]

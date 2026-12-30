@@ -11,7 +11,8 @@
 use std::collections::HashMap;
 
 use super::{TransactionBuilder, TransactionError};
-use crate::draw_order::stacked;
+use crate::block::painted_with;
+use crate::draw_order::{Painted, stacked};
 use crate::{
     Block, BlockId, DimStyleId, Drawing, Entity, EntityRecord, LayerId, Linetype, LinetypeId,
     MLeaderStyleId, Properties, TableRef, TextStyleId,
@@ -49,14 +50,19 @@ impl TransactionBuilder<'_> {
     /// Adds `records`, brought in, over what the drawing holds, in the order
     /// they had among them (ADR-0032, #568): the lowest of their tiers goes
     /// to the drawing's top one, where new objects go, and the rest above it.
-    /// A wipeout in the lowest would hide nothing there, so they start a tier
-    /// higher then, as one is made ([`Self::insert_on_top`]).
+    /// A wipeout in the lowest, or a block that covers (#632), would hide
+    /// nothing there, so they start a tier higher then, as one is made
+    /// ([`Self::insert_on_top`]).
     pub fn insert_brought(&mut self, records: Vec<EntityRecord>) -> Result<(), TransactionError> {
         let tiers: Vec<i16> = records.iter().map(|record| record.order).collect();
         let lowest = tiers.iter().min().copied();
+        let mut painted = painted_with(|id| self.block_now(id));
         let masks = records.iter().any(|record| {
-            Some(record.order) == lowest && matches!(&*record.entity, Entity::Wipeout(_))
+            Some(record.order) == lowest
+                && (matches!(&*record.entity, Entity::Wipeout(_))
+                    || painted(&record.entity) == Painted::Both)
         });
+        drop(painted);
         let top = self.drawing.top_order();
         let from = if masks { top.saturating_add(1) } else { top };
         for (record, tier) in records.into_iter().zip(stacked(&tiers, from)) {

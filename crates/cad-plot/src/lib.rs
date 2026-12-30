@@ -17,6 +17,7 @@
 //! uncompressed: a reader needs nothing beyond the basic operators, and a
 //! picture's bytes are in base 85 (`ASCII85Decode`).
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -423,6 +424,15 @@ struct Painter<'a> {
     pictures: Pictures,
 }
 
+/// What one level of a tier paints, first beneath: its fills, its
+/// pictures, its strokes.
+#[derive(Default)]
+struct Level {
+    fills: Vec<(Look, String)>,
+    shown: String,
+    strokes: Vec<(Look, String)>,
+}
+
 impl Painter<'_> {
     /// The entities `ids` at `placement`; `area`, in the space's units,
     /// is what the page shows of it, which a construction line is clipped
@@ -434,21 +444,17 @@ impl Painter<'_> {
         // the tier — a block's, a multileader note's — beneath every
         // picture of it, and those beneath every stroke (#412, ADR-0042).
         // Each part is walked once; what it fills, shows, and strokes are
-        // painted in three passes.
+        // painted in three passes — for each level of the tier that a
+        // reference's parts lie in (#632), the lowest first.
         for tier in ids.chunk_by(|a, b| tier_of(a) == tier_of(b)) {
-            let mut fills: Vec<(Look, String)> = Vec::new();
-            let mut shown = String::new();
-            let mut strokes: Vec<(Look, String)> = Vec::new();
+            let mut levels: BTreeMap<Reverse<u8>, Level> = BTreeMap::new();
             for id in tier {
                 let Some(entity) = drawing.entity(*id) else {
                     continue;
                 };
                 let properties = drawing.properties(*id).unwrap_or_default();
-                let parts: Vec<(Entity, Properties)> = match entity {
-                    Entity::BlockRef(reference) => drawing.blocks().flatten(reference, properties),
-                    other => vec![(other.clone(), properties)],
-                };
-                for (part, mut properties) in parts {
+                let parts = drawing.blocks().painted_parts(entity, properties);
+                for (part, mut properties, level) in parts {
                     // A viewport is a window, not a thing on the paper: what
                     // it shows is plotted, its frame is not.
                     if matches!(part, Entity::Viewport(_)) {
@@ -470,34 +476,39 @@ impl Painter<'_> {
                     if let Some(piece) = construction {
                         sink.segment(piece.start, piece.end, 0.0);
                     }
+                    let level = levels.entry(Reverse(level)).or_default();
                     // A picture the page cannot hold — missing — is its
                     // frame, as on screen.
                     for image in std::mem::take(&mut sink.images) {
                         match self.pictures.name(drawing, image.def) {
                             Some(name) => {
-                                shown.push_str(&self.pictures.paint(&placement, &image, name));
+                                level
+                                    .shown
+                                    .push_str(&self.pictures.paint(&placement, &image, name));
                             }
                             None => sink.outline(&image),
                         }
                     }
                     let (filled, stroked) = sink.take();
                     if !filled.is_empty() {
-                        fills.push((look.clone(), filled));
+                        level.fills.push((look.clone(), filled));
                     }
                     if !stroked.is_empty() {
-                        strokes.push((look, stroked));
+                        level.strokes.push((look, stroked));
                     }
                 }
             }
-            for (look, paths) in fills {
-                self.set_look(out, look);
-                out.push_str(&paths);
-            }
-            // A picture keeps the look: it is drawn inside `q` … `Q`.
-            out.push_str(&shown);
-            for (look, paths) in strokes {
-                self.set_look(out, look);
-                out.push_str(&paths);
+            for level in levels.into_values() {
+                for (look, paths) in level.fills {
+                    self.set_look(out, look);
+                    out.push_str(&paths);
+                }
+                // A picture keeps the look: it is drawn inside `q` … `Q`.
+                out.push_str(&level.shown);
+                for (look, paths) in level.strokes {
+                    self.set_look(out, look);
+                    out.push_str(&paths);
+                }
             }
         }
     }

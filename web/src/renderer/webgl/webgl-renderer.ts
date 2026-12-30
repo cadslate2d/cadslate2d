@@ -489,6 +489,7 @@ export class WebGlRenderer implements FrameSink {
         first,
         count,
         alpha,
+        this.#styleRows,
       );
     });
     gl.bindVertexArray(null);

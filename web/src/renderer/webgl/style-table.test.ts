@@ -9,6 +9,7 @@ import {
 } from "../../cad/engine";
 import {
   lineweightWidth,
+  orderDepth,
   STYLE_TABLE_WIDTH,
   STYLES_PER_ROW,
   styleTexels,
@@ -23,15 +24,16 @@ const LOOK: StyleLook = {
   devicePixelRatio: 1,
 };
 
-/** A style row: a colour, or the foreground, a weight, and a pattern. */
+/** A style row: a colour, or the foreground, a weight, a pattern, and a level. */
 function row(
   colour: [number, number, number] | "foreground",
   weight = STYLE_WEIGHT_DEFAULT,
   pattern = PATTERN_CONTINUOUS,
+  level = 0,
 ) {
   const [red, green, blue] = colour === "foreground" ? [9, 9, 9] : colour;
   const kind = colour === "foreground" ? STYLE_FOREGROUND : STYLE_RGB;
-  return [red, green, blue, kind, weight, pattern, 0, 0];
+  return [red, green, blue, kind, weight, pattern, level, 0];
 }
 
 /** The colour texel, the half width in device pixels, and the pattern of style `index`. */
@@ -132,5 +134,36 @@ describe("styleTexels: width", () => {
     expect(style(rows, 2).pattern).toBe(255);
     const off = { ...LOOK, lineweights: false, devicePixelRatio: 2 };
     expect(style(rows, 1, off).pattern).toBe(3);
+  });
+
+  // ADR-0032 §8: so does the level a block's part lies in (#632).
+  test("a row's level is the blue channel of its second texel", () => {
+    const rows = [row([255, 0, 0]), row("foreground", 50, 3, 63)];
+    expect(style(rows, 0).texels.data[6]).toBe(0);
+    expect(style(rows, 1).texels.data[8 + 6]).toBe(63);
+  });
+});
+
+describe("orderDepth", () => {
+  test("a level lies beneath its tier and over the tier below, inside the clip volume", () => {
+    const rows = new Uint8Array(
+      [row("foreground"), row("foreground", 25, 0, 1), row("foreground", 25, 0, 63)].flat(),
+    );
+    const word = (tier: number, style: number) => ((tier & 0xffff) << 16) | style;
+    // Nearer is less; the tiers and styles from the top down.
+    const depths = [
+      [32767, 0],
+      [1, 0],
+      [1, 1],
+      [1, 2],
+      [0, 0],
+      [0, 2],
+      [-1, 0],
+      [-32768, 2],
+    ].map(([tier = 0, style = 0]) => orderDepth(word(tier, style), rows));
+    expect(depths).toEqual([...depths].sort((a, b) => a - b));
+    expect(new Set(depths).size).toBe(depths.length);
+    expect(depths[4]).toBeCloseTo(0, 12);
+    expect(Math.max(...depths.map(Math.abs))).toBeLessThan(1);
   });
 });

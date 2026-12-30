@@ -15,6 +15,7 @@ cad-commands.workspace = true
 cad-render.workspace = true
 
 [dev-dependencies]
+cad-commands = { workspace = true, features = ["testing"] }
 proptest.workspace = true
 
 [lints]

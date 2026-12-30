@@ -1185,9 +1185,33 @@ fn the_page_is_painted_in_the_drawing_order_and_a_wipeout_masks_in_white() {
     }
 }
 
+/// #632 (ADR-0032 §8): a wipeout made into a block with the line beneath it
+/// still hides it on paper: the line, then the mask, then its frame.
+#[test]
+fn a_wipeout_in_a_block_masks_the_line_before_it() {
+    let mut h = cad_commands::testing::Harness::new();
+    h.enter_all(&["COLOR", "red", "LINE", "0,5", "10,5", ""]);
+    h.enter_all(&["COLOR", "blue", "WIPEOUT", "2,0", "8,0", "8,10", "2,10", ""]);
+    // The red line, the mask, and the last stroke, the frame's.
+    let placed = |h: &cad_commands::testing::Harness| {
+        let content = content_of(&plot_pdf(h.session.drawing(), &settings())).to_owned();
+        let red = content.rfind("1 0 0 RG").expect("the line's colour");
+        let mask = content.find("q 1 1 1 rg").expect("a mask");
+        [red, mask, content.rfind("S\n").expect("the frame")]
+    };
+    assert!(placed(&h).is_sorted(), "as objects");
+    h.enter_all(&["BLOCK", "W", "0,0", "ALL", ""]);
+    assert_eq!(h.ids().len(), 1, "{:?}", h.log());
+    assert!(placed(&h).is_sorted(), "as a block");
+    h.enter_all(&["EXPLODE", "ALL", ""]);
+    assert_eq!(h.ids().len(), 2, "{:?}", h.log());
+    assert!(placed(&h).is_sorted(), "taken apart");
+}
+
 /// #412 (ADR-0032): within a tier every fill lies beneath every stroke on
 /// paper as on screen — the fills inside a block, a nested block, or a
-/// multileader's block note too, whichever comes first in the definition.
+/// multileader's block note too — but that a definition is painted in its
+/// own order: its fill after its line is over that line (#632).
 #[test]
 fn a_tiers_fills_are_painted_beneath_its_strokes_whatever_holds_them() {
     use cad_document::{MLeaderContent, MLeaderEntity};
@@ -1214,26 +1238,28 @@ fn a_tiers_fills_are_painted_beneath_its_strokes_whatever_holds_them() {
         (fill, line)
     };
 
-    // A block: its line, then its fill, defined after it.
-    let mut drawing = Drawing::new();
-    let mut tx = drawing.transaction();
-    let filled = tx
-        .define_block(Block::new(
-            "Filled",
-            Point2::ORIGIN,
-            vec![
-                EntityRecord::new(line(0.0, 5.0, 10.0, 5.0), blue),
-                EntityRecord::new(square(0.0), red),
-            ],
-        ))
-        .unwrap();
-    tx.insert(BlockReferenceEntity::new(filled, Point2::ORIGIN, 1.0, 0.0))
-        .unwrap();
-    tx.commit();
-    let (fill, line_at) = order(&drawing);
-    assert!(fill < line_at, "the fill is painted over the line");
+    // A block of a line and a fill: whichever is defined last is over.
+    for fill_first in [true, false] {
+        let mut parts = vec![
+            EntityRecord::new(square(0.0), red),
+            EntityRecord::new(line(0.0, 5.0, 10.0, 5.0), blue),
+        ];
+        if !fill_first {
+            parts.reverse();
+        }
+        let mut drawing = Drawing::new();
+        let mut tx = drawing.transaction();
+        let filled = tx
+            .define_block(Block::new("Filled", Point2::ORIGIN, parts))
+            .unwrap();
+        tx.insert(BlockReferenceEntity::new(filled, Point2::ORIGIN, 1.0, 0.0))
+            .unwrap();
+        tx.commit();
+        let (fill, line_at) = order(&drawing);
+        assert_eq!(fill < line_at, fill_first, "in the definition's order");
+    }
 
-    // Nested: the same block inside another, after a line of its own.
+    // Nested: a filled block inside another, before a line of its own.
     let mut drawing = Drawing::new();
     let mut tx = drawing.transaction();
     let inner = tx
@@ -1248,11 +1274,11 @@ fn a_tiers_fills_are_painted_beneath_its_strokes_whatever_holds_them() {
             "Outer",
             Point2::ORIGIN,
             vec![
-                EntityRecord::new(line(0.0, 5.0, 10.0, 5.0), blue),
                 EntityRecord::new(
                     BlockReferenceEntity::new(inner, Point2::ORIGIN, 1.0, 0.0),
                     Properties::default(),
                 ),
+                EntityRecord::new(line(0.0, 5.0, 10.0, 5.0), blue),
             ],
         ))
         .unwrap();

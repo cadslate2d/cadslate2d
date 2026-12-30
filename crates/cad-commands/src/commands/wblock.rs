@@ -129,8 +129,20 @@ impl Command for WBlockCommand {
                     .and_then(|id| ctx.drawing.blocks().get(id))
                     .cloned();
                 match found {
+                    // A definition's order is a drawing's tiers (#632).
                     Some(block) => State::Name {
-                        records: about(block.entities.iter().cloned(), block.base),
+                        records: about(
+                            block
+                                .entities
+                                .iter()
+                                .zip(
+                                    ctx.drawing
+                                        .blocks()
+                                        .tiers(block.entities.iter().map(|r| &*r.entity)),
+                                )
+                                .map(|(record, tier)| record.in_order(tier)),
+                            block.base,
+                        ),
                         unit: ctx.drawing.unit(),
                         default: block.name.clone(),
                     },

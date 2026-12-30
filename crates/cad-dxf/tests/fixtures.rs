@@ -3398,6 +3398,58 @@ fn the_drawing_order_and_a_wipeout_from_another_writer_round_trip() {
     assert!(!text.contains("WIPEOUT"));
 }
 
+/// #632: a reference that covers — a wipeout over a line in its definition —
+/// is read into a tier over what the file has before it, as a wipeout is,
+/// and what follows lies over it in that tier; a reference that hides
+/// nothing stays with the lines. The definition's order comes back.
+#[test]
+fn a_reference_that_covers_is_read_over_what_is_before_it() {
+    use cad_document::{Block, BlockReferenceEntity, EntityRecord, WipeoutEntity};
+    let p = Point2::new;
+    let line = |y: f64| Entity::from(LineEntity::new(p(0.0, y), p(50.0, y)));
+    let mask = WipeoutEntity::new(vec![p(2.0, 0.0), p(8.0, 0.0), p(8.0, 9.0)]).unwrap();
+    let of = |parts: Vec<Entity>| -> Vec<EntityRecord> {
+        let on = cad_document::Properties::default();
+        parts
+            .into_iter()
+            .map(|e| EntityRecord::new(e, on))
+            .collect()
+    };
+    let mut drawing = Drawing::new();
+    let mut tx = drawing.transaction();
+    let tag = Block::new("TAG", Point2::ORIGIN, of(vec![line(5.0), mask.into()]));
+    let tag = tx.define_block(tag).unwrap();
+    let plain = Block::new("PLAIN", Point2::ORIGIN, of(vec![line(5.0)]));
+    let plain = tx.define_block(plain).unwrap();
+    // Nested, the wipeout still covers.
+    let nested = BlockReferenceEntity::new(tag, Point2::ORIGIN, 1.0, 0.0);
+    let outer = Block::new("OUTER", Point2::ORIGIN, of(vec![nested.into()]));
+    let outer = tx.define_block(outer).unwrap();
+    tx.insert(line(1.0)).unwrap();
+    for block in [plain, tag, outer] {
+        tx.insert(BlockReferenceEntity::new(block, p(20.0, 0.0), 1.0, 0.0))
+            .unwrap();
+    }
+    tx.insert(line(2.0)).unwrap();
+    tx.commit();
+
+    let text = export(&drawing);
+    let back = import_back(&text);
+    let orders: Vec<i16> = back.records().map(|(_, record)| record.order).collect();
+    assert_eq!(
+        orders,
+        [0, 0, 1, 2, 2],
+        "the line, PLAIN, TAG, OUTER, a line"
+    );
+    let tag = back
+        .blocks()
+        .get(back.blocks().find("TAG").unwrap())
+        .unwrap();
+    let kinds: Vec<_> = tag.entities.iter().map(|r| r.entity.kind_name()).collect();
+    assert_eq!(kinds, ["line", "wipeout"]);
+    assert_eq!(export(&back), text, "export → import → export");
+}
+
 /// The kinds of a drawing's entities, in the order they are painted.
 fn painted(drawing: &Drawing) -> Vec<&'static str> {
     let mut keys: Vec<_> = drawing

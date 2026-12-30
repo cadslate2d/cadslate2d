@@ -355,6 +355,107 @@ fn a_paste_keeps_an_order_given_with_draworder() {
     assert_eq!(orders(&h)[3..], [2, 1]);
 }
 
+/// The definition of `name`: each object's kind, in its order.
+fn defined(h: &Harness, name: &str) -> Vec<&'static str> {
+    let blocks = h.session.drawing().blocks();
+    let block = blocks.get(blocks.find(name).unwrap()).unwrap();
+    block
+        .entities
+        .iter()
+        .map(|r| r.entity.kind_name())
+        .collect()
+}
+
+/// #632: BLOCK keeps the order its objects were painted in, whatever their
+/// IDs, and its reference goes where the topmost was; EXPLODE gives each
+/// part a tier that keeps it, moving what is over them up to make room.
+#[test]
+fn block_and_explode_keep_the_order_of_the_objects() {
+    let mut h = masked_line();
+    h.enter_all(&["TEXT", "7,4", "2", "0", "D"]);
+    // A line made last and sent to the back; a line over it all.
+    h.enter_all(&["L", "0,7", "20,7", ""]);
+    let back = *h.ids().last().unwrap();
+    h.click_world(p(2.0, 7.0));
+    h.enter_all(&["DRAWORDER", "B"]);
+    assert_eq!(orders(&h), [0, 1, 1, -1]);
+    h.enter_all(&["BLOCK", "TAG", "0,0", "ALL", ""]);
+    assert_eq!(defined(&h, "tag"), ["line", "line", "wipeout", "text"]);
+    let block = h.session.drawing().blocks().find("tag").unwrap();
+    let first = h.session.drawing().blocks().get(block).unwrap().entities[0].clone();
+    assert!(
+        matches!(&*first.entity, Entity::Line(line) if line.start == p(0.0, 7.0)),
+        "the line at the back first, though made last ({back:?})"
+    );
+    assert_eq!(orders(&h), [1], "where the topmost was");
+    h.enter_all(&["L", "0,2", "20,2", ""]);
+    assert_eq!(orders(&h), [1, 1]);
+
+    h.click_world(p(0.5, 5.0));
+    assert_eq!(h.session.selection().len(), 1);
+    h.enter("EXPLODE");
+    assert!(
+        said(&h, "1 block reference exploded into 4 objects."),
+        "{:?}",
+        h.log()
+    );
+    // The line over the block moved up with the wipeout's tier.
+    assert_eq!(orders(&h), [2, 1, 1, 2, 2]);
+    h.undo();
+    assert_eq!(orders(&h), [1, 1], "one undo");
+}
+
+/// #632: a block that hides what is beneath it is placed over everything, as
+/// a wipeout is made; any other in the top tier. So is one pasted alone.
+#[test]
+fn a_block_that_covers_goes_over_everything() {
+    let mut h = masked_line();
+    h.enter_all(&["BLOCK", "TAG", "0,0", "ALL", ""]);
+    h.enter_all(&["ERASE", "ALL", "", "L", "0,5", "200,5", ""]);
+    assert_eq!(orders(&h), [0], "a wall");
+    h.enter_all(&["INSERT", "TAG", "50,0", "", ""]);
+    assert_eq!(orders(&h), [0, 1]);
+    h.click_world(p(55.0, 2.0));
+    assert_eq!(h.session.selection().len(), 1);
+    h.enter_all(&["CUTCLIP", "PASTECLIP", "100,0"]);
+    assert_eq!(orders(&h), [0, 1]);
+
+    h.enter_all(&["L", "0,50", "20,50", ""]);
+    let line = *h.ids().last().unwrap();
+    h.click_world(p(10.0, 50.0));
+    h.enter_all(&["BLOCK", "PLAIN", "0,50"]);
+    assert!(!h.ids().contains(&line), "{:?}", h.log());
+    h.enter_all(&["INSERT", "PLAIN", "50,80", "", ""]);
+    assert_eq!(orders(&h), [0, 1, 1, 1], "nothing to hide: in the top tier");
+}
+
+/// #632: a file inserted as a block, and a block written out as a file, are
+/// painted as they were.
+#[test]
+fn a_block_keeps_its_order_from_a_file_and_to_one() {
+    let mut source = masked_line();
+    // The line made after the wipeout, and sent beneath it.
+    source.enter_all(&["L", "0,7", "20,7", ""]);
+    source.click_world(p(2.0, 7.0));
+    source.enter_all(&["DRAWORDER", "B"]);
+    assert_eq!(orders(&source), [0, 1, -1]);
+
+    let mut h = Harness::new();
+    h.enter_all(&["INSERT", "~"]);
+    h.session
+        .insert_drawing(source.session.drawing().clone(), "tag.dxf", vec![]);
+    h.enter_all(&["0,0", "", ""]);
+    assert_eq!(defined(&h, "tag"), ["line", "line", "wipeout"]);
+
+    h.enter_all(&["WBLOCK", "TAG", ""]);
+    let (_, file) = h.session.take_block_file().expect("a file to write");
+    let written: Vec<(i16, bool)> = file
+        .records()
+        .map(|(_, record)| (record.order, record.entity.is_fill()))
+        .collect();
+    assert_eq!(written, [(0, false), (0, false), (1, true)]);
+}
+
 /// #568: a wipeout cut and pasted by itself still hides what it is put on:
 /// it goes over the top tier, as one newly made does.
 #[test]
