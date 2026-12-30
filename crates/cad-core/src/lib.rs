@@ -9,6 +9,7 @@
 mod aabb;
 mod id;
 pub mod iso;
+pub mod names;
 mod point;
 pub mod tolerance;
 mod units;

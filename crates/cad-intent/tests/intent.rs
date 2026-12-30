@@ -460,7 +460,11 @@ fn what_is_refused_says_where_and_why() {
         "targets",
         Reason::TooFew(1),
     );
-    invalid(r#"{"op": "layer", "name": "A/B"}"#, "name", Reason::BadName);
+    invalid(
+        r#"{"op": "layer", "name": "A/B"}"#,
+        "name",
+        Reason::NotInName('/'),
+    );
     // A tangent circle: a radius, or a third object — one of them.
     invalid(
         r#"{"op": "tangent_circle", "first": {"id": 1}, "second": {"id": 2}}"#,
@@ -837,4 +841,75 @@ fn an_underlay_is_laid_after_everything_else() {
     );
     assert_eq!(answers(&compiled[3].steps), ["select:made", "50"]);
     assert_eq!(answers(&compiled[4].steps), ["select:made", "Back"]);
+}
+
+/// #613: a layer called `WALLS, EXTERIOR` was made as two. Every name of a
+/// table's row is held to every character the document refuses, one list,
+/// before anything runs, and the refusal says which.
+#[test]
+fn a_rows_name_holds_no_character_the_document_refuses() {
+    let fields = [
+        (r#"{"op": "layer", "name": NAME, "current": true}"#, "name"),
+        (
+            r#"{"op": "layer", "name": "A", "linetype": NAME}"#,
+            "linetype",
+        ),
+        (
+            r#"{"op": "set_properties", "targets": [1], "layer": NAME}"#,
+            "layer",
+        ),
+        (
+            r#"{"op": "set_properties", "targets": [1], "linetype": NAME}"#,
+            "linetype",
+        ),
+        (
+            r#"{"op": "walls", "walls": [{"from": [0, 0], "to": [5000, 0], "thickness": 200}], "door_layer": NAME}"#,
+            "door_layer",
+        ),
+        (
+            r#"{"op": "walls", "walls": [{"from": [0, 0], "to": [5000, 0], "thickness": 200}], "window_layer": NAME}"#,
+            "window_layer",
+        ),
+        (r#"{"op": "elevation", "plan": NAME}"#, "plan"),
+        (
+            r#"{"op": "building_section", "plan": NAME, "from": [0, 0], "to": [1, 0]}"#,
+            "plan",
+        ),
+    ];
+    for (operation, field) in fields {
+        let named = |name: &str| {
+            let name = serde_json::to_string(name).unwrap();
+            parse(&format!(
+                r#"{{"version": {VERSION}, "operations": [{}]}}"#,
+                operation.replace("NAME", &name)
+            ))
+        };
+        assert!(named("WALLS EXTERIOR").is_ok(), "{operation}");
+        for c in cad_core::names::FORBIDDEN {
+            match named(&format!("WALLS{c} EXTERIOR")) {
+                Err(IntentError::Invalid {
+                    field: at, reason, ..
+                }) => {
+                    assert_eq!(
+                        (at, &reason),
+                        (field, &Reason::NotInName(*c)),
+                        "{operation}"
+                    );
+                    assert_eq!(
+                        reason.to_string(),
+                        format!("holds \"{c}\", which a name cannot")
+                    );
+                }
+                other => panic!("{operation} with {c}: {other:?}"),
+            }
+        }
+    }
+    // A room is not a row of a table: its name may have a comma.
+    let brief = r#"{"op": "floor_plan", "brief": {"terrain": {"width": 10, "depth": 20}, "rooms": [{"name": "living, dining", "area": 20}]}}"#;
+    assert!(
+        parse(&format!(
+            r#"{{"version": {VERSION}, "operations": [{brief}]}}"#
+        ))
+        .is_ok()
+    );
 }

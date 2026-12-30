@@ -5,13 +5,7 @@
 //! line can take unambiguously: `,` separates names, `*` and `?` are
 //! wildcards. Two names that differ only in case are the same name.
 
-/// The longest name a row may have, in characters.
-pub const MAX_NAME: usize = 255;
-
-/// Characters a name may not contain.
-pub const FORBIDDEN: &[char] = &[
-    '<', '>', '/', '\\', '"', ':', ';', '?', '*', '|', '=', ',', '`',
-];
+pub use cad_core::names::{FORBIDDEN, MAX_NAME};
 
 /// Whether `name` can be a row's name.
 pub fn check_name(name: &str) -> Result<(), NameError> {
