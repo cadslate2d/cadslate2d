@@ -2,7 +2,7 @@
 //! paper — picked, snapped to, gripped, moved, summarised — and refused
 //! anywhere but on a layout's paper.
 
-use cad_core::Point2;
+use cad_core::{LengthUnit, Point2};
 use cad_document::{Drawing, Entity, Layout, LayoutId, TransactionError, ViewportEntity};
 
 use crate::Dirty;
@@ -113,7 +113,7 @@ fn a_viewport_is_picked_by_its_frame_snapped_at_its_corners_and_summarised() {
             ("Width".to_owned(), "200.0000".to_owned()),
             ("Height".to_owned(), "100.0000".to_owned()),
             ("View centre".to_owned(), "500.0000, 250.0000".to_owned()),
-            ("Scale".to_owned(), "1:5.0000".to_owned()),
+            ("Scale".to_owned(), "1:5".to_owned()),
             ("On".to_owned(), "yes".to_owned()),
         ]
     );
@@ -207,4 +207,74 @@ fn a_viewport_cannot_be_put_in_the_model_nor_in_a_block() {
         last(&h)
     );
     assert_eq!(viewports(&h, sheet).len(), 1);
+}
+
+/// The scale LIST says of the one viewport there is on the current layout,
+/// which the panel says too.
+fn scale_said(h: &mut Harness) -> String {
+    h.enter_all(&["LIST", "ALL", ""]);
+    let listed = h
+        .log()
+        .iter()
+        .rev()
+        .find_map(|line| line.strip_prefix("  Scale: "))
+        .expect("a scale listed")
+        .to_owned();
+    h.enter_all(&["SELECT", "ALL", ""]);
+    let summary = h.session.selection_summary();
+    assert_eq!(summary.headline(), "1 viewport");
+    let shown = summary.geometry.iter().find(|(label, _)| label == "Scale");
+    assert_eq!(shown.map(|(_, value)| value), Some(&listed));
+    h.escape();
+    listed
+}
+
+/// A sheet at 1:50 is seen through a viewport that says 1:50, whatever the
+/// drawing's unit: the viewport's number is of paper to a drawing unit.
+#[test]
+fn a_viewport_says_the_scale_of_its_sheet_in_any_unit() {
+    for unit in ["Unitless", "MM", "CM", "M", "IN", "FT"] {
+        for (ratio, said) in [("50", "1:50"), ("1", "1:1"), ("0.5", "2:1")] {
+            let mut h = Harness::new();
+            h.enter_all(&["UNITS", unit]);
+            h.enter_all(&["TITLEBLOCK", "A3", "L", ratio, "House", "H02"]);
+            h.enter_all(&["", "", "", "", "", "SHEETLAYOUT"]);
+            h.enter_all(&["LAYOUT", "S", "H02"]);
+            assert_eq!(scale_said(&mut h), said, "{unit}");
+        }
+    }
+}
+
+/// Paper in inches has a unit of its own, and MVIEW says the scale LIST
+/// does: a hundred of the model's units across four of the paper's.
+#[test]
+fn a_viewport_says_its_scale_on_paper_in_either_unit() {
+    for (unit, on_millimetres, on_inches) in [
+        (None, "1:25", "1.016:1"),
+        (Some(LengthUnit::Millimetres), "1:25", "1.016:1"),
+        (Some(LengthUnit::Metres), "1:25000", "1:984.252"),
+        (Some(LengthUnit::Inches), "1:635", "1:25"),
+    ] {
+        for (paper, said) in [("1", on_millimetres), ("0", on_inches)] {
+            let mut drawing = Drawing::new().with_unit(unit);
+            let mut tx = drawing.transaction();
+            let sheet = tx
+                .add_layout(Layout {
+                    kept: vec![(72, paper.to_owned())],
+                    ..Layout::named("Sheet")
+                })
+                .unwrap();
+            tx.commit();
+            let mut h = Harness::with_drawing(drawing);
+            h.enter_all(&["REC", "0,0", "100,100"]);
+            h.session.set_space(sheet);
+            h.enter_all(&["MVIEW", "1,1", "5,5"]);
+            assert_eq!(
+                last(&h),
+                format!("Viewport at {said} of the model."),
+                "{unit:?}"
+            );
+            assert_eq!(scale_said(&mut h), said, "{unit:?}");
+        }
+    }
 }
