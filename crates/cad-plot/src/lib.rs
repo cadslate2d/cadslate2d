@@ -26,7 +26,7 @@ use cad_core::tolerance::LinearTolerance;
 use cad_core::{Aabb, EntityId, LengthUnit, Point2, Vec2};
 use cad_document::{
     Drawing, Entity, HatchEntity, ImageDef, ImageDefId, ImageFormat, Layout, LayoutArea, LayoutId,
-    Linetype, LinetypeId, Paint, Properties, ViewportEntity, Weight, WipeoutEntity, draw_order,
+    Linetype, LinetypeId, Paint, Properties, ViewportEntity, Weight, WipeoutEntity,
 };
 use cad_geometry::{Arc, Primitive};
 use cad_render::{GeometrySink, ImageQuad, drawn_continuous, viewports_shown, walk_entity};
@@ -384,21 +384,15 @@ fn content(
     (out, painter.pictures)
 }
 
-/// The entities in the order they are painted, first beneath: the
-/// drawing order, as the screen draws it (#226).
+/// The entities a tier of the drawing order at a time, the lowest first, and
+/// by ID within one, as the screen draws them (#226): [`Painter::space`]
+/// paints a tier's areas, whatever holds them, and then its strokes.
 fn painted(drawing: &Drawing, ids: impl Iterator<Item = EntityId>) -> Vec<EntityId> {
     let mut ids: Vec<_> = ids
-        .filter_map(|id| {
-            let record = drawing.record(id)?;
-            Some(draw_order::paint_key(
-                id,
-                record.order,
-                record.entity.is_fill(),
-            ))
-        })
+        .filter_map(|id| Some((drawing.record(id)?.order, id)))
         .collect();
     ids.sort_unstable();
-    ids.into_iter().map(|(_, _, id)| id).collect()
+    ids.into_iter().map(|(_, id)| id).collect()
 }
 
 /// `re W n`: everything after is clipped to the rectangle, in points.

@@ -25,23 +25,26 @@ use cad_core::EntityId;
 /// the same ones.
 pub const LEVELS_PER_TIER: usize = 64;
 
-/// What an object is painted as, for the tier it needs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// What an object is painted as, for the tier it needs, first beneath.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Painted {
     /// An area alone: beneath every stroke of its tier.
     Area,
-    /// Strokes, or a block's areas beneath its strokes.
-    Strokes,
     /// A reference to a block that covers what is beneath it
     /// ([`crate::BlockTable::painted`]): an area to what it is painted
-    /// over, and strokes to what is painted over it.
+    /// over, and strokes to what is painted over it. Its own strokes lie
+    /// over the areas of its tier, so it comes after them, and beneath
+    /// every other stroke.
     Both,
+    /// Strokes, or a block's areas beneath its strokes.
+    Strokes,
 }
 
 /// Where an object is painted: sorting by this is painting in the drawing
-/// order, first beneath.
-pub fn paint_key(id: EntityId, order: i16, fill: bool) -> (i16, bool, EntityId) {
-    (order, !fill, id)
+/// order, first beneath, one whole object after another. It agrees with
+/// [`tiers_of`], which reads the sequence back.
+pub fn paint_key(id: EntityId, order: i16, painted: Painted) -> (i16, Painted, EntityId) {
+    (order, painted, id)
 }
 
 /// The tiers that paint objects in the sequence given — each an ID and
@@ -469,8 +472,6 @@ mod tests {
     }
 
     proptest! {
-        /// Whatever sequence a file keeps, the tiers paint it back in that
-        /// sequence.
         /// #632: whatever a definition's order, an area lies over every
         /// stroke before it, and nothing under what comes before it.
         #[test]
@@ -491,6 +492,8 @@ mod tests {
             prop_assert!(levels.last().is_none_or(|last| *last == 0));
         }
 
+        /// Whatever sequence a file keeps, the tiers paint it back in that
+        /// sequence.
         #[test]
         fn tiers_paint_any_sequence_as_it_was(
             kinds in prop::collection::vec(
@@ -516,7 +519,7 @@ mod tests {
             let mut again: Vec<(EntityId, Painted)> = painted.clone();
             let tier_of: std::collections::HashMap<EntityId, i16> =
                 painted.iter().zip(&tiers).map(|((id, _), tier)| (*id, *tier)).collect();
-            again.sort_by_key(|(id, kind)| paint_key(*id, tier_of[id], *kind == Painted::Area));
+            again.sort_by_key(|(id, kind)| paint_key(*id, tier_of[id], *kind));
             prop_assert_eq!(again, painted);
         }
     }

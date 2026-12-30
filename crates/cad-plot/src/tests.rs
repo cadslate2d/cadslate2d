@@ -1208,6 +1208,19 @@ fn a_wipeout_in_a_block_masks_the_line_before_it() {
     assert!(placed(&h).is_sorted(), "taken apart");
 }
 
+/// A solid hatch made after a block with a mask, in its tier, is over the
+/// mask on paper as on screen: a tier's areas are painted by ID (#632).
+#[test]
+fn a_hatch_after_a_block_that_masks_is_painted_over_its_mask() {
+    let mut h = cad_commands::testing::Harness::new();
+    h.enter_all(&["WIPEOUT", "0,0", "20,0", "20,20", "0,20", ""]);
+    h.enter_all(&["BLOCK", "W", "0,0", "ALL", ""]);
+    h.enter_all(&["CIRCLE", "10,10", "5", "HATCH", "10,10"]);
+    let content = content_of(&plot_pdf(h.session.drawing(), &settings())).to_owned();
+    let mask = content.find("q 1 1 1 rg").expect("a mask");
+    assert!(mask < content.find("f*\n").expect("the hatch"), "{content}");
+}
+
 /// #412 (ADR-0032): within a tier every fill lies beneath every stroke on
 /// paper as on screen — the fills inside a block, a nested block, or a
 /// multileader's block note too — but that a definition is painted in its

@@ -327,20 +327,28 @@ impl BlockTable {
         painted_with(|id| self.get(id))
     }
 
+    /// What each object is painted as in a definition, where nothing but
+    /// the order says what is over what: a nested block holding any area
+    /// is painted over what is before it, whether or not it covers in the
+    /// drawing. Each definition is read once.
+    pub fn all_painted_in_a_definition(&self) -> impl FnMut(&Entity) -> Painted + '_ {
+        let mut read = HashMap::new();
+        move |entity| {
+            let contents = contents_of(entity, &|id| self.get(id), &mut read, 0);
+            match entity {
+                _ if !contents.areas => Painted::Strokes,
+                Entity::BlockRef(_) => Painted::Both,
+                _ => Painted::Area,
+            }
+        }
+    }
+
     /// The tiers, from 0 up, that paint `parts` — a definition's objects,
     /// or those a reference comes apart into — in the order given, as
-    /// objects of a drawing. A nested block holding any area counts as one
-    /// here, for in the definition it is painted over what is before it.
+    /// objects of a drawing.
     pub fn tiers<'e>(&self, parts: impl IntoIterator<Item = &'e Entity>) -> Vec<i16> {
-        let find = |id| self.get(id);
-        let mut read = HashMap::new();
-        crate::draw_order::tiers_in_turn(parts.into_iter().map(|part| {
-            match (part, contents_of(part, &find, &mut read, 0).areas) {
-                (_, false) => Painted::Strokes,
-                (Entity::BlockRef(_), true) => Painted::Both,
-                (_, true) => Painted::Area,
-            }
-        }))
+        let painted = self.all_painted_in_a_definition();
+        crate::draw_order::tiers_in_turn(parts.into_iter().map(painted))
     }
 
     /// The geometry of a reference in the drawing: every entity of its

@@ -12,7 +12,7 @@
 use cad_core::{EntityId, Point2};
 use cad_document::draw_order::{Painted, paint_key};
 use cad_document::{
-    AttributeDefinitionEntity, Block, BlockId, BlockReferenceEntity, Entity, EntityRecord,
+    AttributeDefinitionEntity, Block, BlockId, BlockReferenceEntity, Drawing, Entity, EntityRecord,
     ExplodeError, Properties, TransactionError, check_name,
 };
 use cad_input::{ExpectedInput, InputKind, Keyword};
@@ -53,13 +53,18 @@ fn explain(ctx: &CommandContext<'_>, name: &str, error: TransactionError) -> Str
     }
 }
 
-/// Records as a definition holds them: in the order the drawing paints
-/// them, which is what the definition's order says (ADR-0032).
-fn as_painted<'d>(
-    records: impl Iterator<Item = (EntityId, &'d EntityRecord)>,
-) -> Vec<EntityRecord> {
-    let mut records: Vec<(EntityId, &EntityRecord)> = records.collect();
-    records.sort_by_key(|(id, record)| paint_key(*id, record.order, record.entity.is_fill()));
+/// The records of `ids` as a definition holds them: in the order `drawing`
+/// paints them, which is what the definition's order says (ADR-0032).
+fn as_painted(drawing: &Drawing, ids: impl Iterator<Item = EntityId>) -> Vec<EntityRecord> {
+    let mut painted = drawing.blocks().all_painted_in_a_definition();
+    let mut records: Vec<_> = ids
+        .filter_map(|id| {
+            let record = drawing.record(id)?;
+            let painted = painted(&record.entity);
+            Some((paint_key(id, record.order, painted), record))
+        })
+        .collect();
+    records.sort_unstable_by_key(|(key, _)| *key);
     records
         .into_iter()
         .map(|(_, record)| EntityRecord::new(Entity::clone(&record.entity), record.properties))
@@ -154,10 +159,7 @@ impl BlockCommand {
         };
         // In the order they are painted, which a definition keeps; the
         // reference goes where the topmost of them was (#632).
-        let records = as_painted(
-            ids.iter()
-                .filter_map(|id| Some((*id, ctx.drawing.record(*id)?))),
-        );
+        let records = as_painted(ctx.drawing, ids.iter().copied());
         let order = ids
             .iter()
             .filter_map(|id| Some(ctx.drawing.record(*id)?.order))
@@ -353,9 +355,11 @@ impl InsertCommand {
         // Its construction lines are not brought: a block cannot hold
         // them (#415).
         let (records, left): (Vec<EntityRecord>, Vec<EntityRecord>) = as_painted(
+            source,
             source
                 .records()
-                .filter(|(_, record)| record.space == cad_document::LayoutId::MODEL),
+                .filter(|(_, record)| record.space == cad_document::LayoutId::MODEL)
+                .map(|(id, _)| id),
         )
         .into_iter()
         .partition(|record| !record.entity.is_unbounded());

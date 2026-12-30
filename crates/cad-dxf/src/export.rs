@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 use cad_core::{Aabb, EntityId, LengthUnit, Point2, Vec2};
+use cad_document::draw_order::{Painted, paint_key};
 use cad_document::{
     ArcEntity, AttributeDefinitionEntity, Axis, BlockId, BlockReferenceEntity, BlockTable,
     CircleEntity, Color, Constraint, DimStyle, DimStyleId, DimensionEntity, Drawing,
@@ -23,7 +24,7 @@ use cad_document::{
     LayoutPlot, LayoutTable, LeaderEntity, LineEntity, Linetype, LinetypeDef, LinetypeTable,
     Lineweight, MLeaderContent, MLeaderEntity, MLeaderStyle, MLeaderStyleId, MTextEntity, Measure,
     Part, PointEntity, PolylineEntity, Properties, Reference, Revision, SplineEntity, TextEntity,
-    TextStyle, TextStyleId, TextStyleTable, Touch, ViewportEntity, WipeoutEntity, draw_order,
+    TextStyle, TextStyleId, TextStyleTable, Touch, ViewportEntity, WipeoutEntity,
 };
 
 use crate::import::{Record, Section};
@@ -285,10 +286,11 @@ fn has_wipeouts(drawing: &Drawing) -> bool {
 /// drawing order, and the file needs no table of it. A drawing nobody
 /// reorders, with no area made after a stroke, is written in ID order.
 fn records_in(drawing: &Drawing, space: LayoutId) -> Vec<EntityId> {
-    let mut painted: Vec<(i16, bool, EntityId)> = drawing
+    let mut painted_as = drawing.blocks().all_painted();
+    let mut painted: Vec<(i16, Painted, EntityId)> = drawing
         .records()
         .filter(|(_, record)| record.space == space)
-        .map(|(id, record)| draw_order::paint_key(id, record.order, record.entity.is_fill()))
+        .map(|(id, record)| paint_key(id, record.order, painted_as(&record.entity)))
         .collect();
     painted.sort_unstable();
     painted.into_iter().map(|(_, _, id)| id).collect()

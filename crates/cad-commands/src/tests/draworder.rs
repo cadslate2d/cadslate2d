@@ -405,6 +405,37 @@ fn block_and_explode_keep_the_order_of_the_objects() {
     assert_eq!(orders(&h), [1, 1], "one undo");
 }
 
+/// #632: what lies over a block of its own tier, though it was made before
+/// it, comes first in no definition: a text over a tag, and a line over a
+/// symbol with a solid fill.
+#[test]
+fn a_block_made_after_what_lies_over_it_is_defined_beneath_it() {
+    let mut h = Harness::new();
+    h.enter_all(&["L", "0,50", "200,50", ""]);
+    h.enter_all(&["WIPEOUT", "50,0", "150,0", "150,100", "50,100", ""]);
+    h.enter_all(&["TEXT", "80,45", "10", "0", "D"]);
+    // The line and the wipeout, not the text.
+    let text = *h.ids().last().unwrap();
+    h.click_world(p(25.0, 50.0));
+    h.click_world(p(75.0, 0.0));
+    assert_eq!(h.session.selection().len(), 2);
+    h.enter_all(&["BLOCK", "MASK", "0,0"]);
+    assert_eq!(orders(&h), [1, 1]);
+    assert_eq!(h.ids()[0], text);
+    h.enter_all(&["BLOCK", "TAG", "0,0", "ALL", ""]);
+    assert_eq!(defined(&h, "TAG"), ["block reference", "text"]);
+
+    let mut h = Harness::new();
+    h.enter_all(&["PLINE", "0,0", "100,0", "100,100", "0,100", "C"]);
+    h.enter_all(&["HATCH", "50,50"]);
+    let fill = *h.ids().last().unwrap();
+    assert!(h.session.drawing().entity(fill).unwrap().is_fill());
+    h.click_world(p(30.0, 30.0));
+    h.enter_all(&["BLOCK", "FILL", "0,0"]);
+    h.enter_all(&["BLOCK", "SYMBOL", "0,0", "ALL", ""]);
+    assert_eq!(defined(&h, "SYMBOL"), ["block reference", "polyline"]);
+}
+
 /// #632: a block that hides what is beneath it is placed over everything, as
 /// a wipeout is made; any other in the top tier. So is one pasted alone.
 #[test]

@@ -3426,12 +3426,33 @@ fn a_reference_that_covers_is_read_over_what_is_before_it() {
     let outer = Block::new("OUTER", Point2::ORIGIN, of(vec![nested.into()]));
     let outer = tx.define_block(outer).unwrap();
     tx.insert(line(1.0)).unwrap();
-    for block in [plain, tag, outer] {
-        tx.insert(BlockReferenceEntity::new(block, p(20.0, 0.0), 1.0, 0.0))
-            .unwrap();
+    // As INSERT places them: each that covers a tier over the top.
+    for (order, block) in [(0, plain), (1, tag), (2, outer)] {
+        let placed = BlockReferenceEntity::new(block, p(20.0, 0.0), 1.0, 0.0);
+        tx.insert_at(order, placed).unwrap();
     }
-    tx.insert(line(2.0)).unwrap();
+    tx.insert_at(2, line(2.0)).unwrap();
     tx.commit();
+
+    // A line that lies over a covering reference of its own tier, though it
+    // was made before it, still does (the wall a tag was copied onto).
+    let mut tied = drawing.clone();
+    let mut tx = tied.transaction();
+    let ids: Vec<_> = drawing.records().map(|(id, _)| id).collect();
+    for id in [ids[0], ids[2]] {
+        tx.set_order(id, 1).unwrap();
+    }
+    for id in [ids[1], ids[3], ids[4]] {
+        tx.remove(id).unwrap();
+    }
+    tx.commit();
+    assert_eq!(painted(&tied), ["block reference", "line"]);
+    let back = import_back(&export(&tied));
+    let read: Vec<_> = back
+        .records()
+        .map(|(_, record)| (record.entity.kind_name(), record.order))
+        .collect();
+    assert_eq!(read, [("block reference", 0), ("line", 0)]);
 
     let text = export(&drawing);
     let back = import_back(&text);
@@ -3452,11 +3473,12 @@ fn a_reference_that_covers_is_read_over_what_is_before_it() {
 
 /// The kinds of a drawing's entities, in the order they are painted.
 fn painted(drawing: &Drawing) -> Vec<&'static str> {
+    let mut painted = drawing.blocks().all_painted();
     let mut keys: Vec<_> = drawing
         .records()
         .map(|(id, record)| {
             (
-                cad_document::draw_order::paint_key(id, record.order, record.entity.is_fill()),
+                cad_document::draw_order::paint_key(id, record.order, painted(&record.entity)),
                 record.entity.kind_name(),
             )
         })
