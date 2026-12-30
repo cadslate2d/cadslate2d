@@ -21,7 +21,9 @@
 //! - **Free.** A member's end that meets nothing is square.
 //!
 //! Members that cross without a joint, or overlap along their length, are
-//! not resolved: each keeps its own outline.
+//! not resolved: each keeps its own outline. A member that ends on another's
+//! line and never comes out of that one's face overlaps it along its length,
+//! whatever the angle rounding leaves between them.
 
 use cad_core::tolerance::LinearTolerance;
 use cad_core::{Point2, Vec2};
@@ -253,11 +255,6 @@ fn cut(
         {
             continue;
         }
-        // Not along it, but against it.
-        if (out.x * v.y - out.y * v.x).abs() < 1e-9 {
-            continue;
-        }
-        through = true;
         // Its face on this member's side: back along `-out` from the point.
         let side = if (-out).dot(left(v)) >= 0.0 {
             1.0
@@ -265,6 +262,15 @@ fn cut(
             -1.0
         };
         let face = other.start + left(v) * (side * other.width / 2.0);
+        // Against it, not along it: the member comes out of that face
+        // before its other end. The angle between the two does not say so:
+        // rounding turns members along one line by more than any angle that
+        // is nothing, and the face is then met ever so far away.
+        let other_end = point - out * member.length();
+        if (other_end - face).dot(left(v)) * side <= tolerance.value() {
+            continue;
+        }
+        through = true;
         if let Some(t) = meet(left_edge, out, face, v) {
             cut_at(&mut stop_left, t);
         }
@@ -472,6 +478,99 @@ mod tests {
         );
         assert!(out[1].ring.iter().all(|q| q.y >= 5.0 - 1e-9));
         assert!(!overlap(&out[0], &out[1]));
+    }
+
+    /// Two walls 200 thick along one line, the second starting a quarter of
+    /// the way along the first: rounding puts that start on the first's
+    /// line and turns the second a hair from it. It lies along the first
+    /// and does not end on its side: cut at that face, a corner of it was
+    /// ten thousand kilometres away.
+    #[test]
+    fn a_member_that_lies_along_another_keeps_its_own_outline() {
+        let (first, second) = (
+            m(p(0.0, 0.0), p(3912.5904, 831.6468), 200.0),
+            m(p(978.1476, 207.9117), p(5868.8856, 1247.4701), 200.0),
+        );
+        assert_own_outlines(&[first, second], "as reported");
+        // Whichever way round either is drawn, at any angle, rounded to any
+        // number of places; the second as wide, narrower, and wider.
+        for (angle, places) in (0..360)
+            .step_by(7)
+            .flat_map(|a| (3..=12).map(move |d| (a, d)))
+        {
+            let unit = 10f64.powi(-places);
+            let round = |v: f64| (v / unit).round() * unit;
+            let (sin, cos) = f64::from(angle).to_radians().sin_cos();
+            let step = Vec2::new(round(1000.0 * cos), round(1000.0 * sin));
+            let start = p(0.0, 0.0) + step;
+            // The far end, one unit in the last place off the line.
+            let aside = left(step) * (1.0 / step.length());
+            let nudge = Vec2::new(round(aside.x * unit), round(aside.y * unit));
+            for (nudge, width) in [nudge, -nudge]
+                .into_iter()
+                .flat_map(|n| [200.0, 100.0, 300.0].map(|w| (n, w)))
+            {
+                let far = p(0.0, 0.0) + step * 6.0 + nudge;
+                let first = Segment::new(p(0.0, 0.0), p(0.0, 0.0) + step * 4.0);
+                let second = Segment::new(start, far);
+                for (a, b) in [
+                    (first, second),
+                    (first, Segment::new(far, start)),
+                    (Segment::new(first.end, first.start), second),
+                ] {
+                    let pair = [m(a.start, a.end, 200.0), m(b.start, b.end, width)];
+                    let case = format!("{angle}\u{b0}, {places} places, {pair:?}");
+                    assert_own_outlines(&pair, &case);
+                }
+            }
+        }
+    }
+
+    /// Each of `members` is drawn as if it were alone.
+    fn assert_own_outlines(members: &[Member], case: &str) {
+        let out = outlines(members, T).unwrap();
+        assert_eq!(out.len(), members.len(), "{case}");
+        for (o, member) in out.iter().zip(members) {
+            let alone = &outlines(&[*member], T).unwrap()[0];
+            assert_eq!(o.ring, alone.ring, "{case}");
+        }
+    }
+
+    /// A web that leaves a chord at a shallow angle is still cut at the
+    /// chord's face, however far along that is.
+    #[test]
+    fn a_member_meeting_another_at_a_shallow_angle_stops_at_its_face() {
+        let chord = m(p(0.0, 0.0), p(100_000.0, 0.0), 200.0);
+        for degrees in [0.2, 0.5, 1.0, 3.0, 10.0, 30.0] {
+            for (side, width) in [(1.0, 100.0), (-1.0, 100.0), (1.0, 200.0), (-1.0, 300.0)] {
+                let (sin, cos) = f64::to_radians(degrees).sin_cos();
+                let web = m(
+                    p(1000.0, 0.0),
+                    p(1000.0 + 80_000.0 * cos, side * 80_000.0 * sin),
+                    width,
+                );
+                let out = outlines(&[chord, web], T).unwrap();
+                let case = format!("{degrees}\u{b0}, {width} wide, side {side}");
+                let on_face = |q: &&Point2| (q.y * side - 100.0).abs() < 1e-6;
+                assert_eq!(out[1].ring.iter().filter(on_face).count(), 2, "{case}");
+                assert!(
+                    out[1].ring.iter().all(|q| q.y * side > 100.0 - 1e-6),
+                    "{case}"
+                );
+                assert!(!overlap(&out[0], &out[1]), "{case}");
+            }
+        }
+    }
+
+    /// A stub no longer than half the width of what it stands on never comes
+    /// out of its face: there is nothing to cut it back to.
+    #[test]
+    fn a_member_that_never_leaves_anothers_width_keeps_its_own_outline() {
+        let beam = m(p(0.0, 0.0), p(1000.0, 0.0), 200.0);
+        for length in [40.0, 100.0] {
+            let stub = m(p(500.0, 0.0), p(500.0, length), 50.0);
+            assert_own_outlines(&[beam, stub], &format!("{length} long"));
+        }
     }
 
     #[test]

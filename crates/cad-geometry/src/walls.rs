@@ -492,6 +492,59 @@ mod tests {
         );
     }
 
+    /// Two walls that overlap along one line, the second a hair off it by
+    /// rounding: each is drawn in its own outline. One was cut at the
+    /// other's face ten thousand kilometres away, a cell of the grid that
+    /// does not exist.
+    #[test]
+    fn walls_that_overlap_along_a_line_are_drawn_where_they_are() {
+        let drawn = |a: Wall, b: Wall, case: &str| {
+            for pair in [[a, b], [b, a]] {
+                let w = walls(&pair, &[]).unwrap();
+                // A square end's corner is half a diagonal from the end.
+                let reach = 100.0 * std::f64::consts::SQRT_2;
+                for q in w.faces.iter().flat_map(|s| [s.start, s.end]) {
+                    let near = pair.iter().any(|w| {
+                        Segment::new(w.from, w.to).closest_point(q).distance_to(q) < reach
+                    });
+                    assert!(near, "{case}: {q:?}");
+                }
+                // The far end of each wall that is outside the other is
+                // closed: a face through it.
+                for end in [a.from, b.to] {
+                    let closed = w
+                        .faces
+                        .iter()
+                        .any(|s| s.closest_point(end).distance_to(end) < 1e-6);
+                    assert!(closed, "{case}: {end:?} in {:?}", w.faces);
+                }
+            }
+        };
+        drawn(
+            wall((0.0, 0.0), (3912.5904, 831.6468), 200.0),
+            wall((978.1476, 207.9117), (5868.8856, 1247.4701), 200.0),
+            "as reported",
+        );
+        for (angle, places) in (0..360)
+            .step_by(7)
+            .flat_map(|a| (3..=12).map(move |d| (a, d)))
+        {
+            let unit = 10f64.powi(-places);
+            let round = |v: f64| (v / unit).round() * unit;
+            let (sin, cos) = f64::from(angle).to_radians().sin_cos();
+            let (x, y) = (round(1000.0 * cos), round(1000.0 * sin));
+            // The far end, one unit in the last place off the line.
+            let (dx, dy) = (round(-sin * unit), round(cos * unit));
+            for sign in [1.0, -1.0] {
+                drawn(
+                    wall((0.0, 0.0), (4.0 * x, 4.0 * y), 200.0),
+                    wall((x, y), (6.0 * x + sign * dx, 6.0 * y + sign * dy), 200.0),
+                    &format!("{angle}\u{b0}, {places} places, {sign}"),
+                );
+            }
+        }
+    }
+
     /// A door in a wall: both faces cut, a jamb at each end, the leaf
     /// standing into the side asked and its swing; a window's glass.
     #[test]
