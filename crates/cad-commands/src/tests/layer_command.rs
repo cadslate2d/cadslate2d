@@ -8,7 +8,7 @@ use cad_document::{Color, Layer, LayerId, Properties};
 
 use crate::testing::Harness;
 
-const OPTIONS: &str = "Press Enter to finish or [?/New/Set/Color/LWeight/LType/ON/OFF/Freeze/Thaw/Lock/Unlock/Rename/Delete]:";
+const OPTIONS: &str = "Press Enter to finish or [?/New/Set/Color/LWeight/LType/ON/OFF/Freeze/Thaw/Lock/Unlock/Plot/NOPlot/Rename/Delete]:";
 
 fn last(h: &Harness) -> String {
     h.log().last().cloned().unwrap_or_default()
@@ -320,6 +320,44 @@ fn freeze_and_thaw_hide_and_show_a_layer_apart_from_on_and_off() {
     assert_eq!(h.session.selection().len(), 1);
 }
 
+/// #641: a layer not plotted is shown and picked as before, listed, sent to
+/// the panel, and set back; each is one undo, and the current layer may be
+/// one.
+#[test]
+fn a_layer_is_set_not_to_plot_and_to_plot_again() {
+    let mut h = with_layers();
+    h.enter_all(&["LA", "S", "walls", "", "L", "0,0", "100,0", "", "LA"]);
+    h.enter("NOP");
+    assert_eq!(
+        h.prompt(),
+        "Enter name(s) of layer(s) to leave out of the plot:"
+    );
+    h.enter("walls,doors");
+    assert_eq!(last(&h), "2 layers set not to plot.");
+    h.enter("?");
+    assert!(
+        h.log()
+            .iter()
+            .any(|line| line.starts_with("  \"walls\"") && line.contains(", not plotted"))
+    );
+    h.enter("");
+    assert!(!layer(&h, "walls").plotted && layer(&h, "0").plotted);
+    let rows = h.session.ui_state().layers;
+    let plotted: Vec<bool> = rows.iter().map(|row| row.plotted).collect();
+    assert_eq!(plotted, [true, false, false]);
+    h.click_world(Point2::new(50.0, 0.0));
+    assert_eq!(h.session.selection().len(), 1, "it is there all the same");
+    h.escape();
+    h.enter_all(&["LA", "P"]);
+    assert_eq!(h.prompt(), "Enter name(s) of layer(s) to plot:");
+    h.enter("walls");
+    assert_eq!(last(&h), "1 layer set to plot.");
+    h.enter("");
+    assert!(layer(&h, "walls").plotted && !layer(&h, "doors").plotted);
+    h.enter("U");
+    assert!(!layer(&h, "walls").plotted);
+}
+
 #[test]
 fn switching_a_layer_off_hides_its_objects_from_the_pointer() {
     let mut h = with_layers();
@@ -491,6 +529,7 @@ fn the_ui_state_lists_the_layers_as_the_panel_shows_them() {
         on: true,
         frozen: false,
         locked: false,
+        plotted: true,
         current: false,
         linetype: "Continuous".to_owned(),
         lineweight: "Default".to_owned(),

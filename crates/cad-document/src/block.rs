@@ -361,7 +361,9 @@ impl BlockTable {
         properties: Properties,
     ) -> Vec<(Entity, Properties)> {
         let mut out = Vec::new();
-        self.flatten_into(reference, properties, 0, &mut out);
+        self.each_part(reference, properties, &|_| true, 0, &mut |part, look, _| {
+            out.push((part, look));
+        });
         out
     }
 
@@ -375,25 +377,53 @@ impl BlockTable {
         entity: &Entity,
         properties: Properties,
     ) -> Vec<(Entity, Properties, u8)> {
+        self.painted_parts_on(entity, properties, |_| true)
+    }
+
+    /// [`Self::painted_parts`] with only what is on the layers `on` takes.
+    /// A reference on another layer is left out whole, a nested one too,
+    /// whatever layers its parts are on; one on such a layer loses the
+    /// parts that are not. What is left keeps the level it has among all
+    /// the parts, so that it lies over and beneath the same things.
+    pub fn painted_parts_on(
+        &self,
+        entity: &Entity,
+        properties: Properties,
+        on: impl Fn(LayerId) -> bool,
+    ) -> Vec<(Entity, Properties, u8)> {
         let Entity::BlockRef(reference) = entity else {
-            return vec![(entity.clone(), properties, 0)];
+            return on(properties.layer)
+                .then(|| (entity.clone(), properties, 0))
+                .into_iter()
+                .collect();
         };
-        let parts = self.flatten(reference, properties);
+        if !on(properties.layer) {
+            return Vec::new();
+        }
+        let mut parts = Vec::new();
+        self.each_part(reference, properties, &on, 0, &mut |part, look, taken| {
+            parts.push((part, look, taken));
+        });
         let levels =
-            crate::draw_order::levels_beneath(parts.iter().map(|(part, _)| part.is_fill()));
+            crate::draw_order::levels_beneath(parts.iter().map(|(part, ..)| part.is_fill()));
         parts
             .into_iter()
             .zip(levels)
-            .map(|((part, properties), level)| (part, properties, level))
+            .filter(|((_, _, taken), _)| *taken)
+            .map(|((part, properties, _), level)| (part, properties, level))
             .collect()
     }
 
-    fn flatten_into(
+    /// Gives `out` every part of `reference`, with the properties it is
+    /// drawn with and whether `on` takes its layer and that of every
+    /// reference it is in within this one.
+    fn each_part(
         &self,
         reference: &BlockReferenceEntity,
         outer: Properties,
+        on: &dyn Fn(LayerId) -> bool,
         depth: usize,
-        out: &mut Vec<(Entity, Properties)>,
+        out: &mut dyn FnMut(Entity, Properties, bool),
     ) {
         if depth > MAX_DEPTH {
             return;
@@ -404,8 +434,19 @@ impl BlockTable {
         for record in definition.entities.iter() {
             let placed = reference.place(&record.entity, definition.base);
             let properties = BlockReferenceEntity::resolve(outer, record.properties);
+            let taken = on(properties.layer);
             match placed {
-                Entity::BlockRef(inner) => self.flatten_into(&inner, properties, depth + 1, out),
+                Entity::BlockRef(inner) => {
+                    self.each_part(
+                        &inner,
+                        properties,
+                        on,
+                        depth + 1,
+                        &mut |part, look, inside| {
+                            out(part, look, taken && inside);
+                        },
+                    );
+                }
                 // An attribute definition shows this reference's value for
                 // its tag, or its default, as a text placed with the rest.
                 Entity::AttributeDefinition(definition) => {
@@ -415,9 +456,13 @@ impl BlockTable {
                     let value = reference
                         .attribute(&definition.tag)
                         .unwrap_or(&definition.text.content);
-                    out.push((Entity::Text(definition.text.saying(value)), properties));
+                    out(
+                        Entity::Text(definition.text.saying(value)),
+                        properties,
+                        taken,
+                    );
                 }
-                entity => out.push((entity, properties)),
+                entity => out(entity, properties, taken),
             }
         }
     }
@@ -494,7 +539,8 @@ mod tests {
     use std::f64::consts::FRAC_PI_2;
 
     use super::*;
-    use crate::{CircleEntity, LineEntity};
+    use crate::{CircleEntity, HatchEntity, LineEntity};
+    use cad_geometry::Path;
 
     fn p(x: f64, y: f64) -> Point2 {
         Point2::new(x, y)
@@ -636,6 +682,40 @@ mod tests {
             Tables::of_blocks(&table).bounds_of(&reference),
             Aabb::from_points(p(3.0, 4.0), p(3.0, 4.0))
         );
+    }
+
+    /// #641: what is left when a layer is left out lies in the level it had
+    /// among all the parts (#632).
+    #[test]
+    fn a_part_keeps_its_level_when_the_area_over_it_is_left_out() {
+        let [lines, areas] = [3, 4].map(LayerId::from_raw);
+        let square = HatchEntity::solid(vec![Path {
+            vertices: vec![p(0.0, 0.0), p(1.0, 0.0), p(1.0, 1.0)],
+            bulges: vec![0.0; 3],
+            closed: true,
+        }]);
+        let table = table_with(vec![Block::new(
+            "Covered",
+            Point2::ORIGIN,
+            vec![
+                EntityRecord::new(
+                    LineEntity::new(p(0.0, 0.0), p(1.0, 1.0)),
+                    Properties::on(lines),
+                ),
+                EntityRecord::new(square, Properties::on(areas)),
+            ],
+        )]);
+        let reference = BlockReferenceEntity::new(BlockId::from_raw(1), Point2::ORIGIN, 1.0, 0.0);
+        let levels = |on: &dyn Fn(LayerId) -> bool| -> Vec<(LayerId, u8)> {
+            table
+                .painted_parts_on(&reference.clone().into(), Properties::default(), on)
+                .into_iter()
+                .map(|(_, properties, level)| (properties.layer, level))
+                .collect()
+        };
+        assert_eq!(levels(&|_| true), [(lines, 1), (areas, 0)]);
+        assert_eq!(levels(&|layer| layer != areas), [(lines, 1)]);
+        assert_eq!(levels(&|layer| layer != LayerId::FIRST), [], "its own");
     }
 
     #[test]

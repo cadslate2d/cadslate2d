@@ -768,6 +768,7 @@ impl Session {
                     on: layer.on,
                     frozen: layer.frozen,
                     locked: layer.locked,
+                    plotted: layer.plotted,
                     current: id == current,
                     linetype: layer.linetype.describe(self.drawing.linetypes()),
                     lineweight: layer.lineweight.describe(),

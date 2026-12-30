@@ -32,6 +32,13 @@ export const toggleLocked = (layer: LayerRow): CommandScript => [
   "",
 ];
 
+export const togglePlotted = (layer: LayerRow): CommandScript => [
+  "LAYER",
+  layer.plotted ? "NOPlot" : "Plot",
+  layer.name,
+  "",
+];
+
 export const createLayer = (name: string): CommandScript => ["LAYER", "New", name, ""];
 
 export const renameLayer = (layer: LayerRow, name: string): CommandScript => [

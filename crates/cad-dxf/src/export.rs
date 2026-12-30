@@ -1293,8 +1293,9 @@ impl Writer {
     }
 
     /// A LAYER row's own groups: flags — frozen, locked — colour —
-    /// negative when the layer is off — linetype, lineweight, and the plot
-    /// style every layer shares.
+    /// negative when the layer is off — linetype, whether it is plotted,
+    /// when it is not (#641), lineweight, and the plot style every layer
+    /// shares.
     fn layer(&mut self, layer: &Layer, table: &LinetypeTable, plot_style: Handle) {
         self.group(2, &layer.name);
         let frozen = if layer.frozen { LAYER_FROZEN } else { 0 };
@@ -1312,6 +1313,9 @@ impl Writer {
             Linetype::ByLayer | Linetype::ByBlock => Linetype::CONTINUOUS,
         };
         self.group(6, &linetype_name(linetype, table));
+        if !layer.plotted {
+            self.int(290, 0);
+        }
         // A layer's lineweight is what ByLayer means: an indirection here
         // is the default width.
         let lineweight = match layer.lineweight {

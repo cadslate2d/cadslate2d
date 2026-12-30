@@ -350,7 +350,7 @@ fn has_a_visible_gap(dashes: &[f64], width: f64) -> bool {
 }
 
 /// The content stream: every shown entity of the space, in the drawing
-/// order (ADR-0032),
+/// order (ADR-0032), but what is on a layer that is not plotted (#641),
 /// each part with its look, inside a clip to the plotted area. On a
 /// layout, for each viewport that is on, the model's entities through it,
 /// inside a clip to its frame; then the paper's entities at the page's
@@ -468,7 +468,13 @@ impl Painter<'_> {
                     continue;
                 };
                 let properties = drawing.properties(*id).unwrap_or_default();
-                let parts = drawing.blocks().painted_parts(entity, properties);
+                // What is on a layer that is not plotted is left out, a
+                // block reference whole, as one on a layer that is off is
+                // not shown — and as AutoCAD is reported to do (#641).
+                let plotted =
+                    |layer| (drawing.layers().get(layer)).is_none_or(|layer| layer.plotted);
+                let blocks = drawing.blocks();
+                let parts = blocks.painted_parts_on(entity, properties, plotted);
                 for (part, mut properties, level) in parts {
                     // A viewport is a window, not a thing on the paper: what
                     // it shows is plotted, its frame is not.

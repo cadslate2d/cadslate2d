@@ -1881,6 +1881,7 @@ describe("layers for the panel", () => {
         on: true,
         frozen: false,
         locked: false,
+        plotted: true,
         current: true,
         linetype: "Continuous",
         lineweight: "Default",
@@ -1898,7 +1899,7 @@ describe("layers for the panel", () => {
     ]);
     // Every step is in the log, as if typed.
     expect(snapshot.log).toContain(
-      "Press Enter to finish or [?/New/Set/Color/LWeight/LType/ON/OFF/Freeze/Thaw/Lock/Unlock/Rename/Delete]: New",
+      "Press Enter to finish or [?/New/Set/Color/LWeight/LType/ON/OFF/Freeze/Thaw/Lock/Unlock/Plot/NOPlot/Rename/Delete]: New",
     );
     expect(snapshot.log).toContain("Enter name(s) for new layer(s): walls");
     expect(snapshot.log).toContain("1 layer created.");

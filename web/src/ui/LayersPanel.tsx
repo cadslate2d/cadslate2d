@@ -21,6 +21,7 @@ import {
   toggleFrozen,
   toggleLocked,
   toggleOn,
+  togglePlotted,
   type CommandScript,
 } from "./layer-actions";
 
@@ -65,6 +66,10 @@ const UNLOCK = icon(
     <rect x="3.5" y="7" width="9" height="6.5" rx="1" />
     <path d="M5.5 7V5a2.5 2.5 0 0 1 5-.5" />
   </>,
+);
+const PRINTER = icon(<path d="M4.5 6V2.5h7V6M4.5 11.5H2.5V6h11v5.5h-2M4.5 9.5h7v4h-7z" />);
+const PRINTER_OFF = icon(
+  <path d="M4.5 6V2.5h7V6M4.5 11.5H2.5V6h11v5.5h-2M4.5 9.5h7v4h-7zM2 14 14 2" />,
 );
 const PENCIL = icon(<path d="M3 13h2.5L13 5.5 10.5 3 3 10.5zM9 4.5 11.5 7" />);
 const CROSS = icon(<path d="M4 4l8 8M12 4l-8 8" />);
@@ -172,6 +177,14 @@ function Row({
           layer.locked,
           toggleLocked(layer),
           layer.locked ? LOCK : UNLOCK,
+        )}
+      </td>
+      <td>
+        {button(
+          layer.plotted ? "Do not plot" : "Plot",
+          layer.plotted,
+          togglePlotted(layer),
+          layer.plotted ? PRINTER : PRINTER_OFF,
         )}
       </td>
       <td className="layers__name">
@@ -309,6 +322,9 @@ export function LayersPanel({ app }: { app: CadApp }) {
               </th>
               <th scope="col" title="Locked">
                 Lock
+              </th>
+              <th scope="col" title="Plotted">
+                Plot
               </th>
               <th scope="col">Name</th>
               <th scope="col">Color</th>

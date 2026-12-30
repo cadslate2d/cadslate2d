@@ -72,7 +72,7 @@ Learn it in [Layers](tutorial/layers.md).
 
 | What | Commands |
 | --- | --- |
-| Layers: hidden, frozen, locked, coloured | `LAYER` |
+| Layers: hidden, frozen, locked, coloured, kept off the paper | `LAYER` |
 | Layers by picking an object on them | `LAYISO`, `LAYUNISO`, `LAYOFF`, `LAYON`, `LAYFRZ`, `LAYTHW`, `LAYLCK`, `LAYULK`, `LAYMCUR` |
 | Layers merged, deleted, and saved as they are | `LAYMRG`, `LAYDEL`, `LAYERSTATE` |
 | Colours, linetypes, and lineweights | `COLOR`, `LINETYPE`, `LTSCALE`, `LWEIGHT` |

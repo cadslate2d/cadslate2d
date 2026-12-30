@@ -17,6 +17,7 @@ import {
   toggleFrozen,
   toggleLocked,
   toggleOn,
+  togglePlotted,
 } from "./layer-actions";
 
 const walls: LayerRow = {
@@ -26,6 +27,7 @@ const walls: LayerRow = {
   on: true,
   frozen: false,
   locked: false,
+  plotted: true,
   current: false,
   linetype: "Continuous",
   lineweight: "Default",
@@ -57,6 +59,8 @@ describe("the Layers panel's actions are LAYER options with their answers", () =
     expect(toggleFrozen({ ...walls, frozen: true })).toEqual(["LAYER", "Thaw", "walls", ""]);
     expect(toggleLocked(walls)).toEqual(["LAYER", "Lock", "walls", ""]);
     expect(toggleLocked({ ...walls, locked: true })).toEqual(["LAYER", "Unlock", "walls", ""]);
+    expect(togglePlotted(walls)).toEqual(["LAYER", "NOPlot", "walls", ""]);
+    expect(togglePlotted({ ...walls, plotted: false })).toEqual(["LAYER", "Plot", "walls", ""]);
   });
 
   test("names are passed as typed, spaces and all", () => {

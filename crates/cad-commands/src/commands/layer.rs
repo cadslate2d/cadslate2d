@@ -30,10 +30,13 @@ const LOCK: Keyword = Keyword::new("Lock");
 const UNLOCK: Keyword = Keyword::new("Unlock");
 const FREEZE: Keyword = Keyword::new("Freeze");
 const THAW: Keyword = Keyword::new("Thaw");
+const PLOT: Keyword = Keyword::new("Plot");
+const NO_PLOT: Keyword = Keyword::new("NOPlot");
 const RENAME: Keyword = Keyword::new("Rename");
 const DELETE: Keyword = Keyword::new("Delete");
-const OPTIONS: [Keyword; 14] = [
-    LIST, NEW, SET, COLOR, LWEIGHT, LTYPE, ON, OFF, FREEZE, THAW, LOCK, UNLOCK, RENAME, DELETE,
+const OPTIONS: [Keyword; 16] = [
+    LIST, NEW, SET, COLOR, LWEIGHT, LTYPE, ON, OFF, FREEZE, THAW, LOCK, UNLOCK, PLOT, NO_PLOT,
+    RENAME, DELETE,
 ];
 
 /// A switch that some options throw on every layer named.
@@ -45,6 +48,8 @@ enum Switch {
     Thaw,
     Lock,
     Unlock,
+    Plot,
+    NoPlot,
 }
 
 impl Switch {
@@ -56,6 +61,8 @@ impl Switch {
             Self::Thaw => layer.frozen = false,
             Self::Lock => layer.locked = true,
             Self::Unlock => layer.locked = false,
+            Self::Plot => layer.plotted = true,
+            Self::NoPlot => layer.plotted = false,
         }
     }
 
@@ -68,6 +75,8 @@ impl Switch {
             Self::Thaw => "thaw",
             Self::Lock => "lock",
             Self::Unlock => "unlock",
+            Self::Plot => "plot",
+            Self::NoPlot => "leave out of the plot",
         }
     }
 
@@ -80,6 +89,8 @@ impl Switch {
             Self::Thaw => "thawed",
             Self::Lock => "locked",
             Self::Unlock => "unlocked",
+            Self::Plot => "set to plot",
+            Self::NoPlot => "set not to plot",
         }
     }
 }
@@ -219,6 +230,9 @@ impl LayerCommand {
                 }
                 if layer.locked {
                     line.push_str(", locked");
+                }
+                if !layer.plotted {
+                    line.push_str(", not plotted");
                 }
                 if id == current {
                     line.push_str(", current");
@@ -445,6 +459,8 @@ impl Command for LayerCommand {
                     THAW => State::Switch(Switch::Thaw),
                     LOCK => State::Switch(Switch::Lock),
                     UNLOCK => State::Switch(Switch::Unlock),
+                    PLOT => State::Switch(Switch::Plot),
+                    NO_PLOT => State::Switch(Switch::NoPlot),
                     RENAME => State::RenameFrom,
                     DELETE => State::Delete,
                     _ => {
