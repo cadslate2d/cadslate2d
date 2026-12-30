@@ -489,11 +489,347 @@ pub enum FontError {
     BadCount { line: usize },
 }
 
+/// Drafting marks for Simplex (#649). Coordinates are tenths of a cap
+/// height, from the left bearing and the baseline. Each slice is one pen
+/// stroke. Keep the table in drawing order so the paths can be read across.
+fn drafting(glyphs: &[Glyph]) -> Vec<(char, Glyph)> {
+    let mut signs = Vec::new();
+    let mut add = |c, width: u8, lines: &[&[(i8, i8)]]| {
+        let strokes = lines
+            .iter()
+            .map(|line| {
+                line.iter()
+                    .map(|&(x, y)| Vec2::new(f64::from(x) / 10.0, f64::from(y) / 10.0))
+                    .collect()
+            })
+            .collect();
+        signs.push((
+            c,
+            Glyph {
+                advance: f64::from(width) / 10.0,
+                strokes,
+            },
+        ));
+    };
+    add('Δ', 12, &[&[(1, 0), (6, 10), (11, 0), (1, 0)]]);
+    add('≤', 10, &[&[(9, 9), (1, 6), (9, 3)], &[(1, 1), (9, 1)]]);
+    add('≥', 10, &[&[(1, 9), (9, 6), (1, 3)], &[(1, 1), (9, 1)]]);
+    add(
+        '≠',
+        10,
+        &[&[(1, 7), (9, 7)], &[(1, 3), (9, 3)], &[(2, 0), (8, 10)]],
+    );
+    add(
+        '≈',
+        10,
+        &[
+            &[(1, 6), (3, 7), (4, 7), (6, 6), (7, 6), (9, 7)],
+            &[(1, 3), (3, 4), (4, 4), (6, 3), (7, 3), (9, 4)],
+        ],
+    );
+    add(
+        '÷',
+        10,
+        &[&[(1, 5), (9, 5)], &[(5, 8), (5, 9)], &[(5, 1), (5, 2)]],
+    );
+    add(
+        'µ',
+        9,
+        &[
+            &[(2, 7), (2, -2)],
+            &[(2, 2), (3, 0), (5, 0), (7, 2)],
+            &[(7, 7), (7, 1), (8, 0)],
+        ],
+    );
+    add(
+        'Ω',
+        12,
+        &[&[
+            (1, 0),
+            (4, 0),
+            (4, 1),
+            (2, 3),
+            (1, 5),
+            (1, 7),
+            (3, 9),
+            (5, 10),
+            (7, 10),
+            (9, 9),
+            (11, 7),
+            (11, 5),
+            (10, 3),
+            (8, 1),
+            (8, 0),
+            (11, 0),
+        ]],
+    );
+    let ring: &[(i8, i8)] = &[
+        (4, 0),
+        (2, 1),
+        (1, 3),
+        (1, 7),
+        (2, 9),
+        (4, 10),
+        (8, 10),
+        (10, 9),
+        (11, 7),
+        (11, 3),
+        (10, 1),
+        (8, 0),
+        (4, 0),
+    ];
+    add(
+        '®',
+        12,
+        &[
+            ring,
+            &[(4, 2), (4, 8), (7, 8), (8, 7), (8, 6), (7, 5), (4, 5)],
+            &[(6, 5), (8, 2)],
+        ],
+    );
+    add(
+        '©',
+        12,
+        &[
+            ring,
+            &[
+                (8, 7),
+                (7, 8),
+                (5, 8),
+                (4, 7),
+                (4, 3),
+                (5, 2),
+                (7, 2),
+                (8, 3),
+            ],
+        ],
+    );
+    add(
+        '€',
+        10,
+        &[
+            &[
+                (9, 9),
+                (7, 10),
+                (5, 10),
+                (3, 8),
+                (3, 2),
+                (5, 0),
+                (7, 0),
+                (9, 1),
+            ],
+            &[(1, 6), (8, 6)],
+            &[(1, 4), (7, 4)],
+        ],
+    );
+    add(
+        '£',
+        10,
+        &[
+            &[
+                (9, 8),
+                (8, 10),
+                (5, 10),
+                (3, 8),
+                (4, 3),
+                (3, 1),
+                (1, 0),
+                (9, 0),
+            ],
+            &[(1, 5), (7, 5)],
+        ],
+    );
+    add(
+        '¥',
+        10,
+        &[
+            &[(1, 10), (5, 5), (9, 10)],
+            &[(5, 5), (5, 0)],
+            &[(2, 5), (8, 5)],
+            &[(2, 3), (8, 3)],
+        ],
+    );
+    add(
+        '§',
+        8,
+        &[
+            &[
+                (7, 9),
+                (6, 10),
+                (3, 10),
+                (2, 9),
+                (2, 8),
+                (7, 4),
+                (7, 3),
+                (5, 1),
+            ],
+            &[
+                (3, 7),
+                (1, 5),
+                (1, 4),
+                (6, 0),
+                (6, -1),
+                (5, -2),
+                (2, -2),
+                (1, -1),
+            ],
+        ],
+    );
+    add(
+        '¶',
+        10,
+        &[
+            &[(9, 10), (4, 10), (2, 9), (1, 7), (2, 5), (4, 4), (5, 4)],
+            &[(5, 10), (5, -2)],
+            &[(8, 10), (8, -2)],
+        ],
+    );
+    add('·', 4, &[&[(2, 4), (2, 5)]]);
+    add('√', 11, &[&[(1, 4), (2, 5), (4, 0), (7, 10), (10, 10)]]);
+    add(
+        '∞',
+        14,
+        &[&[
+            (7, 5),
+            (4, 8),
+            (2, 8),
+            (1, 6),
+            (1, 4),
+            (2, 2),
+            (4, 2),
+            (10, 8),
+            (12, 8),
+            (13, 6),
+            (13, 4),
+            (12, 2),
+            (10, 2),
+            (7, 5),
+        ]],
+    );
+    add('∠', 11, &[&[(9, 9), (1, 1), (10, 1)]]);
+    add(
+        'ß',
+        9,
+        &[&[
+            (1, 0),
+            (1, 8),
+            (3, 10),
+            (5, 10),
+            (7, 8),
+            (6, 6),
+            (4, 5),
+            (7, 4),
+            (8, 2),
+            (7, 0),
+            (4, 0),
+        ]],
+    );
+    add(
+        'ø',
+        9,
+        &[
+            &[
+                (1, 2),
+                (1, 5),
+                (3, 7),
+                (6, 7),
+                (8, 5),
+                (8, 2),
+                (6, 0),
+                (3, 0),
+                (1, 2),
+            ],
+            &[(1, -1), (8, 8)],
+        ],
+    );
+    add(
+        'æ',
+        14,
+        &[
+            &[
+                (1, 6),
+                (3, 7),
+                (5, 7),
+                (7, 5),
+                (7, 2),
+                (5, 0),
+                (3, 0),
+                (1, 1),
+                (1, 3),
+                (3, 4),
+                (7, 4),
+                (13, 4),
+                (13, 5),
+                (11, 7),
+                (9, 7),
+                (7, 5),
+            ],
+            &[(7, 2), (9, 0), (11, 0), (13, 1)],
+        ],
+    );
+    add(
+        '¿',
+        9,
+        &[
+            &[(5, 8), (5, 9)],
+            &[(5, 6), (5, 4), (1, 1), (1, -1), (3, -2), (6, -2), (8, 0)],
+        ],
+    );
+    add('¡', 4, &[&[(2, 8), (2, 9)], &[(2, 6), (2, -2)]]);
+    add(
+        '«',
+        9,
+        &[&[(4, 7), (1, 4), (4, 1)], &[(8, 7), (5, 4), (8, 1)]],
+    );
+    add(
+        '»',
+        9,
+        &[&[(1, 7), (4, 4), (1, 1)], &[(5, 7), (8, 4), (5, 1)]],
+    );
+    add('′', 4, &[&[(1, 7), (3, 10)]]);
+    add('″', 7, &[&[(1, 7), (3, 10)], &[(4, 7), (6, 10)]]);
+    add('→', 13, &[&[(1, 5), (12, 5)], &[(8, 9), (12, 5), (8, 1)]]);
+
+    // Reuse the face's digits for both fractions and the subscript.
+    let small = |digit: char, x: f64, y: f64| {
+        let g = &glyphs[(digit as u32 - FIRST_CHAR) as usize];
+        g.strokes.iter().map(move |line| {
+            line.iter()
+                .map(|p| Vec2::new(x + p.x * 0.45, y + p.y * 0.45))
+                .collect::<Vec<_>>()
+        })
+    };
+    for (sign, top, bottom) in [('½', '1', '2'), ('¼', '1', '4'), ('¾', '3', '4')] {
+        let mut strokes = vec![vec![Vec2::new(0.2, 0.0), Vec2::new(1.0, 1.0)]];
+        strokes.extend(small(top, 0.0, 0.55));
+        strokes.extend(small(bottom, 0.75, 0.0));
+        signs.push((
+            sign,
+            Glyph {
+                strokes,
+                advance: 1.2,
+            },
+        ));
+    }
+    signs.push((
+        '₂',
+        Glyph {
+            strokes: small('2', 0.0, -0.2).collect(),
+            advance: 0.5,
+        },
+    ));
+    signs
+}
+
 impl Font {
     /// The built-in font, parsed on first use.
     pub fn simplex() -> &'static Font {
         static FONT: OnceLock<Font> = OnceLock::new();
-        FONT.get_or_init(|| Font::parse_jhf(SIMPLEX).expect("the bundled font is well formed"))
+        FONT.get_or_init(|| {
+            let mut font = Font::parse_jhf(SIMPLEX).expect("the bundled font is well formed");
+            font.extras.extend(drafting(&font.glyphs));
+            font
+        })
     }
 
     /// Reads a `.jhf` file: glyphs for consecutive characters from the
@@ -538,6 +874,11 @@ impl Font {
         if c.is_control() {
             return None;
         }
+        let c = match c {
+            '∅' | '⌀' => 'Ø',
+            '−' => '-',
+            other => other,
+        };
         match (c as u32).checked_sub(FIRST_CHAR) {
             Some(index) if (index as usize) < self.glyphs.len() => self.glyphs.get(index as usize),
             _ => self
@@ -742,7 +1083,7 @@ mod tests {
             assert!(font.glyph(c).is_some(), "{c:?}");
         }
         assert!(font.glyph('\u{7f}').is_none());
-        assert!(font.glyph('€').is_none(), "neither ASCII nor composed");
+        assert!(font.glyph('雪').is_none(), "neither ASCII nor composed");
         assert!(font.glyph('\n').is_none());
     }
 
@@ -926,15 +1267,39 @@ mod tests {
     }
 
     #[test]
+    fn drafting_signs_have_strokes_inside_their_metrics() {
+        let font = Font::simplex();
+        for c in "∅⌀Δ≤≥≠≈÷½¼¾µΩ®©€£¥§¶·√∞∠₂ßøæ¿¡«»′″−→".chars()
+        {
+            let g = font.glyph(c).unwrap_or_else(|| panic!("missing {c}"));
+            assert!(!g.strokes.is_empty() && g.advance > 0.0, "{c}");
+            for stroke in &g.strokes {
+                assert!(stroke.len() >= 2, "{c}");
+                for p in stroke {
+                    assert!((0.0..=g.advance).contains(&p.x), "{c}: {p:?}");
+                    assert!(
+                        (-font.descent()..=font.ascent()).contains(&p.y),
+                        "{c}: {p:?}"
+                    );
+                }
+            }
+        }
+        for sign in ['∅', '⌀'] {
+            assert_eq!(font.glyph(sign), font.glyph('Ø'));
+        }
+        assert_eq!(font.glyph('−'), font.glyph('-'));
+    }
+
+    #[test]
     fn a_character_the_font_lacks_is_a_box_and_keeps_the_width() {
         let font = Font::simplex();
-        let with = font.advance("a€b");
+        let with = font.advance("a雪b");
         let without = font.advance("a0b");
         assert!(
             close(with, without),
             "a missing glyph is as wide as a digit"
         );
-        let strokes = font.strokes("€", Point2::ORIGIN, 1.0, 0.0);
+        let strokes = font.strokes("雪", Point2::ORIGIN, 1.0, 0.0);
         assert_eq!(strokes.len(), 1);
         assert_eq!(strokes[0].len(), 5, "a closed box");
         assert!(font.advance("") == 0.0);
@@ -1058,7 +1423,7 @@ mod tests {
         /// characters the font lacks included.
         #[test]
         fn strokes_lie_within_the_metrics_box_at_any_angle(
-            text in "[ -~é€±ºª]{0,12}",
+            text in "[ -~é€±ºª雪⌀½µß₂]{0,12}",
             height in 0.1..100.0f64,
             angle in -7.0..7.0f64,
             ox in -1000.0..1000.0f64,
