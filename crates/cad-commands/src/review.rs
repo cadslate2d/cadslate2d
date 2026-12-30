@@ -22,6 +22,9 @@ const OVERLAP: f64 = 0.2;
 /// at the sheet's scale.
 const FILLED: f64 = 0.12;
 
+/// An object of the drawing and the box round it.
+type Boxed<'e> = (EntityId, &'e Entity, Aabb);
+
 /// What is wrong with `drawing` as a sheet, each finding a sentence; empty
 /// when nothing is.
 pub fn review(drawing: &Drawing) -> Vec<String> {
@@ -60,24 +63,40 @@ pub fn review(drawing: &Drawing) -> Vec<String> {
     findings.extend(structure(drawing));
     findings.extend(dimensions_on_nothing(drawing));
     findings.extend(on_layer_zero(drawing));
-    if let Some(sheet) = sheet(drawing, &boxed) {
-        findings.extend(off_the_sheet(&sheet, &boxed));
+    let sheets = sheets(drawing, &boxed);
+    if !sheets.is_empty() {
+        findings.extend(off_the_sheets(&sheets, &boxed));
         // A sheet with nothing drawn on it is one asked for alone — a title
         // block round views already drawn, which the review does not see:
         // only what is drawn on the sheet can be too small or undimensioned.
-        let drawn = boxed
-            .iter()
-            .any(|(id, entity, _)| !sheet.members.contains(id) && words(entity).is_none());
-        if !drawn {
+        let drawn: Vec<(&Sheet, Vec<Boxed>)> = by_sheet(&sheets, &boxed)
+            .into_iter()
+            .filter(|(sheet, on)| {
+                on.iter()
+                    .any(|(id, entity, _)| !sheet.members.contains(id) && words(entity).is_none())
+            })
+            .collect();
+        if drawn.is_empty() {
             return findings;
         }
-        findings.extend(sliver(&sheet, &boxed));
-        let unit = crate::compose::sheet_of(drawing).map_or(1.0, |s| s.frame.units_per_mm);
-        findings.extend(hiding_fills(drawing, &boxed, unit));
+        // What is read at a sheet's scale, or against its size, is said of
+        // each sheet by itself, named where there are several.
+        let of_each = |check: &dyn Fn(&Sheet, &[Boxed]) -> Vec<String>| {
+            let mut said = Vec::new();
+            for (sheet, on) in &drawn {
+                let found = check(sheet, on).into_iter();
+                said.extend(found.map(|f| said_of(&sheet.number, sheets.len(), f)));
+            }
+            said
+        };
+        findings.extend(of_each(&sliver));
+        findings.extend(of_each(&|sheet, on| {
+            hiding_fills(drawing, on, sheet.units_per_mm)
+        }));
         findings.extend(scales_said(drawing));
         findings.extend(fills_over_voids(drawing, &boxed));
         findings.extend(labels_on_lines(drawing, &boxed));
-        findings.extend(too_small(drawing, &sheet, &boxed));
+        findings.extend(of_each(&too_small));
         let dimensioned = boxed
             .iter()
             .any(|(_, entity, _)| matches!(entity, Entity::Dimension(_)));
@@ -507,24 +526,55 @@ const STANDARD_SCALES: [f64; 19] = [
     2000.0, 2500.0, 5000.0, 10000.0,
 ];
 
-/// `intent` with its sheet on `paper` at 1:`to`, and a dimension scale
-/// that was the sheet's moved with it.
+/// The operations of the sheet that operation `at` is on: from its title
+/// block — from the document's start, for the first — to the next one.
+fn sheet_operations(operations: &[cad_intent::Operation], at: usize) -> std::ops::Range<usize> {
+    let mut range = 0..operations.len();
+    let blocks = operations
+        .iter()
+        .enumerate()
+        .filter(|(_, op)| matches!(op, cad_intent::Operation::TitleBlock { .. }));
+    for (block, _) in blocks.skip(1) {
+        if block > at {
+            range.end = block;
+            break;
+        }
+        range.start = block;
+    }
+    range
+}
+
+/// `intent` as far as the sheet of the operations `own` goes, that sheet on
+/// `paper`: what comes after it says nothing of whether it composes.
+fn on_paper(
+    intent: &cad_intent::Intent,
+    own: &std::ops::Range<usize>,
+    paper: cad_intent::PaperSize,
+) -> cad_intent::Intent {
+    let mut tried = intent.clone();
+    tried.operations.truncate(own.end);
+    for op in &mut tried.operations[own.start..] {
+        if let cad_intent::Operation::TitleBlock { paper: on, .. } = op {
+            *on = paper;
+        }
+    }
+    tried
+}
+
+/// `intent` with the sheet of the operations `own` on `paper` at 1:`to`,
+/// and a dimension scale that was the sheet's moved with it.
 fn rescaled(
     intent: &cad_intent::Intent,
+    own: &std::ops::Range<usize>,
     paper: cad_intent::PaperSize,
     from: f64,
     to: f64,
 ) -> cad_intent::Intent {
     use cad_intent::Operation;
-    let mut tried = intent.clone();
-    for op in &mut tried.operations {
+    let mut tried = on_paper(intent, own, paper);
+    for op in &mut tried.operations[own.start..] {
         match op {
-            Operation::TitleBlock {
-                paper: on, scale, ..
-            } => {
-                *on = paper;
-                *scale = Some(to);
-            }
+            Operation::TitleBlock { scale, .. } => *scale = Some(to),
             Operation::DimScale { scale } if (*scale - from).abs() < 1e-9 => *scale = to,
             _ => {}
         }
@@ -561,6 +611,18 @@ fn review_unstated(
     stated: &crate::stated::Stated,
 ) -> Option<Vec<String>> {
     let run = |intent: &cad_intent::Intent| crate::intent::run_on_empty(intent, unit);
+    // A finding of the sheet that operation `at` is on.
+    let said = |at: usize, finding: String| {
+        let blocks: Vec<usize> = intent
+            .operations
+            .iter()
+            .enumerate()
+            .filter(|(_, op)| matches!(op, cad_intent::Operation::TitleBlock { .. }))
+            .map(|(block, _)| block)
+            .collect();
+        let number = blocks.iter().filter(|block| **block <= at).count().max(1);
+        said_of(&number.to_string(), blocks.len(), finding)
+    };
     match run(intent) {
         // A hatch passed over is still the model's to put right (#358).
         Ok((session, ran)) => {
@@ -579,31 +641,28 @@ fn review_unstated(
                     PaperSize::A1,
                     PaperSize::A0,
                 ];
-                let current = intent.operations.iter().find_map(|op| match op {
-                    Operation::TitleBlock { paper, .. } => Some(*paper),
-                    _ => None,
-                });
+                // The last sheet, which is the one `used` measures.
+                let last = intent.operations.len();
+                let own = sheet_operations(&intent.operations, last);
+                let current = intent.operations[own.clone()]
+                    .iter()
+                    .find_map(|op| match op {
+                        Operation::TitleBlock { paper, .. } => Some(*paper),
+                        _ => None,
+                    });
                 let at = current.and_then(|p| order.iter().position(|o| *o == p));
                 let smallest = at.and_then(|at| {
                     order[..at]
                         .iter()
                         .rev()
-                        .take_while(|smaller| {
-                            let mut tried = intent.clone();
-                            for op in &mut tried.operations {
-                                if let Operation::TitleBlock { paper, .. } = op {
-                                    *paper = **smaller;
-                                }
-                            }
-                            run(&tried).is_ok()
-                        })
+                        .take_while(|smaller| run(&on_paper(intent, &own, **smaller)).is_ok())
                         .last()
                         .copied()
                 });
                 if let (Some(paper), Some(smaller)) = (current, smallest) {
-                    findings.push(format!(
+                    findings.push(said(last, format!(
                         "The views take under a third of the {paper:?} sheet, and they compose on {smaller:?} at the same scale: use {smaller:?}, so the drawing fills its sheet."
-                    ));
+                    )));
                 }
             }
             findings.extend(ran.iter().filter_map(|r| r.skipped.as_ref()).map(|why| {
@@ -618,9 +677,14 @@ fn review_unstated(
         // refusal is the program's answer to the request, not a finding.
         // The smallest paper it composes on, the rest the same, is said.
         Err(crate::intent::RunError::Refused {
-            command, reason, ..
+            operation,
+            command,
+            reason,
         }) if COMPOSING.contains(&command) => {
             use cad_intent::{Operation, PaperSize};
+            // The sheet that was refused, of several.
+            let own = sheet_operations(&intent.operations, operation);
+            let sheet = &intent.operations[own.clone()];
             let larger = |paper: PaperSize| {
                 let order = [
                     PaperSize::A4,
@@ -632,7 +696,7 @@ fn review_unstated(
                 let at = order.iter().position(|p| *p == paper).unwrap_or(0);
                 order[at + 1..].to_vec()
             };
-            let current = intent.operations.iter().find_map(|op| match op {
+            let current = sheet.iter().find_map(|op| match op {
                 Operation::TitleBlock { paper, .. } => Some(*paper),
                 _ => None,
             });
@@ -646,7 +710,7 @@ fn review_unstated(
             // What the request fixed is not advised away (#358): no other
             // paper when it named one, no other scale when it gave the
             // sheet's.
-            let sheet_scale = intent.operations.iter().find_map(|op| match op {
+            let sheet_scale = sheet.iter().find_map(|op| match op {
                 Operation::TitleBlock { scale, .. } => Some(scale.unwrap_or(1.0)),
                 _ => None,
             });
@@ -654,22 +718,16 @@ fn review_unstated(
             let scale_fixed = sheet_scale
                 .is_some_and(|n| stated.scales.iter().any(|s| (s * n - 1.0).abs() < 1e-9));
             let fits = current.filter(|_| room && !paper_fixed).and_then(|paper| {
-                larger(paper).into_iter().find(|bigger| {
-                    let mut tried = intent.clone();
-                    for op in &mut tried.operations {
-                        if let Operation::TitleBlock { paper, .. } = op {
-                            *paper = *bigger;
-                        }
-                    }
-                    run(&tried).is_ok()
-                })
+                larger(paper)
+                    .into_iter()
+                    .find(|bigger| run(&on_paper(intent, &own, *bigger)).is_ok())
             });
             // No paper large enough at this scale: the first standard scale,
             // on this paper or on A0, at which it does compose — a number to
             // give back, as a detail is told the ratio that fits (#358).
             let scaled = (room && fits.is_none() && !paper_fixed && !scale_fixed)
                 .then(|| {
-                    let (paper, scale) = intent.operations.iter().find_map(|op| match op {
+                    let (paper, scale) = sheet.iter().find_map(|op| match op {
                         Operation::TitleBlock { paper, scale, .. } => {
                             Some((*paper, scale.unwrap_or(1.0)))
                         }
@@ -685,7 +743,7 @@ fn review_unstated(
                             .iter()
                             .copied()
                             .filter(|n| *n > scale)
-                            .find(|n| run(&rescaled(intent, on, scale, *n)).is_ok())
+                            .find(|n| run(&rescaled(intent, &own, on, scale, *n)).is_ok())
                             .map(|n| (on, n))
                     })
                 })
@@ -715,12 +773,13 @@ fn review_unstated(
             // materials needed. Told the width that composes, or that the
             // sheet composes without them, a model is not left to guess.
             let notes = if room && fits.is_none() && scaled.is_none() {
-                notes_room(intent, |tried| run(tried).is_ok())
+                notes_room(intent, &own, |tried| run(tried).is_ok())
             } else {
                 String::new()
             };
-            Some(vec![format!(
-                "The sheet could not be composed: {reason}.{advice}{notes}"
+            Some(vec![said(
+                operation,
+                format!("The sheet could not be composed: {reason}.{advice}{notes}"),
             )])
         }
         // So is what a view's own drawing refuses — a hatch with no closed
@@ -754,14 +813,15 @@ const NARROWEST_NOTES: f64 = 40.0;
 /// How a sheet with no room composes by its notes: the widest width, in
 /// steps of ten paper millimetres below the widest they have, at which it
 /// does, every note no wider — or, at none, whether it does without them.
-/// Empty when it has no notes, or composes neither way.
+/// Empty when it has no notes, or composes neither way. The sheet is that
+/// of the operations `own`; another's notes are left as they are.
 fn notes_room(
     intent: &cad_intent::Intent,
+    own: &std::ops::Range<usize>,
     composes: impl Fn(&cad_intent::Intent) -> bool,
 ) -> String {
     use cad_intent::Operation;
-    let widest = intent
-        .operations
+    let widest = intent.operations[own.clone()]
         .iter()
         .filter_map(|op| match op {
             Operation::Notes { width, .. } => Some(width.unwrap_or(crate::commands::notes::WIDTH)),
@@ -775,7 +835,8 @@ fn notes_room(
     };
     let narrowed = |at: f64| {
         let mut tried = intent.clone();
-        for op in &mut tried.operations {
+        tried.operations.truncate(own.end);
+        for op in &mut tried.operations[own.start..] {
             if let Operation::Notes { width, .. } = op {
                 *width = Some(width.unwrap_or(crate::commands::notes::WIDTH).min(at));
             }
@@ -794,9 +855,12 @@ fn notes_room(
         at -= 10.0;
     }
     let mut without = intent.clone();
-    without
-        .operations
-        .retain(|op| !matches!(op, Operation::Notes { .. }));
+    without.operations.truncate(own.end);
+    let mut at = 0;
+    without.operations.retain(|op| {
+        at += 1;
+        at <= own.start || !matches!(op, Operation::Notes { .. })
+    });
     if composes(&without) {
         return " Without its notes the sheet composes, at any width they take: leave out notes the request does not ask for, and say in `reply` what they would have said.".to_owned();
     }
@@ -1252,11 +1316,8 @@ fn overlapping_texts(texts: &[(String, Aabb)]) -> Vec<String> {
 /// Text too small to read on paper (#358): under 1.8 mm once the sheet's
 /// scale is taken out of its height. Said with the height on paper and
 /// the height that would read.
-fn too_small(drawing: &Drawing, sheet: &Sheet, boxed: &[(EntityId, &Entity, Aabb)]) -> Vec<String> {
-    let Some(frame) = crate::compose::sheet_of(drawing).map(|s| s.frame) else {
-        return Vec::new();
-    };
-    let per_mm = frame.units_per_mm;
+fn too_small(sheet: &Sheet, boxed: &[(EntityId, &Entity, Aabb)]) -> Vec<String> {
+    let per_mm = sheet.units_per_mm;
     let small: Vec<(String, f64)> = boxed
         .iter()
         .filter(|(id, _, _)| !sheet.members.contains(id))
@@ -1353,35 +1414,83 @@ fn on_layer_zero(drawing: &Drawing) -> Vec<String> {
     )]
 }
 
-/// The sheet a title block drew: the largest closed outline of its group,
-/// and the members of the group, which are the sheet itself.
+/// A finding of the sheet `number`, which it names where the drawing has
+/// several: they are numbered in the order of their title blocks.
+fn said_of(number: &str, sheets: usize, finding: String) -> String {
+    if sheets > 1 {
+        format!("On sheet {number}: {finding}")
+    } else {
+        finding
+    }
+}
+
+/// A sheet a title block drew: its number, as in `TITLE-2`, the largest closed
+/// outline of the group, its members, which are the sheet itself, and how
+/// many drawing units a millimetre of its paper is.
 struct Sheet {
+    number: String,
     edge: Aabb,
     members: Vec<EntityId>,
+    units_per_mm: f64,
 }
 
-fn sheet(drawing: &Drawing, boxed: &[(EntityId, &Entity, Aabb)]) -> Option<Sheet> {
-    let (_, group) = drawing
+/// Every sheet of the drawing: it may hold several beside each other, each
+/// at a scale of its own.
+fn sheets(drawing: &Drawing, boxed: &[(EntityId, &Entity, Aabb)]) -> Vec<Sheet> {
+    drawing
         .groups()
         .iter()
-        .find(|(_, group)| group.name.starts_with(GROUP))?;
-    let edge = boxed
-        .iter()
-        .filter(|(id, entity, _)| {
-            group.members.contains(id) && matches!(entity, Entity::Polyline(p) if p.closes())
+        .filter_map(|(_, group)| {
+            let number = group.name.strip_prefix(GROUP)?;
+            let frame = crate::titleblock::SheetFrame::read(&group.description)?;
+            let edge = boxed
+                .iter()
+                .filter(|(id, entity, _)| {
+                    group.members.contains(id)
+                        && matches!(entity, Entity::Polyline(p) if p.closes())
+                })
+                .map(|(_, _, b)| *b)
+                .max_by(|a, b| area(a).total_cmp(&area(b)))?;
+            Some(Sheet {
+                number: number.to_owned(),
+                edge,
+                members: group.members.clone(),
+                units_per_mm: frame.units_per_mm,
+            })
         })
-        .map(|(_, _, b)| *b)
-        .max_by(|a, b| area(a).total_cmp(&area(b)))?;
-    Some(Sheet {
-        edge,
-        members: group.members.clone(),
-    })
+        .collect()
 }
 
-fn off_the_sheet(sheet: &Sheet, boxed: &[(EntityId, &Entity, Aabb)]) -> Vec<String> {
+/// Each sheet with what is on it: an object goes to the sheet its middle
+/// is on, or, off them all, to the nearest.
+fn by_sheet<'s, 'e>(sheets: &'s [Sheet], boxed: &[Boxed<'e>]) -> Vec<(&'s Sheet, Vec<Boxed<'e>>)> {
+    let mut on: Vec<(&Sheet, Vec<_>)> = sheets.iter().map(|s| (s, Vec::new())).collect();
+    for object in boxed {
+        let middle = object.2.center();
+        let away = |sheet: &Sheet| {
+            let (lo, hi) = (sheet.edge.min(), sheet.edge.max());
+            let nearest = Point2::new(middle.x.clamp(lo.x, hi.x), middle.y.clamp(lo.y, hi.y));
+            nearest.distance_to(middle)
+        };
+        if let Some((_, held)) = on
+            .iter_mut()
+            .min_by(|(a, _), (b, _)| away(a).total_cmp(&away(b)))
+        {
+            held.push(*object);
+        }
+    }
+    on
+}
+
+/// What is on no sheet of the drawing.
+fn off_the_sheets(sheets: &[Sheet], boxed: &[(EntityId, &Entity, Aabb)]) -> Vec<String> {
     let outside: Vec<String> = boxed
         .iter()
-        .filter(|(id, _, b)| !sheet.members.contains(id) && !inside(&sheet.edge, b))
+        .filter(|(id, _, b)| {
+            !sheets
+                .iter()
+                .any(|sheet| sheet.members.contains(id) || inside(&sheet.edge, b))
+        })
         .map(|(_, entity, _)| match words(entity) {
             Some(words) => format!("the text \"{words}\""),
             None => format!("a {}", entity.kind_name()),
@@ -1393,9 +1502,14 @@ fn off_the_sheet(sheet: &Sheet, boxed: &[(EntityId, &Entity, Aabb)]) -> Vec<Stri
     let count = outside.len();
     let named: Vec<String> = outside.into_iter().take(SPELLED_OUT).collect();
     vec![format!(
-        "{count} object{} lie{} outside the sheet ({}): place every view and note inside the border, or choose a larger sheet.",
+        "{count} object{} lie{} outside {} ({}): place every view and note inside the border, or choose a larger sheet.",
         if count == 1 { "" } else { "s" },
         if count == 1 { "s" } else { "" },
+        if sheets.len() == 1 {
+            "the sheet"
+        } else {
+            "every sheet"
+        },
         named.join(", ")
     )]
 }
@@ -2208,5 +2322,159 @@ mod tests {
         ]);
         h.enter_all(&["TEXT", "0,0", "5", "0", "GENERAL NOTES"]);
         assert_eq!(review(h.session.drawing()), Vec::<String>::new());
+    }
+
+    /// A sheet of one document: its title block at `x`, and a dimensioned
+    /// view of a part `w` × `h` with a label of a height that reads at the
+    /// sheet's scale, and hatching whose lines are as far apart there as
+    /// they should be.
+    fn sheet_at(x: f64, paper: &str, scale: f64, id: &str, (w, h): (f64, f64)) -> String {
+        let (label, off) = (3.0 * scale, 12.0 * scale);
+        format!(
+            r#"{{"op": "title_block", "paper": "{paper}", "scale": {scale}, "title": "SHEET {id}", "at": [{x}, 0]}},
+               {{"op": "view", "id": "{id}", "placed": "principal", "title": "VIEW {id}", "operations": [
+                   {{"op": "rectangle", "corner": [0, 0], "opposite": [{w}, {h}]}},
+                   {{"op": "hatch", "pattern": "ANSI31", "scale": {}, "inside": [{}, {}]}},
+                   {{"op": "text", "at": [{}, {}], "height": {label}, "text": "PART {id}"}},
+                   {{"op": "dim_linear", "from": [0, 0], "to": [{w}, 0], "at": [{}, -{off}]}}]}}"#,
+            1.5 * scale,
+            w / 2.0,
+            h / 2.0,
+            w / 4.0,
+            h / 2.0,
+            w / 2.0
+        )
+    }
+
+    fn document(sheets: &[String]) -> cad_intent::Intent {
+        cad_intent::parse(&format!(
+            r#"{{"version": {}, "operations": [{}]}}"#,
+            cad_intent::VERSION,
+            sheets.join(", ")
+        ))
+        .unwrap()
+    }
+
+    /// A document of two sheets beside each other, at scales of their own:
+    /// what is on the second is not off the first, and what is read at one
+    /// sheet's scale is not measured by the other's, whichever comes last.
+    #[test]
+    fn each_sheet_of_a_document_is_reviewed_as_itself() {
+        let detail = || sheet_at(0.0, "A3", 1.0, "detail", (250.0, 160.0));
+        let site = || sheet_at(1000.0, "A3", 50.0, "site", (12500.0, 8000.0));
+        for sheets in [[detail(), site()], [site(), detail()]] {
+            assert_eq!(
+                review_document(&document(&sheets), Some("mm")),
+                Some(vec![]),
+                "{sheets:?}"
+            );
+        }
+    }
+
+    /// The same document run twice in one drawing: its second sheet is
+    /// drawn to the right of the first.
+    #[test]
+    fn a_sheet_drawn_beside_another_is_not_off_it() {
+        let intent = document(&[
+            sheet_at(0.0, "A3", 1.0, "front", (200.0, 120.0)),
+            r#"{"op": "bill_of_materials", "parts": [{"number": 1, "name": "Block", "quantity": 1}]}"#.to_owned(),
+        ]);
+        let mut h = Harness::new();
+        h.enter_all(&["UNITS", "mm"]);
+        for sheets in 1..=2 {
+            h.session
+                .run_intent(&intent)
+                .unwrap_or_else(|e| panic!("{e:?}: {:?}", h.log()));
+            let drawing = h.session.drawing();
+            assert_eq!(review(drawing), Vec::<String>::new(), "{sheets} sheets");
+        }
+        // Between the two, and beyond both: on neither.
+        h.enter_all(&["TEXT", "-500,-500", "5", "0", "STRAY NOTE"]);
+        let edge = crate::compose::sheet_of(h.session.drawing())
+            .unwrap()
+            .frame
+            .border;
+        let left = format!("{},150", edge.min().x - 60.0);
+        h.enter_all(&["CIRCLE", &left, "50"]);
+        let findings = review(h.session.drawing());
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert!(
+            findings[0].starts_with(
+                "2 objects lie outside every sheet (the text \"STRAY NOTE\", a circle)"
+            ),
+            "{findings:?}"
+        );
+    }
+
+    /// A fault of one sheet of several is said of that sheet, whichever it
+    /// is: a drawing that fills a sliver of it, text too small at its scale.
+    #[test]
+    fn a_fault_of_one_sheet_is_said_of_that_sheet() {
+        let good = |x: f64| sheet_at(x, "A3", 1.0, "good", (250.0, 160.0));
+        let bad = |x: f64| {
+            format!(
+                r#"{{"op": "title_block", "paper": "A3", "scale": 50, "title": "SITE", "at": [{x}, 0]}},
+                   {{"op": "rectangle", "corner": [{}, 6000], "opposite": [{}, 6160]}},
+                   {{"op": "text", "at": [{}, 6050], "height": 5, "text": "TINY"}}"#,
+                x + 6000.0,
+                x + 6250.0,
+                x + 6050.0
+            )
+        };
+        for (sheets, n) in [
+            ([good(0.0), bad(1000.0)], 2),
+            ([bad(0.0), good(30000.0)], 1),
+        ] {
+            let findings = review_document(&document(&sheets), Some("mm")).unwrap();
+            let on = |what: &str| {
+                findings
+                    .iter()
+                    .any(|f| f.starts_with(&format!("On sheet {n}: ")) && f.contains(what))
+            };
+            assert!(on("fills only 0% of the sheet"), "{findings:?}");
+            assert!(on("\"TINY\" 0.1 mm"), "{findings:?}");
+            assert!(
+                findings
+                    .iter()
+                    .all(|f| f.starts_with(&format!("On sheet {n}: "))),
+                "{findings:?}"
+            );
+        }
+    }
+
+    /// Paper is advised for the sheet that needs it, tried alone: the size
+    /// of the first says nothing of the second's.
+    #[test]
+    fn paper_is_advised_for_the_sheet_that_needs_it() {
+        let first = || sheet_at(0.0, "A1", 1.0, "first", (550.0, 350.0));
+        let roomy = sheet_at(1000.0, "A2", 1.0, "second", (250.0, 160.0));
+        let findings = review_document(&document(&[first(), roomy]), Some("mm")).unwrap();
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert!(
+            findings[0].starts_with("On sheet 2: The views take under a third of the A2 sheet")
+                && findings[0].contains("compose on A3"),
+            "{findings:?}"
+        );
+        let crowded = || sheet_at(1000.0, "A4", 1.0, "second", (450.0, 200.0));
+        let third = || sheet_at(3000.0, "A4", 1.0, "third", (3000.0, 2000.0));
+        for sheets in [vec![first(), crowded()], vec![first(), crowded(), third()]] {
+            let findings = review_document(&document(&sheets), Some("mm")).unwrap();
+            assert_eq!(findings.len(), 1, "{findings:?}");
+            assert!(
+                findings[0].starts_with("On sheet 2: The sheet could not be composed")
+                    && findings[0].contains("composes on A2: use A2"),
+                "{findings:?}"
+            );
+        }
+        // Nor is what a sheet's own notes take lost to a sheet after it.
+        let noted = sheet_at(0.0, "A4", 1.0, "noted", (120.0, 100.0))
+            + r#", {"op": "notes", "lines": ["Break all edges."], "width": 200}"#;
+        let stated = crate::stated::stated("two A4 sheets, one of them on an A4 sheet at 1:1");
+        let findings = review_stated(&document(&[noted, third()]), Some("mm"), &stated).unwrap();
+        assert!(
+            findings[0].starts_with("On sheet 1: The sheet could not be composed: View notes")
+                && findings[0].contains(" With the notes no wider than "),
+            "{findings:?}"
+        );
     }
 }
