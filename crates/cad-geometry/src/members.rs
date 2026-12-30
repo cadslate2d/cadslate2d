@@ -104,56 +104,60 @@ fn join(members: &[Member], tolerance: LinearTolerance) -> Vec<Joined> {
             sources: vec![i],
         })
         .collect();
-    let same = |a: Point2, b: Point2| tolerance.coincident(a, b);
-    loop {
-        let mut merged = false;
-        'search: for i in 0..joined.len() {
-            for j in (i + 1)..joined.len() {
-                let (a, b) = (&joined[i], &joined[j]);
-                if (a.width - b.width).abs() > tolerance.value() {
-                    continue;
-                }
-                let (da, db) = (a.direction(), b.direction());
-                let parallel = (da.x * db.y - da.y * db.x).abs() < 1e-9;
-                if !parallel {
-                    continue;
-                }
-                // The far ends, when they share an end; and the shared end
-                // between them on the line.
-                let ends = if same(a.end, b.start) {
-                    Some((a.start, b.end))
-                } else if same(a.end, b.end) {
-                    Some((a.start, b.start))
-                } else if same(a.start, b.start) {
-                    Some((a.end, b.end))
-                } else if same(a.start, b.end) {
-                    Some((a.end, b.start))
-                } else {
-                    None
-                };
-                let Some((from, to)) = ends else { continue };
-                // Collinear and end to end, not folded back on itself.
-                if from.distance_to(to) + tolerance.value() < a.length() + b.length() {
-                    continue;
-                }
-                let mut sources = a.sources.clone();
-                sources.extend(&b.sources);
-                sources.sort_unstable();
-                joined[i] = Joined {
-                    start: from,
-                    end: to,
-                    width: a.width,
-                    sources,
-                };
+    // Each against those after it, looked at again as it grows: what it was
+    // not joined to before it, it is not joined to longer (#614).
+    let mut i = 0;
+    while i < joined.len() {
+        let next = (i + 1..joined.len())
+            .find_map(|j| Some((j, end_to_end(&joined[i], &joined[j], tolerance)?)));
+        match next {
+            Some((j, longer)) => {
+                joined[i] = longer;
                 joined.remove(j);
-                merged = true;
-                break 'search;
             }
-        }
-        if !merged {
-            return joined;
+            None => i += 1,
         }
     }
+    joined
+}
+
+/// `a` and `b` as one member, when they are of one width, share an end, and
+/// go on from it in a line.
+fn end_to_end(a: &Joined, b: &Joined, tolerance: LinearTolerance) -> Option<Joined> {
+    if (a.width - b.width).abs() > tolerance.value() {
+        return None;
+    }
+    // The far ends, when they share an end; and the shared end between them
+    // on the line.
+    let same = |a: Point2, b: Point2| tolerance.coincident(a, b);
+    let (from, to) = if same(a.end, b.start) {
+        (a.start, b.end)
+    } else if same(a.end, b.end) {
+        (a.start, b.start)
+    } else if same(a.start, b.start) {
+        (a.end, b.end)
+    } else if same(a.start, b.end) {
+        (a.end, b.start)
+    } else {
+        return None;
+    };
+    let (da, db) = (a.direction(), b.direction());
+    if (da.x * db.y - da.y * db.x).abs() >= 1e-9 {
+        return None;
+    }
+    // Collinear and end to end, not folded back on itself.
+    if from.distance_to(to) + tolerance.value() < a.length() + b.length() {
+        return None;
+    }
+    let mut sources = a.sources.clone();
+    sources.extend(&b.sources);
+    sources.sort_unstable();
+    Some(Joined {
+        start: from,
+        end: to,
+        width: a.width,
+        sources,
+    })
 }
 
 /// How one end of a member is cut: the two corners, on its right and its

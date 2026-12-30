@@ -994,6 +994,41 @@ fn an_elevation_of_the_plan_just_drawn_is_the_one_typed() {
     );
 }
 
+/// #614: 200 walls that cross froze the page for over a minute, and as long
+/// again to show them as a proposal and to accept it: the faces, the group
+/// that holds them, and the selection that grows to it each looked at every
+/// line for every line. The bound is generous, for an unoptimised build.
+#[test]
+fn a_plan_of_many_walls_is_proposed_and_accepted_at_once() {
+    let walls: Vec<String> = (0..100)
+        .flat_map(|i| {
+            let c = i * 4000 + 2000;
+            [
+                format!(r#"{{"from": [0, {c}], "to": [400000, {c}], "thickness": 200}}"#),
+                format!(r#"{{"from": [{c}, 0], "to": [{c}, 400000], "thickness": 200}}"#),
+            ]
+        })
+        .collect();
+    let intent = document(&format!(
+        r#"{{"op": "walls", "walls": [{}]}}"#,
+        walls.join(", ")
+    ));
+    let mut h = Harness::new();
+    h.enter_all(&["UNITS", "mm"]);
+    let started = std::time::Instant::now();
+    h.session.propose(intent);
+    h.session.accept_proposal();
+    let summary = h.session.selection_summary();
+    assert_eq!(h.entities().len(), 40_800);
+    assert_eq!(summary.count, 40_800);
+    assert_eq!(summary.groups, ["WALLS-1"]);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
 /// #338: a section through a plan drawn by the same document is the one
 /// typed.
 #[test]

@@ -4680,14 +4680,20 @@ impl TransactionBuilder<'_> {
         if members.is_empty() {
             return Err(TransactionError::EmptyGroup);
         }
+        let removed: HashSet<EntityId> = self
+            .changes
+            .iter()
+            .filter_map(|change| match change {
+                Change::Entity(EntityChange::Remove { id, .. }) => Some(*id),
+                _ => None,
+            })
+            .collect();
         let mut seen = HashSet::new();
         for member in members {
             // What this transaction touched is looked up in it; the rest
             // in the drawing.
             let there = if self.touched.contains(member) {
-                !self.changes.iter().any(|change| {
-                    matches!(change, Change::Entity(EntityChange::Remove { id, .. }) if id == member)
-                })
+                !removed.contains(member)
             } else {
                 self.drawing.entities.record(*member).is_some()
             };

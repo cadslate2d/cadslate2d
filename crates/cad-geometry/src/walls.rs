@@ -20,8 +20,10 @@
 //!
 //! What is drawn are segments and arcs, in the walls' own units.
 
+use std::collections::HashMap;
+
 use cad_core::tolerance::LinearTolerance;
-use cad_core::{Point2, Vec2};
+use cad_core::{Aabb, Point2, Vec2};
 
 use crate::Segment;
 use crate::members::{self, Member, MembersError};
@@ -155,80 +157,179 @@ fn cuts(s: Segment, all: &[Segment], tolerance: f64) -> Vec<f64> {
     at
 }
 
-/// The pieces of `segments` where one side is in `solid` and the other
-/// not, each once.
-fn boundary(segments: &[Segment], solid: impl Fn(Point2) -> bool, tolerance: f64) -> Vec<Segment> {
+/// A closed ring, and the box round it: most points asked about are
+/// outside the box of most rings.
+struct Boxed<'a> {
+    ring: &'a [Point2],
+    bounds: Aabb,
+}
+
+impl<'a> Boxed<'a> {
+    fn new(ring: &'a [Point2]) -> Self {
+        let first = Aabb::from_points(ring[0], ring[0]);
+        let bounds = ring
+            .iter()
+            .fold(first, |b, p| b.union(&Aabb::from_points(*p, *p)));
+        Self { ring, bounds }
+    }
+    fn contains(&self, q: Point2) -> bool {
+        self.bounds.contains_point(q) && inside(self.ring, q)
+    }
+}
+
+/// The pieces of the rings' edges where one side is in a ring of `solid`
+/// and in none of `cut_out` and the other is not, each once.
+fn boundary(solid: &[Boxed], cut_out: &[Boxed], tolerance: f64) -> Pieces {
     let probe = tolerance * PROBE;
-    let mut out: Vec<Segment> = Vec::new();
-    for s in segments {
-        let at = cuts(*s, segments, tolerance);
+    let edges: Vec<(Segment, Aabb)> = solid
+        .iter()
+        .chain(cut_out)
+        .flat_map(|b| {
+            let r = b.ring;
+            (0..r.len()).map(|i| Segment::new(r[i], r[(i + 1) % r.len()]))
+        })
+        .map(|s| (s, Aabb::from_points(s.start, s.end)))
+        .collect();
+    let mut out = Pieces::new(tolerance);
+    for (s, bounds) in &edges {
         let d = s.end - s.start;
         let length = d.length();
         if length <= tolerance {
             continue;
         }
+        // Only what is near the edge cuts it, or is on either side of it.
+        let near = bounds.expanded(2.0 * tolerance);
+        let others: Vec<Segment> = edges
+            .iter()
+            .filter(|(_, other)| near.intersects(other))
+            .map(|(o, _)| *o)
+            .collect();
+        let near = bounds.expanded(2.0 * probe);
+        let beside = |rings: &'_ [Boxed]| -> Vec<usize> {
+            (0..rings.len())
+                .filter(|&i| near.intersects(&rings[i].bounds))
+                .collect()
+        };
+        let (walls, gaps) = (beside(solid), beside(cut_out));
+        let filled = |q: Point2| {
+            walls.iter().any(|&i| solid[i].contains(q))
+                && !gaps.iter().any(|&i| cut_out[i].contains(q))
+        };
         let n = Vec2::new(-d.y / length, d.x / length);
-        for pair in at.windows(2) {
+        for pair in cuts(*s, &others, tolerance).windows(2) {
             let a = s.start + d * pair[0];
             let b = s.start + d * pair[1];
             if (b - a).length() <= tolerance {
                 continue;
             }
             let m = a + (b - a) * 0.5;
-            if solid(m + n * probe) == solid(m - n * probe) {
-                continue;
-            }
-            let same = |o: &Segment| {
-                ((o.start - a).length() <= tolerance && (o.end - b).length() <= tolerance)
-                    || ((o.start - b).length() <= tolerance && (o.end - a).length() <= tolerance)
-            };
-            if !out.iter().any(same) {
+            if filled(m + n * probe) != filled(m - n * probe) && !out.has(a, b) {
                 out.push(Segment::new(a, b));
             }
         }
     }
-    merged(out, tolerance)
+    out
 }
 
-/// `pieces` with those that continue each other in a line joined: one
-/// segment for a face, not one per piece the other edges cut it into.
-fn merged(mut pieces: Vec<Segment>, tolerance: f64) -> Vec<Segment> {
-    let near = |a: Point2, b: Point2| (a - b).length() <= tolerance;
-    loop {
-        let mut joined = None;
-        'search: for i in 0..pieces.len() {
-            for j in i + 1..pieces.len() {
-                let (p, q) = (pieces[i], pieces[j]);
-                // The end they share, and the far end of each.
-                let ends = [
-                    (p.end, p.start, q.start, q.end),
-                    (p.end, p.start, q.end, q.start),
-                    (p.start, p.end, q.start, q.end),
-                    (p.start, p.end, q.end, q.start),
-                ];
-                for (shared, a, other, b) in ends {
-                    if !near(shared, other) {
-                        continue;
+/// Pieces of faces, each longer than the tolerance, found by where their
+/// ends are: a grid of cells as wide as the tolerance, so that what ends
+/// at a point is looked up and not looked for among them all (#614).
+struct Pieces {
+    tolerance: f64,
+    /// `None` where a piece was joined to another.
+    all: Vec<Option<Segment>>,
+    /// The pieces with an end in each cell, and whether it is their `end`.
+    cells: HashMap<(i64, i64), Vec<(usize, bool)>>,
+}
+
+impl Pieces {
+    fn new(tolerance: f64) -> Self {
+        Self {
+            tolerance,
+            all: Vec::new(),
+            cells: HashMap::new(),
+        }
+    }
+
+    fn cell(&self, p: Point2) -> (i64, i64) {
+        (
+            (p.x / self.tolerance).floor() as i64,
+            (p.y / self.tolerance).floor() as i64,
+        )
+    }
+
+    fn push(&mut self, s: Segment) {
+        let i = self.all.len();
+        self.all.push(Some(s));
+        for (p, end) in [(s.start, false), (s.end, true)] {
+            self.cells.entry(self.cell(p)).or_default().push((i, end));
+        }
+    }
+
+    /// The pieces' ends within the tolerance of `p`: which piece, and the
+    /// piece from that end to its other.
+    fn ending_at(&self, p: Point2) -> impl Iterator<Item = (usize, Segment)> + '_ {
+        let (x, y) = self.cell(p);
+        (-1..=1)
+            .flat_map(move |dx| (-1..=1).map(move |dy| (x + dx, y + dy)))
+            .filter_map(|cell| self.cells.get(&cell))
+            .flatten()
+            .filter_map(move |&(i, end)| {
+                let s = self.all[i]?;
+                let from = if end { Segment::new(s.end, s.start) } else { s };
+                ((from.start - p).length() <= self.tolerance).then_some((i, from))
+            })
+    }
+
+    /// Whether there is a piece from `a` to `b`, either way round.
+    fn has(&self, a: Point2, b: Point2) -> bool {
+        self.ending_at(a)
+            .any(|(_, s)| (s.end - b).length() <= self.tolerance)
+    }
+
+    /// The piece that continues piece `i`, which is `s`, past its end, and
+    /// how far it goes: in a line with it, and nothing else ending there.
+    fn next(&self, i: usize, s: Segment) -> Option<(usize, Point2)> {
+        let mut found = None;
+        for (j, o) in self.ending_at(s.end).filter(|(j, _)| *j != i) {
+            if found.is_some_and(|(k, _)| k != j) {
+                return None;
+            }
+            let (u, v) = (s.end - s.start, o.end - s.end);
+            let lined =
+                cross(u, v).abs() <= self.tolerance * u.length().max(v.length()) && u.dot(v) > 0.0;
+            if lined || found.is_none() {
+                found = Some((j, lined.then_some(o.end)));
+            }
+        }
+        found.and_then(|(j, far)| Some((j, far?)))
+    }
+
+    /// The pieces, those that continue each other in a line joined: one
+    /// segment for a face, not one per piece the other edges cut it into.
+    fn joined(mut self) -> Vec<Segment> {
+        for i in 0..self.all.len() {
+            while let Some(s) = self.all[i] {
+                let back = Segment::new(s.end, s.start);
+                let (forth, back) = (self.next(i, s), self.next(i, back));
+                // The earlier piece first.
+                let (j, joined) = match (forth, back) {
+                    (Some((j, far)), back) if back.is_none_or(|(k, _)| j <= k) => {
+                        (j, Segment::new(s.start, far))
                     }
-                    let (u, v) = (shared - a, b - shared);
-                    let lined = cross(u, v).abs() <= tolerance * u.length().max(v.length())
-                        && u.dot(v) > 0.0;
-                    // Joined only where nothing else meets that point.
-                    let alone = pieces.iter().enumerate().all(|(k, o)| {
-                        k == i || k == j || (!near(o.start, shared) && !near(o.end, shared))
-                    });
-                    if lined && alone {
-                        joined = Some((i, j, Segment::new(a, b)));
-                        break 'search;
-                    }
+                    (_, Some((k, far))) => (k, Segment::new(s.end, far)),
+                    _ => break,
+                };
+                self.all[j] = None;
+                self.all[i] = Some(joined);
+                for (p, end) in [(joined.start, false), (joined.end, true)] {
+                    let cell = self.cells.entry(self.cell(p)).or_default();
+                    cell.retain(|(k, _)| *k != i);
+                    cell.push((i, end));
                 }
             }
         }
-        let Some((i, j, s)) = joined else {
-            return pieces;
-        };
-        pieces.remove(j);
-        pieces[i] = s;
+        self.all.into_iter().flatten().collect()
     }
 }
 
@@ -305,22 +406,9 @@ pub fn walls(walls: &[Wall], openings: &[Opening]) -> Result<Walled, WallsError>
             Kind::Opening => {}
         }
     }
-    let mut edges: Vec<Segment> = Vec::new();
-    for ring in &rings {
-        let r = &ring.ring;
-        for i in 0..r.len() {
-            edges.push(Segment::new(r[i], r[(i + 1) % r.len()]));
-        }
-    }
-    for b in &cut_out {
-        for i in 0..4 {
-            edges.push(Segment::new(b[i], b[(i + 1) % 4]));
-        }
-    }
-    let solid = |q: Point2| {
-        rings.iter().any(|o| inside(&o.ring, q)) && !cut_out.iter().any(|b| inside(b, q))
-    };
-    out.faces = boundary(&edges, solid, tolerance.value());
+    let solid: Vec<Boxed> = rings.iter().map(|o| Boxed::new(&o.ring)).collect();
+    let gaps: Vec<Boxed> = cut_out.iter().map(|b| Boxed::new(b)).collect();
+    out.faces = boundary(&solid, &gaps, tolerance.value()).joined();
     Ok(out)
 }
 
@@ -489,6 +577,110 @@ mod tests {
         assert_eq!(
             walls(&one, &[door(0, 300.0, 300.0), door(0, 500.0, 300.0)]),
             Err(WallsError::Overlap(1))
+        );
+    }
+
+    /// Pieces joined as [`Pieces::joined`] joins them, by looking at every
+    /// pair and starting over after each: what the grid is held to.
+    fn joined_by_pairs(mut pieces: Vec<Segment>, tolerance: f64) -> Vec<Segment> {
+        let near = |a: Point2, b: Point2| (a - b).length() <= tolerance;
+        let pair = |pieces: &[Segment]| {
+            for i in 0..pieces.len() {
+                for j in i + 1..pieces.len() {
+                    let (p, q) = (pieces[i], pieces[j]);
+                    for (a, shared) in [(p.start, p.end), (p.end, p.start)] {
+                        for (other, b) in [(q.start, q.end), (q.end, q.start)] {
+                            let (u, v) = (shared - a, b - shared);
+                            if near(shared, other)
+                                && cross(u, v).abs() <= tolerance * u.length().max(v.length())
+                                && u.dot(v) > 0.0
+                                && pieces.iter().enumerate().all(|(k, o)| {
+                                    k == i
+                                        || k == j
+                                        || !(near(o.start, shared) || near(o.end, shared))
+                                })
+                            {
+                                return Some((i, j, Segment::new(a, b)));
+                            }
+                        }
+                    }
+                }
+            }
+            None
+        };
+        while let Some((i, j, s)) = pair(&pieces) {
+            pieces.remove(j);
+            pieces[i] = s;
+        }
+        pieces
+    }
+
+    proptest::proptest! {
+        /// #614: joined in one pass, the pieces of a face are the segments
+        /// joining them pair by pair gives, in the same order: the walls on
+        /// a grid, so that they cross, end on each other, go on from each
+        /// other, and lie along each other, near the origin and far from it.
+        #[test]
+        fn pieces_are_joined_as_pair_by_pair(
+            lines in proptest::collection::vec((0..6i32, 0..6i32, 0..6i32, 0..6i32, 1..4i32), 1..10),
+            far in proptest::bool::ANY,
+        ) {
+            let off = if far { 1.0e6 } else { 0.0 };
+            let at = |i: i32| f64::from(i) * 1000.0 + off;
+            let members: Vec<Member> = lines
+                .iter()
+                .filter(|(a, b, c, d, _)| (a, b) != (c, d))
+                .map(|(a, b, c, d, t)| Member {
+                    centre: Segment::new(p(at(*a), at(*b)), p(at(*c), at(*d))),
+                    width: f64::from(*t) * 100.0,
+                })
+                .collect();
+            let tolerance = LinearTolerance::DEFAULT.at_magnitude(at(6));
+            let rings = members::outlines(&members, tolerance).unwrap();
+            let solid: Vec<Boxed> = rings.iter().map(|o| Boxed::new(&o.ring)).collect();
+            let pieces = boundary(&solid, &[], tolerance.value());
+            let all: Vec<Segment> = pieces.all.iter().copied().flatten().collect();
+            proptest::prop_assert_eq!(
+                pieces.joined(),
+                joined_by_pairs(all, tolerance.value())
+            );
+        }
+    }
+
+    /// #614: 200 walls that cross took over a minute, and a grid of rooms
+    /// drawn wall by wall as long: they are made in a time that grows with
+    /// what is drawn. The bound is generous, for an unoptimised build.
+    #[test]
+    fn a_plan_of_many_walls_is_made_at_once() {
+        let started = std::time::Instant::now();
+        let (n, length) = (100, 400_000.0);
+        let mut crossing = Vec::new();
+        for i in 0..n {
+            let c = f64::from(i) * 4000.0 + 2000.0;
+            let t = if i % 2 == 0 { 200.0 } else { 100.0 };
+            crossing.push(wall((0.0, c), (length, c), t));
+            crossing.push(wall((c, 0.0), (c, length), t));
+        }
+        let w = walls(&crossing, &[]).unwrap();
+        // Each wall's two faces broken at every crossing, and its two ends.
+        assert_eq!(w.faces.len(), 200 * (2 * 101 + 2));
+
+        // Forty rooms by forty, a wall for each side of each.
+        let mut rooms = Vec::new();
+        for i in 0..=40 {
+            for j in 0..40 {
+                let [a, b, c] = [i, j, j + 1].map(|k| f64::from(k) * 4000.0);
+                rooms.push(wall((a, b), (a, c), 200.0));
+                rooms.push(wall((b, a), (c, a), 200.0));
+            }
+        }
+        let w = walls(&rooms, &[]).unwrap();
+        // Four faces in each room, and the four outside.
+        assert_eq!(w.faces.len(), 4 * 40 * 40 + 4);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
         );
     }
 }
