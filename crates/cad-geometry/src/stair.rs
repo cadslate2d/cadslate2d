@@ -243,6 +243,12 @@ fn p(x: f64, y: f64) -> Point2 {
     Point2::new(x, y)
 }
 
+/// The underside `by` below `q`: on the floor where it would be under it,
+/// for the foot of a flight, or a low landing, stands on the floor.
+fn below(q: Point2, by: f64) -> Point2 {
+    p(q.x, (q.y - by).max(0.0))
+}
+
 /// A walking-line arrow at `tip`, pointing along `towards`.
 fn arrow(tip: Point2, towards: Vec2, size: f64) -> Piece {
     let u = towards * (1.0 / towards.length());
@@ -533,11 +539,13 @@ impl Stair {
         let mut underside = vec![p(0.0, 0.0)];
         for pair in profile.windows(2) {
             if pair[1].y > pair[0].y {
-                underside.push(pair[1] - Vec2::new(0.0, WAIST * pitch));
+                underside.push(below(pair[1], WAIST * pitch));
             } else if pair[1].x - pair[0].x > g + 1e-9 {
-                underside.push(pair[1] - Vec2::new(0.0, WAIST));
+                underside.push(below(pair[1], WAIST));
             }
         }
+        // Where it meets the floor at the foot is said once.
+        underside.dedup_by(|b, a| LinearTolerance::DEFAULT.coincident(*a, *b));
         Ok([profile, underside])
     }
 
@@ -578,11 +586,9 @@ impl Stair {
         let mut cut = nosings.clone();
         // The underside back to the foot: flat under the landing, then a
         // waist below the nosings, square to the pitch.
-        // Neither is below the floor, which a low landing stands on.
-        let under = (landing - WAIST).max(0.0);
-        cut.push(p(a + w, under));
-        cut.push(p(a, under));
-        cut.push(p(0.0, (h - WAIST * pitch).max(0.0)));
+        cut.push(below(p(a + w, landing), WAIST));
+        cut.push(below(p(a, landing), WAIST));
+        cut.push(below(p(0.0, h), WAIST * pitch));
         cut.push(p(0.0, 0.0));
         let mut out = Drawing::default();
         out.treads.push(Piece::Polyline {
@@ -755,9 +761,9 @@ impl Stair {
             let rise = pair[1].y > pair[0].y;
             let landing = !rise && pair[1].x - pair[0].x > g + 1e-9;
             if rise {
-                underside.push(pair[1] - Vec2::new(0.0, WAIST * pitch));
+                underside.push(below(pair[1], WAIST * pitch));
             } else if landing {
-                underside.push(pair[1] - Vec2::new(0.0, WAIST));
+                underside.push(below(pair[1], WAIST));
             }
         }
         out.treads.push(Piece::Polyline {
@@ -1185,14 +1191,33 @@ mod tests {
             assert_eq!(s.sizing().unwrap().risers, 3);
             assert_eq!(s.plan().unwrap().treads.len(), 2, "{kind:?}");
         }
-        // Cut along, a low landing stands on the floor, not in it.
-        for height in [0.1, 0.2, 0.3, 0.5, 2.8] {
-            let s = Stair {
-                height,
-                ..stair(Kind::U)
-            };
-            let d = s.section().unwrap();
-            assert!(points(&d.treads[0]).iter().all(|q| q.y >= 0.0), "{height}");
+    }
+
+    /// A flight's foot and a low landing stand on the floor, not in it: of
+    /// a stair of any kind, nothing but the floors' own slabs is below.
+    #[test]
+    fn no_underside_of_a_stair_is_below_the_floor() {
+        for kind in [Kind::Straight, Kind::L, Kind::U, Kind::Helical] {
+            for centimetres in 1..=400 {
+                let s = Stair {
+                    height: f64::from(centimetres) / 100.0,
+                    ..stair(kind)
+                };
+                // A helix too low to stand under is refused.
+                let Ok(section) = s.section() else {
+                    assert_eq!(kind, Kind::Helical);
+                    continue;
+                };
+                // The profile and the underside, or a U's outline of both.
+                let cut = if kind == Kind::U { 1 } else { 2 };
+                let drawn = section.treads[..cut].iter().map(points);
+                for line in drawn.chain(s.cut_profile().unwrap()) {
+                    assert!(
+                        line.len() > 1 && line.iter().all(|q| q.y >= 0.0),
+                        "{kind:?} {centimetres} cm high: {line:?}"
+                    );
+                }
+            }
         }
     }
 
