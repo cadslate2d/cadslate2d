@@ -43,6 +43,8 @@ const SLOPES: [&str; 9] = [
 const RATIOS: &[&str] = &[
     "slope",
     "slopes",
+    "sloped",
+    "sloping",
     "gradient",
     "gradients",
     "ramp",
@@ -58,6 +60,8 @@ const RATIOS: &[&str] = &[
     "mixes",
     "inclinação",
     "inclinações",
+    "inclinacao",
+    "inclinacoes",
     "declive",
     "declives",
     "declividade",
@@ -70,8 +74,12 @@ const RATIOS: &[&str] = &[
     "talude",
     "taludes",
     "conicidade",
-    "traço",
 ];
+
+/// Words that do so only directly beside the ratio: a tapered shaft may be
+/// drawn at 1:1, and `traço` is a mix in `traço 1:2:4` and a line in
+/// `traço-ponto, 1:50`.
+const BESIDE: &[&str] = &["tapered", "tapering", "traço", "traco"];
 
 /// Words that make a ratio beside them a scale: the word itself, and what
 /// is drawn at one.
@@ -289,8 +297,11 @@ fn is_slope(chars: &[char], start: usize, end: usize, told: &mut usize) -> bool 
         .filter(|word| !word.is_empty())
         .map(lower)
         .collect();
-    // The words after it, up to what says something else.
+    // The words after it, up to what says something else. Two ratios share
+    // the words after them both: `1:2 and 1:5 side slopes`.
     let mut after: Vec<(String, usize)> = Vec::new();
+    let mut shared = false;
+    let mut ratio_end = end;
     let mut at = end;
     while after.len() < 3 {
         let gap = chars[at..].iter().take_while(|c| !is_word(c)).count();
@@ -298,47 +309,90 @@ fn is_slope(chars: &[char], start: usize, end: usize, told: &mut usize) -> bool 
         // ratio's.
         if chars[at..at + gap]
             .iter()
-            .any(|c| ",;.!?()\n".contains(*c) || (*c == ':' && at != end))
+            .any(|c| ",;.!?()\n".contains(*c) || (*c == ':' && at != ratio_end))
         {
             break;
         }
         at += gap;
         let length = chars[at..].iter().take_while(|c| is_word(c)).count();
         let word = lower(&chars[at..at + length]);
+        at += length;
+        if after.is_empty()
+            && ["and", "or", "to", "e", "ou", "a"].contains(&word.as_str())
+            && let Some(next) = ratio_after(chars, at)
+        {
+            shared = true;
+            ratio_end = next;
+            at = next;
+            continue;
+        }
         if length == 0 || JOINING.contains(&word.as_str()) {
             break;
         }
-        at += length;
         after.push((word, at));
     }
     let a_scale = |word: &str| SCALES.contains(&word) || DRAWN.contains(&word);
-    let named = after
-        .iter()
-        .rev()
-        .find(|(word, _)| RATIOS.contains(&word.as_str()));
-    // `Scale 1:50`, `scale of 1:50`: said outright.
+    let says = |word: &String| {
+        let slope =
+            RATIOS.contains(&word.as_str()) || SLOPES.iter().any(|stem| word.contains(stem));
+        (slope || a_scale(word)).then_some(slope)
+    };
     let last = before
         .iter()
         .rev()
         .find(|word| !["of", "is", "at", "de", "em", "é"].contains(&word.as_str()));
+    // `Scale 1:50`, `scale of 1:50`: said outright.
     if last.is_some_and(|word| SCALES.contains(&word.as_str()))
         || after.iter().any(|(word, _)| a_scale(word))
     {
         return false;
     }
-    if let Some((_, end)) = named {
-        *told = *end;
+    // `A plan at 1:50 and 1:20 slopes`: the words shared are the second's
+    // alone. Those of `a plan with 1:2 and 1:5 slopes` are of both.
+    let of_the_next = shared
+        && before
+            .iter()
+            .rev()
+            .take_while(|word| !["with", "com"].contains(&word.as_str()))
+            .find_map(says)
+            == Some(false);
+    let named = after.iter().enumerate().rev().find(|(i, (word, _))| {
+        RATIOS.contains(&word.as_str()) || (*i == 0 && BESIDE.contains(&word.as_str()))
+    });
+    if let Some((_, (_, end))) = named
+        && !of_the_next
+    {
+        // The words both share are left for the next to read.
+        if !shared {
+            *told = *end;
+        }
         return true;
     }
-    before
+    let parted = chars[from..start]
         .iter()
         .rev()
-        .find_map(|word| {
-            let slope =
-                RATIOS.contains(&word.as_str()) || SLOPES.iter().any(|stem| word.contains(stem));
-            (slope || a_scale(word)).then_some(slope)
-        })
-        .unwrap_or(false)
+        .take_while(|c| !is_word(c))
+        .any(|c| ",;.".contains(*c));
+    (!parted && last.is_some_and(|word| BESIDE.contains(&word.as_str())))
+        || before.iter().rev().find_map(says).unwrap_or(false)
+}
+
+/// Where the ratio ends that begins at `at`, spaces aside: the `1:5` of
+/// `1:2 and 1:5`.
+fn ratio_after(chars: &[char], at: usize) -> Option<usize> {
+    let spaces = |at: usize| at + chars[at..].iter().take_while(|c| **c == ' ').count();
+    let number = |at: usize| {
+        let is_digit = |i: &usize| chars.get(*i).is_some_and(char::is_ascii_digit);
+        let is_part = |i: &usize| {
+            is_digit(i)
+                || (chars.get(*i).is_some_and(|c| SEPARATORS.contains(c)) && is_digit(&(i + 1)))
+        };
+        is_digit(&at).then(|| (at..).take_while(is_part).count() + at)
+    };
+    let colon = spaces(number(spaces(at))?);
+    (chars.get(colon) == Some(&':'))
+        .then(|| number(spaces(colon + 1)))
+        .flatten()
 }
 
 /// A number as either language writes it (#604): a separator before exactly
@@ -501,7 +555,7 @@ mod tests {
         /// Ratios among the words that say what they are (#605).
         #[test]
         fn any_ratios_among_words_are_read_without_a_panic(
-            text in "((1:2|:4|5:1|slope|mix|scale|de|É|[ .,]) ?){0,10}"
+            text in "((1:2|:4|5:1|1 : 2.|slope|mix|scale|and|de|É|[ .,]) ?){0,10}"
         ) {
             let _ = stated(&text);
         }
@@ -583,6 +637,23 @@ mod tests {
             ("declividade de 1:100", &[]),
             ("side slopes of 1:2 and 1:5", &[]),
             ("1:2 upstream slope, 1:5 downstream slope", &[]),
+            // Two that share the words after them.
+            ("a dam with 1:2 and 1:5 side slopes", &[]),
+            ("a dam section with 1:2 and 1:5 side slopes", &[]),
+            ("1:2 or 1:5 slopes", &[]),
+            ("1:2 to 1 : 2.5 slopes", &[]),
+            ("com 1:2 e 1:5 de inclinação", &[]),
+            ("a plan at 1:50 and 1:20 slopes", &[50.0]),
+            ("plan of a house at 1:50 and 1:20 slopes", &[50.0]),
+            ("a plan and details at 1:50 and 1:20", &[50.0, 20.0]),
+            // Other forms of the words, and without their accents.
+            ("a 1:10 tapered shaft", &[]),
+            ("a shaft tapered 1:10", &[]),
+            ("1:2 sloping sides", &[]),
+            ("1:2 sloped sides", &[]),
+            ("piso com 1:20 de inclinacao", &[]),
+            ("concreto traço 1:2:4", &[]),
+            ("concreto traco 1:2", &[]),
             // A scale beside a slope.
             ("a 1:20 slope, scale 1:50", &[50.0]),
             ("a 1:20 slope at 1:50 on A3", &[50.0]),
@@ -601,6 +672,9 @@ mod tests {
             // Words with those of a proportion in them.
             ("a battery room at 1:50", &[50.0]),
             ("a mixed-use building at 1:100", &[100.0]),
+            ("a tapered shaft at 1:1", &[1.0]),
+            ("eixos em traço-ponto, 1:50 em A3", &[50.0]),
+            ("eixos em traço, 1:50 em A3", &[50.0]),
         ] {
             let read = stated(text).scales;
             assert_eq!(read.len(), scales.len(), "{text}: {read:?}");
