@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use cad_core::names::FORBIDDEN;
 use cad_core::tolerance::{LinearTolerance, ParametricTolerance};
 
 use crate::{
@@ -30,7 +31,7 @@ pub mod limits {
     /// Characters in a text.
     pub const TEXT: usize = 1024;
     /// Characters in a name.
-    pub const NAME: usize = 255;
+    pub const NAME: usize = cad_core::names::MAX_NAME;
     /// Sides of a polygon.
     pub const SIDES: u32 = 1024;
     /// Copies an array may make.
@@ -64,9 +65,12 @@ pub enum Reason {
     TooLong(usize),
     /// Two points that must differ are the same.
     Coincident,
-    /// A name holds a character a name cannot: a control character, or
-    /// one of `<>/\":;?*|=\``.
+    /// A name or a text holds a control character, or an id anything but
+    /// letters, digits, `-`, and `_`.
     BadName,
+    /// A name holds this character, which a name cannot: one of
+    /// `cad_core::names::FORBIDDEN`.
+    NotInName(char),
     /// Nothing was asked for.
     Nothing,
     /// A field another one needs was not given: a hole's offset with its
@@ -101,6 +105,7 @@ impl fmt::Display for Reason {
             Self::TooLong(n) => write!(f, "is longer than {n} characters"),
             Self::Coincident => write!(f, "repeats a point that must differ"),
             Self::BadName => write!(f, "holds a character a name cannot"),
+            Self::NotInName(c) => write!(f, "holds \"{c}\", which a name cannot"),
             Self::Nothing => write!(f, "asks for nothing"),
             Self::Missing => write!(f, "must be given"),
             Self::Both(other) => write!(f, "cannot be given with {other}"),
@@ -531,11 +536,24 @@ impl Check {
         if name.chars().count() > limits::NAME {
             return Err(self.refuse(field, Reason::TooLong(limits::NAME)));
         }
-        if name
+        // A comma is taken here, as in a room's name.
+        match name
             .chars()
-            .any(|c| c.is_control() || "<>/\\\":;?*|=`".contains(c))
+            .find(|c| c.is_control() || (*c != ',' && FORBIDDEN.contains(c)))
         {
-            return Err(self.refuse(field, Reason::BadName));
+            Some(c) if c.is_control() => Err(self.refuse(field, Reason::BadName)),
+            Some(c) => Err(self.refuse(field, Reason::NotInName(c))),
+            None => Ok(()),
+        }
+    }
+
+    /// The name of a table's row — a layer, a linetype, a group — which the
+    /// document holds to every character of `FORBIDDEN`: with a comma, the
+    /// command line reads it as two (#613).
+    fn row_name(&self, field: &'static str, name: &str) -> Result<(), IntentError> {
+        self.name(field, name)?;
+        if name.contains(',') {
+            return Err(self.refuse(field, Reason::NotInName(',')));
         }
         Ok(())
     }
@@ -1000,7 +1018,7 @@ impl Check {
                 lineweight,
                 ..
             } => {
-                self.name("name", name)?;
+                self.row_name("name", name)?;
                 if let Some(lineweight) = lineweight {
                     self.name("lineweight", lineweight)?;
                 }
@@ -1012,7 +1030,7 @@ impl Check {
                     _ => {}
                 }
                 if let Some(linetype) = linetype {
-                    self.name("linetype", linetype)?;
+                    self.row_name("linetype", linetype)?;
                 }
                 Ok(())
             }
@@ -1029,7 +1047,7 @@ impl Check {
                     return Err(self.refuse("layer", Reason::Nothing));
                 }
                 if let Some(layer) = layer {
-                    self.name("layer", layer)?;
+                    self.row_name("layer", layer)?;
                 }
                 match color {
                     Some(Color::Index(index)) if !(1..=255).contains(index) => {
@@ -1039,7 +1057,7 @@ impl Check {
                     _ => {}
                 }
                 if let Some(linetype) = linetype {
-                    self.name("linetype", linetype)?;
+                    self.row_name("linetype", linetype)?;
                 }
                 if let Some(lineweight) = lineweight {
                     self.name("lineweight", lineweight)?;
@@ -1385,7 +1403,7 @@ impl Check {
                 Ok(())
             }
             Operation::BuildingSection { plan, from, to, at } => {
-                self.name("plan", plan)?;
+                self.row_name("plan", plan)?;
                 self.distinct("to", *from, *to)?;
                 if let Some(at) = at {
                     self.point("at", *at)?;
@@ -1398,7 +1416,7 @@ impl Check {
                 at,
                 ..
             } => {
-                self.name("plan", plan)?;
+                self.row_name("plan", plan)?;
                 if let Some(pitch) = roof_pitch {
                     self.positive("roof_pitch", *pitch)?;
                 }
@@ -1492,8 +1510,10 @@ impl Check {
                         ));
                     }
                 }
-                for layer in [door_layer, window_layer].into_iter().flatten() {
-                    self.name("door_layer", layer)?;
+                for (field, layer) in [("door_layer", door_layer), ("window_layer", window_layer)] {
+                    if let Some(layer) = layer {
+                        self.row_name(field, layer)?;
+                    }
                 }
                 Ok(())
             }
