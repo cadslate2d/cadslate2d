@@ -134,6 +134,51 @@ fn the_layout_of_a_sheet_is_said_at_the_sheets_scale_in_any_unit() {
     }
 }
 
+/// #624: by hand too, a number that is no name, or is another sheet's, has
+/// its layout; one sheet has one, and an undo takes it from its record.
+#[test]
+fn a_sheet_has_one_layout_named_as_near_its_number_as_a_name_can_be() {
+    let said = |h: &Harness| h.log().last().unwrap().clone();
+    let layouts = |h: &Harness| -> Vec<String> {
+        let drawing = h.session.drawing();
+        drawing
+            .layouts()
+            .iter()
+            .skip(1)
+            .map(|(_, row)| row.name.clone())
+            .collect()
+    };
+    let title = |h: &mut Harness, number: &str| {
+        h.enter_all(&["TITLEBLOCK", "A3", "L", "50", "House", number]);
+        h.enter_all(&["", "", "", "", ""]);
+    };
+    let mut h = Harness::with_drawing(Drawing::new().with_unit(Some(LengthUnit::Millimetres)));
+    title(&mut h, "A/01");
+    h.enter("SHEETLAYOUT");
+    assert_eq!(
+        said(&h),
+        "Layout A-01: A3 landscape, the sheet through one viewport at 1:50."
+    );
+    h.enter("SHEETLAYOUT");
+    assert_eq!(said(&h), "The sheet is laid out already, on layout A-01.");
+    // Another sheet of a number that comes to the same name.
+    title(&mut h, "A:01");
+    h.enter("SHEETLAYOUT");
+    assert_eq!(layouts(&h), ["A-01", "A-01 (2)"]);
+    // Undone, or its layout deleted, a sheet is laid out again.
+    h.undo();
+    assert_eq!(layouts(&h), ["A-01"]);
+    h.enter("SHEETLAYOUT");
+    assert_eq!(layouts(&h), ["A-01", "A-01 (2)"]);
+    h.enter_all(&["LAYOUT", "D", "A-01 (2)"]);
+    h.enter("SHEETLAYOUT");
+    assert_eq!(layouts(&h), ["A-01", "A-01 (2)"]);
+    // One with no number is called by which sheet it is.
+    title(&mut h, "");
+    h.enter("SHEETLAYOUT");
+    assert_eq!(layouts(&h), ["A-01", "A-01 (2)", "Sheet 3"]);
+}
+
 /// #603: a sheet drawn before a title block recorded its unit is said at
 /// its scale too.
 #[test]

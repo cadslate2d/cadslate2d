@@ -2850,7 +2850,62 @@ fn a_composed_sheet_is_laid_out_with_a_viewport_at_its_scale() {
             == 1
     );
     h.enter("SHEETLAYOUT");
-    assert_eq!(h.log().last().unwrap(), "H-03 is a layout already.");
+    assert_eq!(
+        h.log().last().unwrap(),
+        "The sheet is laid out already, on layout H-03."
+    );
+}
+
+/// #624: a drawing's number is free text and a layout's name is not, so a
+/// sheet numbered `A/01`, as another is, or `Model` was refused at its last
+/// step, and not reviewed.
+#[test]
+fn a_composed_sheet_is_laid_out_whatever_its_number() {
+    let sheet = |number: &str| {
+        document(&format!(
+            r#"
+        {{"op": "title_block", "paper": "A3", "scale": 50, "title": "PLAN", "number": "{number}", "at": [0, 0]}},
+        {{"op": "view", "id": "a", "placed": "principal", "operations": [
+            {{"op": "rectangle", "corner": [0, 0], "opposite": [7000, 6000]}}]}}"#
+        ))
+    };
+    let plain = crate::review::review_document(&sheet("H02"), Some("mm"));
+    assert!(plain.is_some());
+    for (number, name) in [
+        ("A/01", "A-01"),
+        ("DWG-01/03", "DWG-01-03"),
+        ("REV:A", "REV-A"),
+        ("Model", "Model (2)"),
+    ] {
+        let mut h = Harness::new();
+        h.enter_all(&["UNITS", "mm"]);
+        h.session
+            .run_intent(&sheet(number))
+            .unwrap_or_else(|e| panic!("{number}: {e:?}"));
+        let drawing = h.session.drawing();
+        assert!(drawing.layouts().find(name).is_some(), "{number}");
+        // The title block says the number as it was given.
+        assert!(
+            h.entities()
+                .iter()
+                .any(|e| matches!(e, Entity::Text(text) if text.content == number)),
+            "{number}"
+        );
+        assert_eq!(
+            crate::review::review_document(&sheet(number), Some("mm")),
+            plain,
+            "{number}"
+        );
+    }
+    // The same document again: another sheet, on a layout of its own.
+    let mut h = Harness::new();
+    h.enter_all(&["UNITS", "mm"]);
+    for name in ["H02", "H02 (2)", "H02 (3)"] {
+        h.session
+            .run_intent(&sheet("H02"))
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert!(h.session.drawing().layouts().find(name).is_some(), "{name}");
+    }
 }
 
 // ── The request's picture, laid under the drawing (#529, ADR-0042 §7) ──
