@@ -445,6 +445,59 @@ fn a_dashed_linetype_becomes_a_dash_array_scaled_to_the_page_and_runs_on_through
     );
 }
 
+/// #633: a pattern too fine for the page is drawn solid, as on screen, and
+/// never written as zeros alone, which no PDF may have: a viewer stops there
+/// and shows a blank page. Every pattern, over a range of scales and
+/// widths, on a page that fits the line.
+#[test]
+fn a_pattern_too_fine_for_the_page_is_drawn_solid() {
+    let dashes = |def: &LinetypeDef, lineweight: Lineweight, length: f64| {
+        let line = (
+            line(0.0, 0.0, length, 0.0),
+            Properties {
+                linetype: Linetype::Named(cad_document::LinetypeId::from_raw(1)),
+                lineweight,
+                ..Properties::default()
+            },
+        );
+        let drawing = Drawing::from_parts([], [def.clone()], [line]).unwrap();
+        let ops = parse(content_of(&plot_pdf(&drawing, &settings())));
+        assert_eq!(ops.widths.len(), 1);
+        (ops.dashes.concat(), ops.widths[0])
+    };
+    for def in LinetypeDef::built_in() {
+        for weight in [
+            Lineweight::ByLayer,
+            Lineweight::Hundredths(0),
+            Lineweight::Hundredths(211),
+        ] {
+            // From a line of a few patterns to one of a million kilometres.
+            let mut solid = false;
+            for step in 0..48 {
+                let length = 10f64.powf(f64::from(step) / 4.0);
+                let (written, width) = dashes(&def, weight, length);
+                let what = format!("{} {weight:?}, {length}: {written:?}", def.name);
+                if written.is_empty() {
+                    solid = true;
+                } else {
+                    assert!(!solid, "{what}: dashed again on a smaller scale");
+                    assert_eq!(written.len(), def.pattern.len(), "{what}");
+                    let widest = written
+                        .iter()
+                        .skip(1)
+                        .step_by(2)
+                        .copied()
+                        .fold(0.0, f64::max);
+                    assert!(widest > 0.0 && widest >= width / 4.0 - 1e-3, "{what}");
+                }
+            }
+            assert!(solid, "{}: solid in the end", def.name);
+        }
+        let (written, _) = dashes(&def, Lineweight::ByLayer, 100.0);
+        assert!(!written.is_empty(), "{}: dashed where it shows", def.name);
+    }
+}
+
 #[test]
 fn a_window_clips_the_page_to_the_area() {
     let drawing = Drawing::from_entities([line(-1000.0, -1000.0, 1000.0, 1000.0)]);

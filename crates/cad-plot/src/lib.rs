@@ -38,6 +38,11 @@ pub const MARGIN_MM: f64 = 10.0;
 /// The width of a line whose lineweight is the default, or when lineweights
 /// are not plotted, in millimetres.
 pub const DEFAULT_WIDTH_MM: f64 = 0.25;
+
+/// The width a line of width zero is taken to have, in points, when its
+/// dashes are looked at: a reader draws it one device pixel wide, which is
+/// about this on a fine printer.
+const HAIRLINE: f64 = 0.1;
 /// Where a drawing has nothing to plot: a page is still made, of this
 /// many units on a side around the origin.
 const EMPTY_EXTENT: f64 = 100.0;
@@ -313,6 +318,7 @@ fn look_of(
         _ => DEFAULT_WIDTH_MM,
     };
     let linetype = layer.map_or(LinetypeId::FIRST, |layer| properties.linetype.row_on(layer));
+    let width = width_mm * POINTS_PER_MM;
     let dashes = match drawing.linetypes().get(linetype) {
         Some(def) if !def.is_continuous() => def
             .pattern
@@ -323,9 +329,24 @@ fn look_of(
     };
     Look {
         rgb,
-        width: width_mm * POINTS_PER_MM,
-        dashes,
+        width,
+        dashes: if has_a_visible_gap(&dashes, width) {
+            dashes
+        } else {
+            Vec::new()
+        },
     }
+}
+
+/// Whether a line `width` wide with these dash and gap lengths, in points,
+/// shows its gaps (#633). The round ends of the dashes reach half a width
+/// into each gap, so one of a quarter of the width is a notch of a
+/// sixtieth of it on either side: with none wider the line is solid, and is
+/// drawn so, as on screen (ADR-0015 §4). A pattern small enough would
+/// otherwise be written as zeros alone, which no PDF may have.
+fn has_a_visible_gap(dashes: &[f64], width: f64) -> bool {
+    let closed = width.max(HAIRLINE) / 4.0;
+    dashes.iter().skip(1).step_by(2).any(|gap| *gap > closed)
 }
 
 /// The content stream: every shown entity of the space, in the drawing
