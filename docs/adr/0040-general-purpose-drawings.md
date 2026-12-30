@@ -85,6 +85,8 @@ The review pointed out that a transverse hole through a cylinder meets it along 
 
 Each refusal is tested at its edge: a case just inside is drawn, one just past is refused. A section draws what it cuts and the far walls' openings, not the interior walls beyond. That is a stated simplification of what a section shows, not geometry drawn wrong.
 
+A part's edges are where its description turns, not wherever it has a point: a vertex a profile runs straight on through, or two steps of one diameter, make no line (#615). A turned part is cut on its axis, and its shoulders are then steps of the outline, with no line across the cut material. A solid shaft is usually left whole on a drawing, but one asked for in section is cut like any other part: the request says what is wanted.
+
 ### 5. Through the AI
 
 The intent IR grows one operation per kind, each compiled to its command's prompts like every operation (ADR-0037):

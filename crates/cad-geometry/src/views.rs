@@ -380,6 +380,27 @@ fn check_prism(
     Ok(())
 }
 
+/// `profile` without the vertices it runs straight on through: they are
+/// points of a side, not corners, and no edge of the part starts at one
+/// (#615). One where it turns back on itself is kept, to be refused.
+fn corners(profile: &[Point2], tol: f64) -> Vec<Point2> {
+    let mut ring = profile.to_vec();
+    let mut i = 0;
+    while ring.len() > 3 && i < ring.len() {
+        let n = ring.len();
+        let (before, after) = (ring[(i + n - 1) % n], ring[(i + 1) % n]);
+        let (u, v) = (ring[i] - before, after - ring[i]);
+        let side = after - before;
+        let off = (u.x * side.y - u.y * side.x).abs();
+        if u.dot(v) > 0.0 && off <= tol * side.length() {
+            ring.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+    ring
+}
+
 fn prism(
     profile: &[Point2],
     depth: f64,
@@ -396,6 +417,8 @@ fn prism(
     let (lo, hi) = bounds(profile.iter().copied());
     let size = (hi.x - lo.x).max(hi.y - lo.y).max(depth);
     let tol = LinearTolerance::DEFAULT.at_magnitude(size).value();
+    let profile = corners(profile, tol);
+    let profile = profile.as_slice();
     check_prism(profile, depth, holes, lo, hi, tol)?;
     let o = overrun(size, millimetre);
     let mut front = View {
@@ -655,6 +678,19 @@ fn turned(
     let length: f64 = steps.iter().map(|s| s.1).sum();
     let big = steps.iter().map(|s| s.0 / 2.0).fold(0.0, f64::max);
     let o = overrun(length.max(2.0 * big), millimetre);
+    // Steps of one diameter one after the other are one: there is no
+    // shoulder between them (#615).
+    let tol = LinearTolerance::DEFAULT
+        .at_magnitude(length.max(2.0 * big))
+        .value();
+    let mut joined: Vec<(f64, f64)> = Vec::with_capacity(steps.len());
+    for &(d, l) in steps {
+        match joined.last_mut() {
+            Some(last) if (last.0 - d).abs() <= tol => last.1 += l,
+            _ => joined.push((d, l)),
+        }
+    }
+    let steps = joined.as_slice();
     // The stepped outline's upper half, left to right.
     let mut upper = Vec::new();
     let mut x = 0.0;
@@ -679,16 +715,14 @@ fn turned(
     }
     // Each shoulder between steps is a line across at the larger
     // diameter: the outline runs from the smaller to the larger already,
-    // so the line across the smaller completes it.
-    let mut x = 0.0;
-    for pair in steps.windows(2) {
-        x += pair[0].1;
-        let r_small = pair[0].0.min(pair[1].0) / 2.0;
-        if section && rb > 0.0 {
-            // Cut on the axis, the bore is open between the halves.
-            front.visible.push(Mark::Line(p(x, rb), p(x, r_small)));
-            front.visible.push(Mark::Line(p(x, -r_small), p(x, -rb)));
-        } else {
+    // so the line across the smaller completes it. Cut on the axis, what
+    // is within the outline is the cut material, solid across the
+    // shoulder, and the open bore: no line crosses either (#615).
+    if !section {
+        let mut x = 0.0;
+        for pair in steps.windows(2) {
+            x += pair[0].1;
+            let r_small = pair[0].0.min(pair[1].0) / 2.0;
             front
                 .visible
                 .push(Mark::Line(p(x, -r_small), p(x, r_small)));
@@ -993,6 +1027,142 @@ mod tests {
                     && a.x > 0.0
                     && a.x < 100.0))
         );
+    }
+
+    /// #615: a point in the middle of a side, square or sloped, first in
+    /// the profile or not, is no corner: the views are those of the part
+    /// without it, in section too, and a hole may be drilled through it.
+    #[test]
+    fn a_point_on_a_straight_side_is_not_an_edge() {
+        let prism = |profile: &[(f64, f64)], holes: Vec<Hole>| Part::Prism {
+            profile: profile.iter().map(|&(x, z)| p(x, z)).collect(),
+            depth: 20.0,
+            holes,
+        };
+        let down = Hole {
+            axis: Axis::Z,
+            at: [50.0, 10.0],
+            diameter: 6.0,
+        };
+        let block = [(0.0, 0.0), (100.0, 0.0), (100.0, 50.0), (0.0, 50.0)];
+        let points = [
+            (0.0, 0.0),
+            (50.0, 0.0),
+            (100.0, 0.0),
+            (100.0, 50.0),
+            (30.0, 50.0),
+            (0.0, 50.0),
+        ];
+        let wedge = [(0.0, 0.0), (90.0, 0.0), (0.0, 30.0)];
+        let sloped = [
+            (0.0, 0.0),
+            (90.0, 0.0),
+            (60.0, 10.0),
+            (30.0, 20.0),
+            (0.0, 30.0),
+        ];
+        for section in [false, true] {
+            assert_eq!(
+                views(&prism(&points, vec![down]), section),
+                views(&prism(&block, vec![down]), section)
+            );
+            assert_eq!(
+                views(&prism(&sloped, vec![]), section),
+                views(&prism(&wedge, vec![]), section)
+            );
+        }
+        // The block's top view is its outline and no more.
+        let top = views(&prism(&points, vec![]), false).unwrap().top.unwrap();
+        assert_eq!((top.visible.len(), top.hidden.len()), (4, 0));
+        // The first point of the profile in the middle of a side.
+        let mut turned = points.to_vec();
+        turned.rotate_left(1);
+        let front = views(&prism(&turned, vec![]), false).unwrap().front;
+        assert_eq!(front.visible.len(), 4, "{:?}", front.visible);
+        // A corner that is just one still makes its edge.
+        let bent = [
+            (0.0, 0.0),
+            (100.0, 0.0),
+            (100.0, 50.0),
+            (30.0, 50.01),
+            (0.0, 50.0),
+        ];
+        let top = views(&prism(&bent, vec![]), false).unwrap().top.unwrap();
+        assert_eq!(top.visible.len(), 5);
+        // A profile that goes back along itself is refused as it was.
+        let back = [
+            (0.0, 0.0),
+            (100.0, 0.0),
+            (60.0, 0.0),
+            (60.0, 50.0),
+            (0.0, 50.0),
+        ];
+        assert_eq!(
+            views(&prism(&back, vec![]), false),
+            Err(PartError::ProfileCrosses)
+        );
+    }
+
+    /// #615: steps of one diameter are one step, with no shoulder between
+    /// them.
+    #[test]
+    fn steps_of_one_diameter_are_one_step() {
+        let turned = |steps: &[(f64, f64)], bore| Part::Turned {
+            steps: steps.to_vec(),
+            bore,
+        };
+        for section in [false, true] {
+            assert_eq!(
+                views(&turned(&[(20.0, 30.0), (20.0, 40.0)], 0.0), section),
+                views(&turned(&[(20.0, 70.0)], 0.0), section)
+            );
+            assert_eq!(
+                views(
+                    &turned(
+                        &[(20.0, 10.0), (30.0, 5.0), (30.0, 15.0), (20.0, 10.0)],
+                        8.0
+                    ),
+                    section
+                ),
+                views(
+                    &turned(&[(20.0, 10.0), (30.0, 20.0), (20.0, 10.0)], 8.0),
+                    section
+                )
+            );
+        }
+        let front = views(&turned(&[(20.0, 30.0), (20.0, 40.0)], 0.0), false)
+            .unwrap()
+            .front;
+        assert_eq!(front.visible.len(), 4, "{:?}", front.visible);
+    }
+
+    /// #615: a section's shoulder is a step of its outline: no line crosses
+    /// the cut material there, whether the shaft is solid or bored.
+    #[test]
+    fn a_shoulder_is_not_drawn_across_the_cut_material() {
+        for bore in [0.0, 10.0] {
+            let shaft = Part::Turned {
+                steps: vec![(30.0, 40.0), (20.0, 30.0)],
+                bore,
+            };
+            let at_shoulder = |section| {
+                let mut found: Vec<(f64, f64)> =
+                    lines(&views(&shaft, section).unwrap().front.visible)
+                        .iter()
+                        .filter(|(a, b)| close(a.x, 40.0) && close(b.x, 40.0))
+                        .map(|(a, b)| (a.y.min(b.y), a.y.max(b.y)))
+                        .collect();
+                found.sort_by(|a, b| a.0.total_cmp(&b.0));
+                found
+            };
+            // The outline from one radius to the other, above and below.
+            assert_eq!(at_shoulder(true), [(-15.0, -10.0), (10.0, 15.0)]);
+            // Seen from outside, the shoulder runs right across.
+            assert_eq!(
+                at_shoulder(false),
+                [(-15.0, -10.0), (-10.0, 10.0), (10.0, 15.0)]
+            );
+        }
     }
 
     /// #595: a radius is drawn once, as its step nearest the eye is seen.
