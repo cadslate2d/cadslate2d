@@ -1239,9 +1239,10 @@ fn the_page_is_painted_in_the_drawing_order_and_a_wipeout_masks_in_white() {
 }
 
 /// #641: what is on a layer that is not plotted is left out of the page: on
-/// the model and through a viewport, and in a block by the layer a part is
-/// drawn on — its own, or its reference's for one on layer 0. The page is
-/// laid out as if it were there, as on screen.
+/// the model and through a viewport. A block reference on such a layer is
+/// left out whole, a nested one too, whatever layers its parts are on; one
+/// on another layer loses only the parts that are on it. The page is laid
+/// out as if it were all there, as on screen.
 #[test]
 fn a_layer_that_is_not_plotted_is_left_off_the_page() {
     let sheet = Some(Vec2::new(420.0, 297.0));
@@ -1274,12 +1275,25 @@ fn a_layer_that_is_not_plotted_is_left_off_the_page() {
         ))
         .unwrap();
     let at = |x: f64| Entity::from(BlockReferenceEntity::new(door, p(x, 0.0), 1.0, 0.0));
+    // A door on the guides' layer, and one on the walls', in another block.
+    let pair = tx
+        .define_block(Block::new(
+            "pair",
+            Point2::ORIGIN,
+            vec![
+                EntityRecord::new(at(0.0), on(guides)),
+                EntityRecord::new(at(20.0), on(walls)),
+            ],
+        ))
+        .unwrap();
+    let nest = Entity::from(BlockReferenceEntity::new(pair, p(0.0, 20.0), 1.0, 0.0));
     tx.insert_with(line(-50.0, -50.0, 50.0, -50.0), on(guides))
         .unwrap();
     tx.insert_with(line(-50.0, 50.0, 50.0, 50.0), on(walls))
         .unwrap();
     tx.insert_with(at(0.0), on(walls)).unwrap();
     tx.insert_with(at(20.0), on(guides)).unwrap();
+    tx.insert_with(nest, on(walls)).unwrap();
     tx.commit();
     let strokes = |drawing: &Drawing, space| {
         let pdf = plot_pdf_in(drawing, space, &settings());
@@ -1296,9 +1310,9 @@ fn a_layer_that_is_not_plotted_is_left_off_the_page() {
     tx.replace_layer(guides, row).unwrap();
     tx.commit();
     let kept = [LayoutId::MODEL, layout].map(|space| strokes(&drawing, space));
-    // Eight lines were drawn. Gone are the guide, the guide's part of both
-    // doors, and the part on layer 0 of the door on the guides' layer.
-    assert_eq!(all.map(|n| n - 4), kept, "{all:?}");
+    // Gone are the guide, the three lines of each door on the guides'
+    // layer, and the guides' line of each door on the walls'.
+    assert_eq!(all.map(|n| n - 9), kept, "{all:?}");
     assert_eq!(Page::new(&drawing, &settings()), page);
 }
 

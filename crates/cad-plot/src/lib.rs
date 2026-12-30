@@ -468,18 +468,17 @@ impl Painter<'_> {
                     continue;
                 };
                 let properties = drawing.properties(*id).unwrap_or_default();
-                let parts = drawing.blocks().painted_parts(entity, properties);
+                // What is on a layer that is not plotted is left out, a
+                // block reference whole, as one on a layer that is off is
+                // not shown — and as AutoCAD is reported to do (#641).
+                let plotted =
+                    |layer| (drawing.layers().get(layer)).is_none_or(|layer| layer.plotted);
+                let blocks = drawing.blocks();
+                let parts = blocks.painted_parts_on(entity, properties, plotted);
                 for (part, mut properties, level) in parts {
                     // A viewport is a window, not a thing on the paper: what
                     // it shows is plotted, its frame is not.
                     if matches!(part, Entity::Viewport(_)) {
-                        continue;
-                    }
-                    // Nor is what is drawn on a layer that is not plotted: in
-                    // a block, the layer its look is of, the part's own or,
-                    // for one on layer 0, its reference's.
-                    let layer = drawing.layers().get(properties.layer);
-                    if layer.is_some_and(|layer| !layer.plotted) {
                         continue;
                     }
                     // As on screen: what is not a curve is drawn continuous,
