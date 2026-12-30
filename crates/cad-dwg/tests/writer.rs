@@ -156,6 +156,13 @@ const READER_LOSSES: &[(&str, &str)] = &[
     // acadrust's DXF says a viewport is off (68) whatever the status
     // flags (90) of our file say; LibreDWG's DXF says it is on.
     ("layouts", "Viewport("),
+    // acadrust's DXF writes a caret bare, which a DXF reader takes with the
+    // space after it for a caret alone: the text `^ I`. That acadrust reads
+    // it whole from our DWG is `a_caret_is_itself_in_every_version`.
+    (
+        "caret-codes",
+        "Text(TextEntity { insertion: Point2 { x: 0, y: 30 }",
+    ),
 ];
 
 /// Keeps the lines of what `export_losses` does not name for `drawing`: a
@@ -341,6 +348,47 @@ fn a_current_multileader_style_a_dwg_cannot_hold_is_named_before_the_save() {
             MLeaderStyleId::FIRST,
             "{version:?}: as said"
         );
+    }
+}
+
+/// #637: a caret is a caret in a DWG, whose strings have no codes for
+/// control characters as a DXF's have: written as it is and read so,
+/// whatever follows it.
+#[test]
+fn a_caret_is_itself_in_every_version() {
+    use cad_document::{Entity, MTextEntity, TextEntity};
+    let words = "x^2 ^I ^ I ^J ^";
+    let mut drawing = Drawing::new();
+    let mut tx = drawing.transaction();
+    tx.insert(TextEntity::new(Point2::ORIGIN, 2.5, 0.0, words))
+        .unwrap();
+    let at = Point2::new(0.0, 10.0);
+    tx.insert(MTextEntity::new(at, 60.0, 2.5, 0.0, words.to_owned()))
+        .unwrap();
+    tx.commit();
+    for version in VERSIONS {
+        let bytes = cad_dwg::export(&drawing, version).unwrap();
+        let back = cad_dwg::import(&bytes).unwrap().drawing;
+        let read: Vec<&str> = back
+            .entities()
+            .map(|(_, entity)| match entity {
+                Entity::Text(text) => text.content.as_str(),
+                Entity::MText(text) => text.content.as_str(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(read, [words, words], "{version:?}");
+        let theirs = acadrust::DwgReader::from_stream(Cursor::new(bytes)).read();
+        let theirs: Vec<String> = theirs
+            .unwrap()
+            .entities()
+            .filter_map(|entity| match entity {
+                acadrust::EntityType::Text(text) => Some(text.value.clone()),
+                acadrust::EntityType::MText(text) => Some(text.value.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(theirs, [words, words], "{version:?} by acadrust");
     }
 }
 
