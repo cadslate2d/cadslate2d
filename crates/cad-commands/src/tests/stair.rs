@@ -146,6 +146,41 @@ fn a_u_stair_cut_across_is_two_flights_side_by_side() {
     assert!(top(second) > top(first) && top(second) < 3.2);
 }
 
+/// #619: a cut past the end of the climb drew a floor and a label. It is
+/// refused with the length there is, asked again, and that length is a cut.
+#[test]
+fn a_cut_across_beyond_the_climb_is_refused_and_asked_again() {
+    for (kind, height, length) in [
+        ("S", "2800", "4.2"),
+        ("U", "2800", "2.86"),
+        // Nine treads of 0.29316 and the landing, 3.53842, said to the
+        // millimetre below: still on the stair.
+        ("U", "3200", "3.538"),
+    ] {
+        let mut h = Harness::new();
+        h.enter_all(&["UNITS", "mm", "STAIR", height, "900", kind, "A"]);
+        let asked = h.prompt();
+        h.enter("99000");
+        assert_eq!(
+            h.log().last().unwrap(),
+            &format!(
+                "The stair is only {length} m long along its climb: cut it across within that."
+            )
+        );
+        assert_eq!(h.prompt(), asked);
+        assert!(on_stair(&h).is_empty());
+        h.enter_all(&[&format!("{length}m"), "0,0", ""]);
+        assert_eq!(h.prompt(), "Command:");
+        assert!(
+            on_stair(&h)
+                .iter()
+                .any(|e| matches!(e, Entity::Polyline(p) if p.closed)),
+            "{kind} {height}: {:?}",
+            h.log()
+        );
+    }
+}
+
 #[test]
 fn a_helix_without_headroom_is_refused_and_asked_again() {
     let mut h = Harness::new().in_unit(LengthUnit::Metres);

@@ -8,7 +8,7 @@
 //! the reason (`cad_geometry::stair`).
 
 use cad_core::Point2;
-use cad_geometry::stair::{Kind, Rule, Stair};
+use cad_geometry::stair::{Kind, Rule, Stair, StairError};
 use cad_input::{ExpectedInput, InputKind, Keyword};
 
 use super::ltscale::display;
@@ -215,8 +215,15 @@ impl Command for StairCommand {
             }
             (State::Cut, CommandInput::Accept) => State::Foot,
             (State::Cut, CommandInput::Distance(d)) if d.is_finite() && d > 0.0 => {
-                self.across = Some(Some(self.metres(d)));
-                State::Foot
+                let at = self.metres(d);
+                // Refused here, where another can be given (#619).
+                if let Err(error @ StairError::Beyond(_)) = self.stair.across(at) {
+                    ctx.message(explain(error));
+                    State::Cut
+                } else {
+                    self.across = Some(Some(at));
+                    State::Foot
+                }
             }
             (State::Cut, CommandInput::Distance(_)) => {
                 ctx.message("A cut across must be some way along the climb.");
