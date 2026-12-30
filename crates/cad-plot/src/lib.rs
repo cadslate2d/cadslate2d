@@ -91,10 +91,10 @@ pub struct Page {
     /// What of the page is printed, in points: a layout's printable area
     /// within its margins (#208); the whole of a model's page.
     pub printable: Aabb,
-    /// Whether the area is a window, which hides what is outside it. All
-    /// that is outside the extents, or the sheet, is half the width of the
-    /// lines along their edge, which is printed (#645).
-    pub windowed: bool,
+    /// Whether the plot is cut off at the area's edge: a window and a sheet
+    /// hide what is outside them. All that is outside the extents is half
+    /// the width of the lines along their edge, which is printed (#645).
+    pub cut_at_area: bool,
 }
 
 impl Page {
@@ -168,7 +168,7 @@ impl Page {
             scale,
             center,
             printable,
-            windowed: matches!(plot.area, LayoutArea::Window(_)),
+            cut_at_area: !matches!(plot.area, LayoutArea::Extents),
         }
     }
 
@@ -230,7 +230,7 @@ impl Page {
             scale,
             center: Point2::new(width / 2.0, height / 2.0),
             printable: Aabb::from_points(Point2::ORIGIN, Point2::new(width, height)),
-            windowed: matches!(settings.area, PlotArea::Window(_)),
+            cut_at_area: !matches!(settings.area, PlotArea::Extents),
         }
     }
 
@@ -244,10 +244,10 @@ impl Page {
     }
 
     /// What the page clips to, in points: what of it is printed, and of
-    /// that only the area when it is a window.
+    /// that only the area where the plot is cut off at its edge.
     pub fn clip(&self) -> Aabb {
         let printable = self.printable;
-        if !self.windowed {
+        if !self.cut_at_area {
             return printable;
         }
         let area = self.area_on_page();

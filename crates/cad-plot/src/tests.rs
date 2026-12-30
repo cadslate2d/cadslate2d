@@ -632,6 +632,35 @@ fn a_fit_of_a_layouts_extents_leaves_room_for_the_outermost_lines() {
     }
 }
 
+/// A layout's whole sheet, plotted smaller than its paper, is cut off at the
+/// sheet's edge: what lies beside the sheet is not printed (#645).
+#[test]
+fn a_sheet_plotted_smaller_than_its_paper_is_cut_off_at_its_edge() {
+    use cad_document::LayoutPlot;
+    let (mut drawing, sheet) = layout_drawing(Some(Vec2::new(420.0, 297.0)), &[]);
+    let mut tx = drawing.transaction();
+    tx.insert_in(sheet, line(450.0, 100.0, 480.0, 100.0))
+        .unwrap();
+    let half = LayoutPlot {
+        scale: Some(0.5),
+        ..LayoutPlot::default()
+    };
+    tx.set_layout_plot(sheet, half).unwrap();
+    tx.commit();
+    let page = Page::in_space(&drawing, sheet, &settings());
+    assert_eq!(page.clip(), page.area_on_page());
+    let pdf = plot_pdf_in(&drawing, sheet, &settings());
+    let paper = pull_apart(content_of(&pdf)).paper;
+    let clip = paper.lines().find(|l| l.ends_with(" re W n")).unwrap();
+    let points = parse(&paper).points;
+    let paper = Aabb::from_points(Point2::ORIGIN, p(page.width, page.height));
+    assert_eq!(points.len(), 2);
+    for point in points {
+        assert!(paper.contains_point(point), "on the paper: {point:?}");
+        assert!(!clip_of(clip).contains_point(point), "cut off: {point:?}");
+    }
+}
+
 /// One of everything the drawing can hold.
 fn everything() -> Drawing {
     let mut drawing =
