@@ -89,17 +89,23 @@ pub struct Page {
     /// Where the area's centre lands.
     pub center: Point2,
     /// What of the page is printed, in points: a layout's printable area
-    /// within its margins (#208); for the model's, the area itself.
-    pub printable: Option<Aabb>,
+    /// within its margins (#208); the whole of a model's page.
+    pub printable: Aabb,
+    /// Whether the plot is cut off at the area's edge: a window and a sheet
+    /// hide what is outside them. All that is outside the extents is half
+    /// the width of the lines along their edge, which is printed (#645).
+    pub cut_at_area: bool,
 }
 
 impl Page {
     /// The page of a space: the model's, or a layout's sheet.
     pub fn in_space(drawing: &Drawing, space: LayoutId, settings: &PlotSettings) -> Self {
         match drawing.layouts().get(space) {
-            Some(layout) if space != LayoutId::MODEL => {
-                Self::of_layout(layout, drawing.extents_in(space))
-            }
+            Some(layout) if space != LayoutId::MODEL => Self::of_layout(
+                layout,
+                drawing.extents_in(space),
+                widest_line(drawing, space, settings),
+            ),
             _ => Self::new(drawing, settings),
         }
     }
@@ -109,10 +115,11 @@ impl Page {
     /// sheet's margins; the area the sheet, what is on it (`extents`, or
     /// the sheet when it has nothing), or a window of it; the scale its
     /// own — a unit of the paper, a millimetre or an inch, per `scale`
-    /// units — or a fit within the margins. The sheet plots where it lies
-    /// on the paper; a window or the extents, centred in the printable
-    /// area.
-    pub fn of_layout(layout: &Layout, extents: Option<Aabb>) -> Self {
+    /// units — or a fit within the margins, which for the extents leaves
+    /// room for the lines along their edge, `widest` points wide at most
+    /// (#645). The sheet plots where it lies on the paper; a window or the
+    /// extents, centred in the printable area.
+    pub fn of_layout(layout: &Layout, extents: Option<Aabb>, widest: f64) -> Self {
         let plot = layout.plot_settings();
         let sheet = layout.sheet();
         let (area, centred) = match plot.area {
@@ -135,7 +142,18 @@ impl Page {
         let size = area.max() - area.min();
         let scale = match plot.scale {
             Some(paper) => paper * points_per_unit,
-            None => Self::fit(printable.max() - printable.min(), size),
+            None => {
+                let usable = printable.max() - printable.min();
+                let usable = match plot.area {
+                    // Of an area next to no wider than a line, half.
+                    LayoutArea::Extents => Vec2::new(
+                        (usable.x - widest).max(usable.x / 2.0),
+                        (usable.y - widest).max(usable.y / 2.0),
+                    ),
+                    _ => usable,
+                };
+                Self::fit(usable, size)
+            }
         };
         let center = if centred {
             printable.center()
@@ -149,7 +167,8 @@ impl Page {
             area,
             scale,
             center,
-            printable: Some(printable),
+            printable,
+            cut_at_area: !matches!(plot.area, LayoutArea::Extents),
         }
     }
 
@@ -210,7 +229,8 @@ impl Page {
             area,
             scale,
             center: Point2::new(width / 2.0, height / 2.0),
-            printable: None,
+            printable: Aabb::from_points(Point2::ORIGIN, Point2::new(width, height)),
+            cut_at_area: !matches!(settings.area, PlotArea::Extents),
         }
     }
 
@@ -223,29 +243,23 @@ impl Page {
         }
     }
 
-    /// What the page clips to, in points: the area, within the printable
-    /// area when there is one.
+    /// What the page clips to, in points: what of it is printed, and of
+    /// that only the area where the plot is cut off at its edge.
     pub fn clip(&self) -> Aabb {
-        let area = self.area_on_page();
-        match self.printable {
-            Some(printable) => Aabb::from_points(
-                Point2::new(
-                    area.min().x.max(printable.min().x),
-                    area.min().y.max(printable.min().y),
-                ),
-                Point2::new(
-                    area.max()
-                        .x
-                        .min(printable.max().x)
-                        .max(area.min().x.max(printable.min().x)),
-                    area.max()
-                        .y
-                        .min(printable.max().y)
-                        .max(area.min().y.max(printable.min().y)),
-                ),
-            ),
-            None => area,
+        let printable = self.printable;
+        if !self.cut_at_area {
+            return printable;
         }
+        let area = self.area_on_page();
+        let min = Point2::new(
+            area.min().x.max(printable.min().x),
+            area.min().y.max(printable.min().y),
+        );
+        let max = Point2::new(
+            area.max().x.min(printable.max().x).max(min.x),
+            area.max().y.min(printable.max().y).max(min.y),
+        );
+        Aabb::from_points(min, max)
     }
 
     /// How the model lands on the page through a viewport of the plotted
@@ -298,6 +312,32 @@ struct Look {
     dashes: Vec<f64>,
 }
 
+/// The width of a line with these properties, in points.
+fn width_of(drawing: &Drawing, settings: &PlotSettings, properties: Properties) -> f64 {
+    let weight = (drawing.layers().get(properties.layer)).map_or(Weight::Default, |layer| {
+        properties.lineweight.weight_on(layer)
+    });
+    let width_mm = match weight {
+        Weight::Hundredths(hundredths) if settings.lineweights => f64::from(hundredths) / 100.0,
+        _ => DEFAULT_WIDTH_MM,
+    };
+    width_mm * POINTS_PER_MM
+}
+
+/// The width of the widest line plotted of `space`'s own objects, in
+/// points; 0 when it has none. A viewport's frame is not plotted.
+fn widest_line(drawing: &Drawing, space: LayoutId, settings: &PlotSettings) -> f64 {
+    let blocks = drawing.blocks();
+    drawing
+        .shown_in(space)
+        .filter(|(_, entity)| !matches!(entity, Entity::Viewport(_)))
+        .flat_map(|(id, entity)| {
+            blocks.painted_parts(entity, drawing.properties(id).unwrap_or_default())
+        })
+        .map(|(_, properties, _)| width_of(drawing, settings, properties))
+        .fold(0.0, f64::max)
+}
+
 fn look_of(
     drawing: &Drawing,
     placement: &Placement,
@@ -310,15 +350,8 @@ fn look_of(
         Paint::Rgb(rgb) if !settings.monochrome => rgb,
         _ => [0, 0, 0],
     };
-    let weight = layer.map_or(Weight::Default, |layer| {
-        properties.lineweight.weight_on(layer)
-    });
-    let width_mm = match weight {
-        Weight::Hundredths(hundredths) if settings.lineweights => f64::from(hundredths) / 100.0,
-        _ => DEFAULT_WIDTH_MM,
-    };
     let linetype = layer.map_or(LinetypeId::FIRST, |layer| properties.linetype.row_on(layer));
-    let width = width_mm * POINTS_PER_MM;
+    let width = width_of(drawing, settings, properties);
     let dashes = match drawing.linetypes().get(linetype) {
         Some(def) if !def.is_continuous() => def
             .pattern
@@ -355,7 +388,8 @@ fn has_a_visible_gap(dashes: &[f64], width: f64) -> bool {
 /// layout, for each viewport that is on, the model's entities through it,
 /// inside a clip to its frame; then the paper's entities at the page's
 /// placement over them all, as the screen draws them (#413) — a viewport
-/// itself draws nothing. With it, the pictures the stream draws.
+/// itself draws nothing. With it, the pictures the stream draws. How far
+/// beyond the area the outer clip reaches, [`Page::clip`] says.
 fn content(
     drawing: &Drawing,
     space: LayoutId,

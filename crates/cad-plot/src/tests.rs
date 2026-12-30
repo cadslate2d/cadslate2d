@@ -520,6 +520,147 @@ fn a_window_clips_the_page_to_the_area() {
     )));
 }
 
+/// Whether `clip` leaves all of the lines through `points`, `width` points
+/// wide, to their edges.
+fn holds_whole_lines(clip: &Aabb, points: &[Point2], width: f64) -> bool {
+    let clip = clip.expanded(0.002);
+    let pen = |point: Point2| Aabb::from_points(point, point).expanded(width / 2.0);
+    !points.is_empty() && points.iter().all(|point| clip.contains(&pen(*point)))
+}
+
+/// #645: a plot of the extents holds the whole width of the lines along
+/// their edge: of a horizontal line alone, whose extents have no height,
+/// and of an outline 2 mm wide — at a fit, and at a scale. A window is cut
+/// at its edge still.
+#[test]
+fn a_plot_of_the_extents_holds_the_whole_width_of_the_outermost_lines() {
+    let plot_of = |drawing: &Drawing, plot: &PlotSettings| {
+        let pdf = plot_pdf(drawing, plot);
+        let content = content_of(&pdf);
+        let paper = pull_apart(content).paper;
+        let clip = paper.lines().find(|l| l.ends_with(" re W n")).unwrap();
+        (clip_of(clip), parse(content))
+    };
+    let at_scale = PlotSettings {
+        scale: PlotScale::Ratio(1.0),
+        ..settings()
+    };
+    let flat = Drawing::from_entities([line(0.0, 0.0, 100.0, 0.0)]);
+    let mut outline = Drawing::from_entities([]);
+    let mut tx = outline.transaction();
+    let corners = vec![p(0.0, 0.0), p(100.0, 0.0), p(100.0, 60.0), p(0.0, 60.0)];
+    let heavy = Properties {
+        lineweight: Lineweight::Hundredths(200),
+        ..Properties::default()
+    };
+    tx.insert_with(PolylineEntity::new(corners, true), heavy)
+        .unwrap();
+    tx.commit();
+    for (drawing, width_mm) in [(&flat, DEFAULT_WIDTH_MM), (&outline, 2.0)] {
+        let width = width_mm * POINTS_PER_MM;
+        for plot in [settings(), at_scale] {
+            let (clip, ops) = plot_of(drawing, &plot);
+            assert!((ops.widths[0] - width).abs() < 0.001, "{:?}", ops.widths);
+            assert!(holds_whole_lines(&clip, &ops.points, width), "{clip:?}");
+        }
+        let window = PlotSettings {
+            area: PlotArea::Window(Aabb::from_points(p(0.0, 0.0), p(100.0, 60.0))),
+            ..settings()
+        };
+        let (clip, ops) = plot_of(drawing, &window);
+        assert!(!holds_whole_lines(&clip, &ops.points, width), "{clip:?}");
+    }
+}
+
+/// #645: on a layout too, whose printable area may be the whole sheet: a
+/// fit of what is on it leaves the outermost lines room for their width,
+/// the widest of them in a block here.
+#[test]
+fn a_fit_of_a_layouts_extents_leaves_room_for_the_outermost_lines() {
+    use cad_document::{LayoutArea, LayoutPlot};
+    let (mut drawing, sheet) = layout_drawing(Some(Vec2::new(297.0, 210.0)), &[]);
+    let mut tx = drawing.transaction();
+    let heavy = Properties {
+        lineweight: Lineweight::Hundredths(200),
+        ..Properties::default()
+    };
+    let sides = [
+        line(0.0, 0.0, 29.7, 0.0),
+        line(29.7, 0.0, 29.7, 21.0),
+        line(29.7, 21.0, 0.0, 21.0),
+        line(0.0, 21.0, 0.0, 0.0),
+    ];
+    let sides = sides.map(|side| EntityRecord::new(side, heavy)).to_vec();
+    let frame = tx
+        .define_block(Block::new("frame", Point2::ORIGIN, sides))
+        .unwrap();
+    tx.insert_in(
+        sheet,
+        BlockReferenceEntity::new(frame, p(50.0, 50.0), 1.0, 0.0),
+    )
+    .unwrap();
+    tx.set_layout_plot(
+        sheet,
+        LayoutPlot {
+            area: LayoutArea::Extents,
+            scale: None,
+            turns: 0,
+        },
+    )
+    .unwrap();
+    tx.commit();
+    let points_of = |lineweights| {
+        let plot = PlotSettings {
+            lineweights,
+            ..settings()
+        };
+        let page = Page::in_space(&drawing, sheet, &plot);
+        assert_eq!(page.clip(), page.printable);
+        let pdf = plot_pdf_in(&drawing, sheet, &plot);
+        (page, parse(content_of(&pdf)).points)
+    };
+    for (lineweights, width_mm) in [(true, 2.0), (false, DEFAULT_WIDTH_MM)] {
+        let width = width_mm * POINTS_PER_MM;
+        let (page, points) = points_of(lineweights);
+        assert!(
+            holds_whole_lines(&page.clip(), &points, width),
+            "{points:?}"
+        );
+        // And no more room than that: the lines reach the paper's edge.
+        let lowest = points.iter().map(|q| q.y).fold(f64::INFINITY, f64::min);
+        assert!((lowest - width / 2.0).abs() < 0.002, "{lowest}");
+    }
+}
+
+/// A layout's whole sheet, plotted smaller than its paper, is cut off at the
+/// sheet's edge: what lies beside the sheet is not printed (#645).
+#[test]
+fn a_sheet_plotted_smaller_than_its_paper_is_cut_off_at_its_edge() {
+    use cad_document::LayoutPlot;
+    let (mut drawing, sheet) = layout_drawing(Some(Vec2::new(420.0, 297.0)), &[]);
+    let mut tx = drawing.transaction();
+    tx.insert_in(sheet, line(450.0, 100.0, 480.0, 100.0))
+        .unwrap();
+    let half = LayoutPlot {
+        scale: Some(0.5),
+        ..LayoutPlot::default()
+    };
+    tx.set_layout_plot(sheet, half).unwrap();
+    tx.commit();
+    let page = Page::in_space(&drawing, sheet, &settings());
+    assert_eq!(page.clip(), page.area_on_page());
+    let pdf = plot_pdf_in(&drawing, sheet, &settings());
+    let paper = pull_apart(content_of(&pdf)).paper;
+    let clip = paper.lines().find(|l| l.ends_with(" re W n")).unwrap();
+    let points = parse(&paper).points;
+    let paper = Aabb::from_points(Point2::ORIGIN, p(page.width, page.height));
+    assert_eq!(points.len(), 2);
+    for point in points {
+        assert!(paper.contains_point(point), "on the paper: {point:?}");
+        assert!(!clip_of(clip).contains_point(point), "cut off: {point:?}");
+    }
+}
+
 /// One of everything the drawing can hold.
 fn everything() -> Drawing {
     let mut drawing =
@@ -908,7 +1049,7 @@ fn a_layouts_plot_settings_shape_the_page() {
     assert_eq!(page.area, window);
     let fit = (297.0 / 40.0_f64).min(210.0 / 20.0) * POINTS_PER_MM;
     assert!((page.scale - fit).abs() < 1e-9, "{} {fit}", page.scale);
-    let printable = page.printable.unwrap();
+    let printable = page.printable;
     assert!(
         close(page.to_page(window.center()), printable.center()),
         "centred"
@@ -987,7 +1128,7 @@ fn a_layouts_kept_plot_settings_are_read_from_its_groups() {
         ..Layout::named("Layout1")
     };
     assert_eq!(fixture.plot_settings(), LayoutPlot::default());
-    let page = Page::of_layout(&fixture, None);
+    let page = Page::of_layout(&fixture, None, 0.0);
     assert!((page.width - 420.0 * POINTS_PER_MM).abs() < 1e-9);
     assert!((page.scale - POINTS_PER_MM).abs() < 1e-9);
     // The paper's origin is the corner of what is printed (#630).
