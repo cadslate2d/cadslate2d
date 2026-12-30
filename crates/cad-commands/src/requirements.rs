@@ -17,7 +17,7 @@ use cad_core::{Aabb, EntityId};
 use cad_document::{Drawing, Entity};
 use cad_intent::{Check, Intent, Requirement};
 
-use crate::compose::{sheet_of, view_group, views_on};
+use crate::compose::{sheet_of, sheet_scale, view_group, views_on};
 
 /// A requirement, checked.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,36 +93,26 @@ fn check_one(drawing: &Drawing, requirement: &Requirement, factor: f64) -> Outco
             else {
                 return outcome(false, format!("there is no view {id}"));
             };
-            let Some(wanted) = scale
-                .as_deref()
-                .and_then(|s| crate::stated::stated(s).scales.first().copied())
-            else {
+            let Some(scale) = scale else {
                 return outcome(true, String::new());
             };
-            // What the view is drawn at: its own scale, or the sheet's.
-            let drawn = view.ratio.or_else(|| {
-                drawing
-                    .groups()
-                    .iter()
-                    .find(|(_, g)| g.name == sheet.group)
-                    .and_then(|(_, g)| {
-                        serde_json::from_str::<serde_json::Value>(&g.description).ok()
-                    })
-                    .and_then(|r| {
-                        crate::stated::stated(r["scale"].as_str()?)
-                            .scales
-                            .first()
-                            .copied()
-                    })
-            });
-            match drawn {
-                Some(d) if (d / wanted - 1.0).abs() < 1e-9 => outcome(true, String::new()),
-                Some(d) => outcome(
+            let Some(wanted) = crate::stated::ratio(scale) else {
+                return outcome(
                     false,
-                    format!("view {id} is drawn at {}", crate::compose::ratio_text(d)),
+                    format!("view {id} is required at \"{scale}\", which is not a scale like 1:50"),
+                );
+            };
+            // What the view is drawn at: its own scale, or the sheet's.
+            let drawn = view
+                .ratio
+                .unwrap_or_else(|| 1.0 / sheet_scale(drawing, &sheet));
+            outcome(
+                (drawn / wanted - 1.0).abs() < 1e-9,
+                format!(
+                    "view {id} is drawn at {}",
+                    crate::compose::ratio_text(drawn)
                 ),
-                None => outcome(false, format!("view {id}'s scale cannot be read")),
-            }
+            )
         }
         Check::Dimension { value, view } => {
             let ids = match scope(drawing, view.as_deref()) {
@@ -362,6 +352,48 @@ mod tests {
             ),
             "{finding}"
         );
+    }
+
+    /// #606: a scale is compared whatever it is, and one that cannot be read
+    /// is said to be so; only a drafter's common ones were, and a view at any
+    /// other met whatever was asked of it.
+    #[test]
+    fn a_views_scale_is_checked_whatever_the_ratio() {
+        let found = |own: &str, sheet_scale: f64, view: &str, wanted: &str| {
+            let mut intent = sheet(own);
+            if let cad_intent::Operation::TitleBlock { scale, .. } = &mut intent.operations[0] {
+                *scale = Some(sheet_scale);
+            }
+            let check = format!(r#"{{"kind": "view", "id": "{view}", "scale": "{wanted}"}}"#);
+            let wanted = [requirement("The view at its scale", &check)];
+            let outcome = check_document(&intent, &wanted, Some("mm"))
+                .unwrap()
+                .remove(0);
+            assert_eq!(outcome.met, outcome.found.is_empty(), "{outcome:?}");
+            outcome.found
+        };
+        // A view at a scale of its own.
+        let own = |scale: &str, wanted: &str| {
+            found(&format!(r#", "scale": "{scale}""#), 100.0, "bb", wanted)
+        };
+        assert_eq!(own("1:48", "1:48"), "");
+        assert_eq!(own("1:48", "1:50"), "view bb is drawn at 1:48");
+        assert_eq!(own("1:50", "1:48"), "view bb is drawn at 1:50");
+        assert_eq!(own("1:48", "1:6"), "view bb is drawn at 1:48");
+        assert_eq!(own("1:60", "1:12"), "view bb is drawn at 1:60");
+        // One at the sheet's.
+        let at_sheets = |scale: f64, wanted: &str| found("", scale, "plan", wanted);
+        assert_eq!(at_sheets(96.0, "1:96"), "");
+        assert_eq!(at_sheets(96.0, "1 : 96"), "");
+        assert_eq!(at_sheets(96.0, "1:100"), "view plan is drawn at 1:96");
+        assert_eq!(at_sheets(96.0, "1:48"), "view plan is drawn at 1:96");
+        // Not a scale, or none that anything is drawn at.
+        for wanted in ["half size", "1:", "1:0", ""] {
+            assert_eq!(
+                at_sheets(96.0, wanted),
+                format!("view plan is required at \"{wanted}\", which is not a scale like 1:50")
+            );
+        }
     }
 
     #[test]

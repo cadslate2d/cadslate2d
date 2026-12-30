@@ -173,6 +173,24 @@ pub fn sheet_of(drawing: &Drawing) -> Option<Sheet> {
         })
 }
 
+/// The N of the 1:N `sheet` is drawn at, real to paper, whatever it is: 48
+/// for an architect's quarter inch to the foot. As its title block's record
+/// says it, for a sheet drawn before its unit was recorded knows no other
+/// (#603); a frame's own when the record has none.
+pub fn sheet_scale(drawing: &Drawing, sheet: &Sheet) -> f64 {
+    drawing
+        .groups()
+        .iter()
+        .find(|(_, group)| group.name == sheet.group)
+        .and_then(|(_, group)| serde_json::from_str::<serde_json::Value>(&group.description).ok())
+        .and_then(|record| {
+            let said = record["scale"].as_str()?.strip_prefix("1:")?;
+            said.parse::<f64>().ok()
+        })
+        .filter(|n| *n > 0.0)
+        .unwrap_or_else(|| sheet.frame.scale())
+}
+
 /// How a view was placed, as its group's description keeps it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ViewRecord {

@@ -391,22 +391,12 @@ fn fills_over_voids(drawing: &Drawing, boxed: &[(EntityId, &Entity, Aabb)]) -> V
 /// said 1:50 and was drawn at the sheet's 1:100 — and its title written
 /// again, the program having titled it.
 fn scales_said(drawing: &Drawing) -> Vec<String> {
-    use crate::compose::{sheet_of, view_group, views_on};
+    use crate::compose::{sheet_of, sheet_scale, view_group, views_on};
     let Some(sheet) = sheet_of(drawing) else {
         return Vec::new();
     };
     // The sheet's own scale, as its title block writes it.
-    let sheet_scale = drawing
-        .groups()
-        .iter()
-        .find(|(_, g)| g.name == sheet.group)
-        .and_then(|(_, g)| serde_json::from_str::<serde_json::Value>(&g.description).ok())
-        .and_then(|record| {
-            crate::stated::stated(record["scale"].as_str()?)
-                .scales
-                .first()
-                .copied()
-        });
+    let sheet_ratio = 1.0 / sheet_scale(drawing, &sheet);
     // Words that are a table's or the notes' speak for the sheet, not a view.
     let sheet_words = [
         crate::commands::NOTES_LAYER,
@@ -415,9 +405,7 @@ fn scales_said(drawing: &Drawing) -> Vec<String> {
     ];
     let mut out = Vec::new();
     for view in views_on(drawing, &sheet.group) {
-        let Some(drawn) = view.ratio.or(sheet_scale) else {
-            continue;
-        };
+        let drawn = view.ratio.unwrap_or(sheet_ratio);
         let group = view_group(&sheet.group, &view.id);
         let Some((_, members)) = drawing.groups().iter().find(|(_, g)| g.name == group) else {
             continue;
@@ -1623,6 +1611,22 @@ mod tests {
         )
         .unwrap();
         assert_eq!(said(&right), (false, false), "{right:?}");
+        // On a sheet at a scale that is not a common one, too (#606).
+        let mut at_96 = sheet(
+            r#", "operations": [
+                {"op": "rectangle", "corner": [-600, 0], "opposite": [10600, 1000]},
+                {"op": "text", "at": [0, -1500], "height": 250, "text": "SCALE 1:50"}]"#,
+        );
+        if let cad_intent::Operation::TitleBlock { scale, .. } = &mut at_96.operations[0] {
+            *scale = Some(96.0);
+        }
+        let wrong = review_document(&at_96, Some("mm")).unwrap();
+        assert!(
+            wrong
+                .iter()
+                .any(|f| f.starts_with("View bb says 1:50 and is drawn at 1:96")),
+            "{wrong:?}"
+        );
     }
 
     /// The U01 plan, 400 × 300 m at 1:1000, was sheeted on A0 and left most
