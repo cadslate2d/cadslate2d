@@ -6,7 +6,7 @@ use cad_core::Point2;
 use cad_document::Entity;
 
 use crate::bom::BALLOON_GROUP;
-use crate::compose::{parts_on, views_on};
+use crate::compose::{parts_on, sheet_of, views_on};
 use crate::testing::Harness;
 
 fn sheet() -> Harness {
@@ -113,6 +113,74 @@ fn a_balloon_names_a_part_of_the_bill_and_stays_clear_of_another() {
         first
             .iter()
             .any(|e| matches!(e, Entity::Text(t) if t.content == "1"))
+    );
+}
+
+/// #598: a drawing of two sheets, each with a balloon of its own. The
+/// second is laid out as the first is, whose balloon is not among what it
+/// centres — the box round both sheets fits on neither — and stays where it
+/// is; nor is it held against the second's bill, which has other parts.
+#[test]
+fn a_second_sheet_is_centred_and_reviewed_without_the_firsts_balloons() {
+    let mut h = Harness::new();
+    h.enter_all(&["UNITS", "mm"]);
+    let mut run = |part: u32| {
+        let intent = cad_intent::parse(&format!(
+            r#"{{"version": {}, "operations": [
+                {{"op": "title_block", "paper": "A3", "scale": 1, "title": "BLOCK", "projection": "third", "at": [0, 0]}},
+                {{"op": "view", "id": "front", "placed": "principal", "operations": [
+                    {{"op": "rectangle", "corner": [0, 0], "opposite": [100, 60]}}]}},
+                {{"op": "bill_of_materials", "parts": [{{"number": {part}, "name": "Block", "quantity": 1}}]}},
+                {{"op": "balloon", "part": {part}, "view": "front", "at": [100, 60], "to": [130, 80]}}]}}"#,
+            cad_intent::VERSION
+        ))
+        .unwrap();
+        h.session
+            .run_intent(&intent)
+            .unwrap_or_else(|e| panic!("{e:?}: {:?}", h.log()));
+        let drawing = h.session.drawing();
+        let sheet = sheet_of(drawing).unwrap();
+        // Where the front view is and the balloon's circle, from the
+        // border's corner; and every balloon's circle as it is.
+        let corner = sheet.frame.border.min();
+        let front = views_on(drawing, &sheet.group)
+            .into_iter()
+            .find(|v| v.id == "front")
+            .unwrap();
+        let circles: Vec<Point2> = drawing
+            .groups()
+            .iter()
+            .filter(|(_, g)| g.name.starts_with(BALLOON_GROUP))
+            .flat_map(|(_, g)| g.members.iter().filter_map(|id| drawing.entity(*id)))
+            .filter_map(|e| match e {
+                Entity::Circle(c) if c.radius > 4.0 => Some(c.center),
+                _ => None,
+            })
+            .collect();
+        (
+            sheet.group,
+            front.origin - corner,
+            *circles.last().unwrap() - corner,
+            circles,
+            crate::review::review(drawing),
+        )
+    };
+    let (first, view, balloon, before, _) = run(1);
+    let (second, view_again, balloon_again, after, findings) = run(7);
+    assert_ne!(first, second);
+    assert!(
+        (view_again - view).length() < 1e-9,
+        "{view:?} and {view_again:?}"
+    );
+    assert!(
+        (balloon_again - balloon).length() < 1e-9,
+        "{balloon:?} and {balloon_again:?}"
+    );
+    assert_eq!((before.len(), after.len()), (1, 2));
+    assert_eq!(after[0], before[0], "the first sheet's stays");
+    assert!(
+        findings.iter().all(|f| !f.contains("A balloon names part")),
+        "{findings:?}"
     );
 }
 

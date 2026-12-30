@@ -233,14 +233,10 @@ impl SheetWanted {
             )));
         }
         if let Some(least) = self.balloons {
-            let ballooned: std::collections::BTreeSet<u64> = drawing
-                .groups()
-                .iter()
-                .filter(|(_, g)| g.name.starts_with(crate::bom::BALLOON_GROUP))
-                .filter_map(|(_, g)| {
-                    serde_json::from_str::<Value>(&g.description).ok()?["part"].as_u64()
-                })
-                .collect();
+            let ballooned: std::collections::BTreeSet<u32> =
+                crate::bom::balloons_on(drawing, &sheet.group)
+                    .map(|(part, _)| part)
+                    .collect();
             if ballooned.len() < least {
                 return Ok(Some(format!(
                     "structure: {} parts ballooned, not {least} or more",

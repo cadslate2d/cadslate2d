@@ -5,7 +5,9 @@
 //! have.
 
 use cad_core::{Point2, Vec2};
-use cad_document::{CircleEntity, Entity, Justification, LineEntity, PolylineEntity, TextEntity};
+use cad_document::{
+    CircleEntity, Drawing, Entity, Group, Justification, LineEntity, PolylineEntity, TextEntity,
+};
 use serde_json::{Value, json};
 
 /// The layer the table is drawn on.
@@ -20,6 +22,22 @@ const TEXT: f64 = 3.5;
 const MARGIN: f64 = 2.0;
 /// A balloon's radius and its number's height, in paper millimetres.
 pub const BALLOON: f64 = 5.0;
+
+/// The balloons of `sheet`, each the part it names and its group: another
+/// sheet's in the drawing are not among them (#598).
+pub fn balloons_on<'a>(
+    drawing: &'a Drawing,
+    sheet: &'a str,
+) -> impl Iterator<Item = (u32, &'a Group)> {
+    drawing.groups().iter().filter_map(move |(_, group)| {
+        if !group.name.starts_with(BALLOON_GROUP) {
+            return None;
+        }
+        let record: Value = serde_json::from_str(&group.description).ok()?;
+        let part = u32::try_from(record["part"].as_u64()?).ok()?;
+        (record["sheet"].as_str() == Some(sheet)).then_some((part, group))
+    })
+}
 
 /// One part of the bill of materials.
 #[derive(Clone, Debug, PartialEq)]
