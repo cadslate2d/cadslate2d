@@ -245,42 +245,62 @@ export class AiAssistant {
 
   /**
    * Starts: a sign-in link's token in `hash` is spent for a session, or a
-   * kept session is checked. Returns the hash without the token, for the
-   * address bar.
+   * kept session is checked — without a link, or when the service refuses
+   * the link, which says nothing of a session kept from before. Returns the
+   * hash without the token, for the address bar.
    */
   async start(hash: string): Promise<string> {
     if (!this.client) return hash;
     const token = SIGN_IN.exec(hash)?.[1];
     const rest = withoutSignIn(hash);
+    /** The service's refusal of the link: said whatever comes of the kept session. */
+    let refused: AiError | undefined;
     try {
       if (token) {
-        const opened = await this.client.openSession(token);
-        this.host.count("ai-sign-in");
-        this.#keep(opened);
-      } else {
+        try {
+          const opened = await this.client.openSession(token);
+          this.host.count("ai-sign-in");
+          this.#keep(opened);
+        } catch (error) {
+          if (!(error instanceof AiError && error.kind === "signed-out")) throw error;
+          refused = error;
+        }
+      }
+      if (!token || refused) {
         const text = this.store.get();
         const kept = text ? (JSON.parse(text) as Kept) : undefined;
         if (!kept || Date.parse(kept.expiresAt) <= Date.now()) {
           this.#forget();
           this.#set({ status: "signed-out" });
+          if (refused) this.#fail(refused);
           return rest;
         }
         this.#kept = kept;
       }
       await this.#refreshAccount();
+      const { status, email } = this.#snapshot;
+      if (refused && status === "signed-in") {
+        const message = `${refused.message} You are still signed in as ${email}.`;
+        this.#set({ error: { kind: "invalid", message } });
+      }
     } catch (error) {
       if (this.#kept && !(error instanceof AiError && error.kind === "signed-out")) {
         // The service did not answer, which signs no one out: `refresh`
         // asks again (#590).
         this.#set({ status: "unreached", email: this.#kept.email });
         this.#fail(error);
+        const problem = this.#snapshot.error;
+        if (refused && problem) {
+          const message = `${refused.message} ${problem.message}`;
+          this.#set({ error: { ...problem, message } });
+        }
       } else {
         // A session the service refuses is over. One kept from before a
-        // link that could not be spent is there for the next visit, unless
-        // the service refused the link: `#fail` then forgets it too.
+        // link that the service did not answer for is there for the next
+        // visit.
         if (this.#kept) this.#forget();
         this.#set({ status: "signed-out" });
-        if (token) this.#fail(error);
+        if (token) this.#fail(refused ?? error);
       }
     }
     return rest;
