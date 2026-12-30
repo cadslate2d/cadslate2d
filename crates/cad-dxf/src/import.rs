@@ -64,6 +64,13 @@ const VERTEX_SPLINE_FRAME: i64 = 16;
 pub(crate) const FITTED_POLYLINE: &str = "(fitted POLYLINE kept as drawn)";
 /// Report key for supported entity types with geometry the drawing cannot hold.
 pub(crate) const INVALID: &str = "(invalid geometry)";
+/// Report keys for what a VIEWPORT carries that a window cannot hold yet
+/// (#642): a twist (51), a view target (17, 27), frozen layers (331), a
+/// clipping boundary (340). The window is imported without them, and said.
+const VIEWPORT_TWISTED: &str = "(VIEWPORT twisted)";
+const VIEWPORT_TARGET: &str = "(VIEWPORT target)";
+const VIEWPORT_FROZEN_LAYERS: &str = "(VIEWPORT frozen layers)";
+const VIEWPORT_CLIPPED: &str = "(VIEWPORT clipped)";
 /// Report keys for table rows the drawing cannot hold as written.
 const BAD_LAYER_NAME: &str = "(layer name)";
 const BAD_LINETYPE_NAME: &str = "(linetype name)";
@@ -521,6 +528,9 @@ struct Pending {
     annotation: Option<String>,
     /// Group 340 of an IMAGE: the handle of its IMAGEDEF (ADR-0042).
     image_def: Option<String>,
+    /// What a viewport carries that it does not hold (#642), reported once
+    /// the viewport is kept in its layout.
+    losses: Vec<&'static str>,
 }
 
 impl Default for Pending {
@@ -542,6 +552,7 @@ impl Default for Pending {
             handle: None,
             annotation: None,
             image_def: None,
+            losses: Vec::new(),
         }
     }
 }
@@ -1646,7 +1657,15 @@ impl<'a> Reader<'a> {
             (_, "VIEWPORT") if entities => {
                 let on_paper = matches!(self.open_block, Some(OpenBlock::Paper(_))) || body.paper;
                 match body.viewport(record.line)? {
-                    Some(viewport) if on_paper => self.import(Entity::Viewport(viewport), body)?,
+                    Some(viewport) if on_paper => {
+                        // Reported once it is kept: the paper's own one is
+                        // left out of the layout and reports nothing (#642).
+                        let pending = Pending {
+                            losses: body.viewport_losses(),
+                            ..body.pending()
+                        };
+                        self.push(Entity::Viewport(viewport), pending)?;
+                    }
                     Some(_) => self.report.count_unsupported("VIEWPORT"),
                     None => self.report.count_unsupported(INVALID),
                 }
@@ -3350,9 +3369,13 @@ impl<'a> Reader<'a> {
             let mut on_it = 0;
             let (paper, notes) = attach_leader_notes(paper);
             self.report.texts -= notes;
-            for (entity, pending) in paper {
+            for (entity, mut pending) in paper {
                 let handle = pending.handle.clone();
+                let losses = std::mem::take(&mut pending.losses);
                 if let Some((entity, properties)) = self.resolve(entity, pending) {
+                    for key in losses {
+                        self.report.count_unsupported(key);
+                    }
                     if let Some(handle) = handle {
                         ids_by_handle.insert(handle, EntityId::from_raw(entities.len() as u64 + 1));
                     }
@@ -3785,6 +3808,10 @@ struct RecordBody {
     view_center_x: Option<f64>,
     view_center_y: Option<f64>,
     view_height: Option<f64>,
+    /// A VIEWPORT's view target (17, 27), and whether it has frozen layers (331).
+    view_target_x: Option<f64>,
+    view_target_y: Option<f64>,
+    frozen_layers: bool,
     status: Option<i64>,
     viewport_number: Option<i64>,
     viewport_flags: Option<i64>,
@@ -3835,6 +3862,34 @@ impl RecordBody {
             (width > 0.0 && height > 0.0 && view_height > 0.0 && viewport.check().is_ok())
                 .then_some(viewport),
         )
+    }
+
+    /// What a VIEWPORT carries that the window does not hold (#642): each
+    /// is reported under its own key. Zero — the default — loses nothing.
+    fn viewport_losses(&self) -> Vec<&'static str> {
+        let mut lost = Vec::new();
+        if self.end_degrees.is_some_and(|twist| twist != 0.0) {
+            lost.push(VIEWPORT_TWISTED);
+        }
+        if [self.view_target_x, self.view_target_y]
+            .iter()
+            .any(|target| target.is_some_and(|value| value != 0.0))
+        {
+            lost.push(VIEWPORT_TARGET);
+        }
+        if self.frozen_layers {
+            lost.push(VIEWPORT_FROZEN_LAYERS);
+        }
+        // In a VIEWPORT, group 340 is the clipping boundary and nothing else.
+        // A handle of 0 refers to nothing: no clipping, no frozen layer.
+        let clipped = self
+            .annotation
+            .as_deref()
+            .is_some_and(|handle| handle != "0");
+        if clipped {
+            lost.push(VIEWPORT_CLIPPED);
+        }
+        lost
     }
 
     fn absorb(&mut self, group: Group<'_>) -> Result<(), DxfError> {
@@ -3928,6 +3983,9 @@ impl RecordBody {
             12 => self.view_center_x = Some(real(group)?),
             22 => self.view_center_y = Some(real(group)?),
             45 => self.view_height = Some(real(group)?),
+            17 => self.view_target_x = Some(real(group)?),
+            27 => self.view_target_y = Some(real(group)?),
+            331 => self.frozen_layers |= group.value.trim() != "0",
             68 => self.status = group.value.trim().parse().ok(),
             // DIMTFILL in a DIMSTYLE, a VIEWPORT's number in one.
             69 => {
@@ -4001,6 +4059,7 @@ impl RecordBody {
             mleader_sizes: crate::mleader::Sizes::default(),
             dropped: self.has_dropped_properties || true_colour_dropped,
             paper: self.paper,
+            losses: Vec::new(),
         }
     }
 

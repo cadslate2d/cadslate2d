@@ -3255,6 +3255,59 @@ fn a_viewport_round_trips_and_one_in_the_model_is_reported() {
     );
 }
 
+/// A window's twist, view target, frozen layers, and clipping boundary (#642)
+/// are not held, and the report says each: none of them is lost silently.
+#[test]
+fn a_viewport_losses_are_reported_not_dropped() {
+    let window = "  0\nSECTION\n  2\nENTITIES\n  0\nVIEWPORT\n  8\n0\n 67\n1\n 69\n2\n 10\n150.0\n 20\n100.0\n 40\n200.0\n 41\n120.0\n 12\n0.0\n 22\n0.0\n 45\n50.0\n 68\n1\n 51\n90.0\n 17\n500.0\n 27\n300.0\n 331\n1A\n 340\n2F\n  0\nENDSEC\n  0\nEOF\n";
+    let import = cad_dxf::import(window.as_bytes()).unwrap();
+    assert_eq!(import.report.viewports, 1, "the window is still imported");
+    assert_eq!(
+        import.report.unsupported.get("(VIEWPORT twisted)"),
+        Some(&1)
+    );
+    assert_eq!(import.report.unsupported.get("(VIEWPORT target)"), Some(&1));
+    assert_eq!(
+        import.report.unsupported.get("(VIEWPORT frozen layers)"),
+        Some(&1)
+    );
+    assert_eq!(
+        import.report.unsupported.get("(VIEWPORT clipped)"),
+        Some(&1)
+    );
+}
+
+/// The paper's own viewport (numbered 1) is left out of its layout, so a
+/// twist or frozen layers on it lose nothing and report nothing (#642).
+#[test]
+fn a_papers_own_viewport_with_losses_reports_nothing() {
+    let paper = "  0\nSECTION\n  2\nBLOCKS\n  0\nBLOCK\n  8\n0\n  2\n*Paper_Space\n  0\nVIEWPORT\n  8\n0\n 67\n1\n 69\n1\n 10\n150.0\n 20\n100.0\n 40\n200.0\n 41\n120.0\n 68\n1\n 12\n150.0\n 22\n100.0\n 45\n120.0\n 90\n32768\n 51\n90.0\n 331\n1A\n  0\nENDBLK\n  0\nENDSEC\n  0\nSECTION\n  2\nENTITIES\n  0\nENDSEC\n  0\nEOF\n";
+    let import = cad_dxf::import(paper.as_bytes()).unwrap();
+    assert_eq!(
+        import.report.viewports, 0,
+        "the paper's own is not a window"
+    );
+    assert_eq!(import.report.unsupported.get("(VIEWPORT twisted)"), None);
+    assert_eq!(
+        import.report.unsupported.get("(VIEWPORT frozen layers)"),
+        None
+    );
+}
+
+/// A null handle (0) in a VIEWPORT's frozen layers or clipping boundary
+/// refers to nothing, so a window with only null handles loses nothing (#642).
+#[test]
+fn a_viewport_with_null_handles_reports_nothing() {
+    let window = "  0\nSECTION\n  2\nENTITIES\n  0\nVIEWPORT\n  8\n0\n 67\n1\n 69\n2\n 10\n150.0\n 20\n100.0\n 40\n200.0\n 41\n120.0\n 12\n0.0\n 22\n0.0\n 45\n50.0\n 68\n1\n 331\n0\n 340\n0\n  0\nENDSEC\n  0\nEOF\n";
+    let import = cad_dxf::import(window.as_bytes()).unwrap();
+    assert_eq!(import.report.viewports, 1, "the window is still imported");
+    assert_eq!(
+        import.report.unsupported.get("(VIEWPORT frozen layers)"),
+        None
+    );
+    assert_eq!(import.report.unsupported.get("(VIEWPORT clipped)"), None);
+}
+
 /// The drawing order and a wipeout from another writer (#226): a
 /// SORTENTSTABLE sending a hatch to the back and a note to the front, a
 /// WIPEOUT drawn after the lines it hides, a note after it, and wipeout
