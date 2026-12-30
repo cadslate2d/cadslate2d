@@ -125,6 +125,85 @@ fn clear_cut(plan: &crate::floorplan::DrawnPlan, along_x: bool) -> f64 {
         .expect("somewhere to cut")
 }
 
+/// #616: a section takes the first letter none has: with A-A erased the
+/// next was B-B as well as the one there, and the 27th was A-A again.
+#[test]
+fn a_section_takes_the_first_letter_that_is_free() {
+    let mut h = planned();
+    let plan = drawn_plan(h.session.drawing(), "PLAN-1").unwrap();
+    let fp = plan.resolved.layout.footprint;
+    let y = clear_cut(&plan, true);
+    let (a, b) = (
+        format!("{},{y}", fp.x - 1.0),
+        format!("{},{y}", fp.right() + 1.0),
+    );
+    // The letters its section is titled with, its cut marked with, and the
+    // log says.
+    let cut = |h: &mut Harness| {
+        let before = h.entities().len();
+        h.enter_all(&["BSECTION", "N", "PLAN-1", &a, &b, "40,-12"]);
+        let texts: Vec<String> = h.entities()[before..]
+            .iter()
+            .filter_map(|e| match e {
+                Entity::Text(t) => Some(t.content.clone()),
+                _ => None,
+            })
+            .collect();
+        let [title, one, other] = texts.as_slice() else {
+            panic!("{texts:?}")
+        };
+        assert_eq!(one, other);
+        assert_eq!(*title, format!("SECTION {one}-{one}"));
+        let said = h.log().last().unwrap().clone();
+        assert!(
+            said.starts_with(&format!("Section {one}-{one} of")),
+            "{said}"
+        );
+        one.clone()
+    };
+    let erase = |h: &mut Harness, group: &str| {
+        let drawing = h.session.drawing();
+        let members = drawing
+            .groups()
+            .iter()
+            .find(|(_, g)| g.name == group)
+            .map(|(_, g)| g.members.clone())
+            .unwrap();
+        h.session.select_only(&members);
+        h.enter("ERASE");
+        let gone = |h: &Harness| {
+            h.session
+                .drawing()
+                .groups()
+                .iter()
+                .all(|(_, g)| g.name != group)
+        };
+        assert!(gone(h));
+    };
+    assert_eq!(cut(&mut h), "A");
+    assert_eq!(cut(&mut h), "B");
+    erase(&mut h, "SECT-1");
+    assert_eq!(cut(&mut h), "A");
+    assert_eq!(cut(&mut h), "C");
+    // A group by another name holds its section still.
+    h.enter_all(&["GROUP", "REN", "SECT-2", "ENTRANCE"]);
+    assert!(
+        h.session
+            .drawing()
+            .groups()
+            .iter()
+            .any(|(_, g)| g.name == "ENTRANCE"),
+        "{:?}",
+        h.log()
+    );
+    assert_eq!(cut(&mut h), "D");
+    for letter in 'E'..='Z' {
+        assert_eq!(cut(&mut h), letter.to_string());
+    }
+    assert_eq!(cut(&mut h), "AA");
+    assert_eq!(cut(&mut h), "AB");
+}
+
 #[test]
 fn the_second_section_is_b_and_a_cut_that_misses_is_refused() {
     let mut h = planned();

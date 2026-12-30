@@ -4,9 +4,12 @@
 //! beyond outlined, the stair in section where the cut runs up its first
 //! flight; and on the plan, the cut line with its arrows and letters.
 
+use std::collections::HashSet;
+
 use cad_core::{Point2, Vec2};
 use cad_document::{
-    Entity, HatchEntity, HatchStyle, Justification, LineEntity, PolylineEntity, TextEntity,
+    Drawing, Entity, Group, HatchEntity, HatchStyle, Justification, LineEntity, PolylineEntity,
+    TextEntity,
 };
 use cad_geometry::Path;
 use cad_geometry::stair::Placement;
@@ -138,7 +141,7 @@ pub fn entities(
     stairs: &[(usize, Placement)],
     cut: Cut,
     section: &Section,
-    letter: char,
+    letter: &str,
     at: Point2,
     scale: f64,
 ) -> Vec<(usize, Entity)> {
@@ -192,7 +195,7 @@ pub fn entities(
 pub fn mark(
     layout: &Layout,
     cut: Cut,
-    letter: char,
+    letter: &str,
     origin: Point2,
     scale: f64,
 ) -> Vec<(usize, Entity)> {
@@ -243,13 +246,51 @@ pub fn mark(
     out
 }
 
+/// The letter of the building section `group` holds, as [`description`]
+/// keeps it; `None` for any other group. The mark of a section on a sheet
+/// is another: it keeps no `cut`, and each sheet letters its own sections
+/// from A ([`crate::compose::section_group`]).
+fn letter_of(group: &Group) -> Option<String> {
+    if !group.description.contains("\"letter\"") {
+        return None;
+    }
+    let kept: serde_json::Value = serde_json::from_str(&group.description).ok()?;
+    kept.get("cut")?;
+    Some(kept.get("letter")?.as_str()?.to_owned())
+}
+
+/// The first letter no building section of `drawing` has (#616), those on
+/// its sheets apart: A, B, … Z, and then AA, AB, …
+pub fn free_letter(drawing: &Drawing) -> String {
+    let taken: HashSet<String> = drawing
+        .groups()
+        .iter()
+        .filter_map(|(_, group)| letter_of(group))
+        .collect();
+    (1..)
+        .map(lettered)
+        .find(|letter| !taken.contains(letter))
+        .expect("a letter is free")
+}
+
+/// The `n`th letter from 1, as a spreadsheet's columns are lettered.
+fn lettered(mut n: u32) -> String {
+    let mut letters = Vec::new();
+    while n > 0 {
+        n -= 1;
+        letters.push(char::from(b'A' + (n % 26) as u8));
+        n /= 26;
+    }
+    letters.iter().rev().collect()
+}
+
 /// What a section's group says of it: the plan, the cut, its letter, and
 /// where, as JSON.
-pub fn description(plan: &str, cut: Cut, letter: char, at: Point2, scale: f64) -> String {
+pub fn description(plan: &str, cut: Cut, letter: &str, at: Point2, scale: f64) -> String {
     serde_json::json!({
         "plan": plan,
         "cut": { "along_x": cut.along_x, "at": cut.at, "looking_up": cut.looking_up },
-        "letter": letter.to_string(),
+        "letter": letter,
         "at": [at.x, at.y],
         "scale": scale,
     })
