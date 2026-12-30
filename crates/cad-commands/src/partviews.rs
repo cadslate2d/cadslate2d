@@ -186,9 +186,10 @@ pub fn size(views: &Views) -> f64 {
 }
 
 /// A linetype scale that shows a part of `size` with dashes of a few
-/// hundredths of it: 1, 2, or 5 times a power of ten.
-pub fn ltscale_for(size: f64) -> f64 {
-    let wanted = (size / 10.0).max(1.0);
+/// hundredths of it: 1, 2, or 5 times a power of ten. `millimetre` is how
+/// many drawing units one is, and the scale of the smallest part.
+pub fn ltscale_for(size: f64, millimetre: f64) -> f64 {
+    let wanted = (size / 10.0).max(millimetre);
     let power = 10_f64.powf(wanted.log10().floor());
     [1.0, 2.0, 5.0, 10.0]
         .into_iter()
@@ -258,11 +259,18 @@ fn title(view: &View, by: Vec2, words: &str, height: f64) -> (usize, Entity) {
 }
 
 /// What the views are drawn as, each entity with the index of its layer in
-/// [`LAYERS`].
-pub fn entities(views: &Views, projection: Projection, at: Point2) -> Vec<(usize, Entity)> {
+/// [`LAYERS`]. `millimetre` is how many drawing units one is: the least
+/// gap between views and the least height of their titles are so many of
+/// them, whatever the drawing's unit (#609).
+pub fn entities(
+    views: &Views,
+    projection: Projection,
+    at: Point2,
+    millimetre: f64,
+) -> Vec<(usize, Entity)> {
     let size = size(views);
-    let gap = (size * 0.3).max(10.0);
-    let text = (size * 0.04).max(2.5);
+    let gap = (size * 0.3).max(10.0 * millimetre);
+    let text = (size * 0.04).max(2.5 * millimetre);
     let placed = layout(views, projection, at, gap);
     let mut out = Vec::new();
     marks(&views.front, placed.front, &mut out);
