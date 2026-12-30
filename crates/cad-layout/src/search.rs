@@ -297,7 +297,7 @@ impl<'a> Problem<'a> {
             if shared < self.door_span {
                 violations.push(Violation::NotAdjacent(a, b, self.door_span - shared));
             } else {
-                doors.push((a.min(b), a.max(b)));
+                doors.push((a, b));
             }
         }
         let outside = rects[self.entrance].longest_outside(&outline, t);

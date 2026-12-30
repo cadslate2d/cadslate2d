@@ -161,10 +161,19 @@ pub fn verify(spec: &Spec, layout: &Layout) -> Vec<String> {
         length
     };
     let rects: Vec<Rect> = layout.rooms.iter().map(|r| r.rect).collect();
-    for &(a, b) in &layout.doors {
+    for (i, &(a, b)) in layout.doors.iter().enumerate() {
         if a >= spaces || b >= spaces || a == b {
             broken.push("a door names a space the plan does not have".to_owned());
             continue;
+        }
+        if layout.doors[..i]
+            .iter()
+            .any(|&d| d == (a, b) || d == (b, a))
+        {
+            broken.push(format!(
+                "the {} and the {} have two doors in one place",
+                layout.rooms[a].name, layout.rooms[b].name
+            ));
         }
         if contact(rects[a], rects[b]) < span - t {
             broken.push(format!(
@@ -174,7 +183,7 @@ pub fn verify(spec: &Spec, layout: &Layout) -> Vec<String> {
         }
     }
     for (a, b) in spec.adjacent_pairs() {
-        if !layout.doors.contains(&(a.min(b), a.max(b))) {
+        if !layout.doors.contains(&(a, b)) {
             broken.push(format!(
                 "the {} does not open onto the {}",
                 spec.rooms[a].name, spec.rooms[b].name
