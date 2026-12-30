@@ -540,6 +540,43 @@ fn the_drawing_order_crosses_in_the_style_words_and_repacks_only_what_moved() {
     );
 }
 
+/// #632 (ADR-0032 §8): a wipeout made into a block hides the line beneath it
+/// as it did before, on screen: the line lies a level under the mask and its
+/// frame, over everything of the tiers below, and one placed over a wall
+/// hides the wall. An exploded one is drawn the same.
+#[test]
+fn a_wipeout_in_a_block_masks_what_is_beneath_it() {
+    let mut h = Harness::new();
+    h.enter_all(&["LINE", "0,5", "10,5", ""]);
+    h.enter_all(&["WIPEOUT", "2,0", "8,0", "8,10", "2,10", ""]);
+    // How high each stroke — the line, then the frame's four sides — and
+    // each of the mask's triangles is drawn, in 64ths of a tier.
+    let heights = |h: &Harness| {
+        let scene = SceneCache::new().scene(h.session.drawing()).clone();
+        let height = |word: &u32| {
+            let row = (word & 0xFFFF) as usize * RenderScene::BYTES_PER_STYLE;
+            let tier = (word >> RenderScene::ORDER_SHIFT) as u16 as i16;
+            i32::from(tier) * 64 - i32::from(scene.styles()[row + 6])
+        };
+        let strokes: Vec<i32> = scene.segment_styles().iter().map(height).collect();
+        let masks: Vec<i32> = scene.triangle_styles().iter().map(height).collect();
+        (strokes, masks)
+    };
+    assert_eq!(heights(&h), (vec![0, 64, 64, 64, 64], vec![64, 64]));
+    h.enter_all(&["BLOCK", "W", "0,0", "ALL", ""]);
+    assert_eq!(h.ids().len(), 1, "{:?}", h.log());
+    assert_eq!(heights(&h), (vec![63, 64, 64, 64, 64], vec![64, 64]));
+    h.enter_all(&["EXPLODE", "ALL", ""]);
+    assert_eq!(heights(&h), (vec![64, 128, 128, 128, 128], vec![128, 128]));
+
+    // Placed over a wall drawn after the block was made.
+    h.enter_all(&["ERASE", "ALL", "", "LINE", "0,3", "10,3", ""]);
+    h.enter_all(&["INSERT", "W", "0,0", "", ""]);
+    let (strokes, masks) = heights(&h);
+    assert_eq!(masks, [64, 64], "over the wall, at 0");
+    assert_eq!(strokes, [0, 63, 64, 64, 64, 64]);
+}
+
 /// #112: zooming far in on a curve draws its visible span in the overlay
 /// and touches nothing committed.
 #[test]

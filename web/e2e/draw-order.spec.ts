@@ -87,6 +87,38 @@ test("a hatch brought to the front hides the line through it, and a text lies ov
   ]);
 });
 
+// #632: the depth of a block's parts, as the browser draws it.
+test("a wipeout in a block masks its own line and the wall it is put on", async ({ page }) => {
+  const canvas = await openApp(page);
+  await page.keyboard.press("F7");
+  await enter(page, "LINE", "-60,10", "-20,10", "");
+  await enter(page, "WIPEOUT", "-50,-20", "-30,-20", "-30,20", "-50,20", "");
+  const masked = async (dx: number) => {
+    await page.mouse.move(5, 5);
+    // The line shows beside the mask, not in it, and the frame does.
+    expect(await lightAround(page, canvas, -55 + dx, 10)).toBeGreaterThan(4);
+    expect(await lightAround(page, canvas, -40 + dx, 10)).toBe(0);
+    expect(await lightAround(page, canvas, -30 + dx, -10)).toBeGreaterThan(4);
+  };
+  await masked(0);
+  await enter(page, "BLOCK", "TAG", "0,0", "ALL", "");
+  await expect(logLines(page).last()).toHaveText('Block "TAG" defined from 2 objects.');
+  await masked(0);
+
+  await enter(page, "LINE", "0,-10", "100,-10", "");
+  await enter(page, "INSERT", "TAG", "90,0", "", "");
+  await expect(prompt(page)).toHaveText("Command:");
+  await masked(90);
+  expect(await lightAround(page, canvas, 20, -10)).toBeGreaterThan(4);
+  expect(await lightAround(page, canvas, 50, -10), "the wall under the mask").toBe(0);
+
+  await enter(page, "EXPLODE", "ALL", "");
+  await expect(prompt(page)).toHaveText("Command:");
+  await masked(0);
+  await masked(90);
+  expect(await lightAround(page, canvas, 50, -10)).toBe(0);
+});
+
 test("a wipeout masks the lines beneath it and a note lies over it", async ({
   page,
   browserName,

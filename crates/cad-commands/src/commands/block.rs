@@ -10,8 +10,9 @@
 //! transaction.
 
 use cad_core::{EntityId, Point2};
+use cad_document::draw_order::{Painted, paint_key};
 use cad_document::{
-    AttributeDefinitionEntity, Block, BlockId, BlockReferenceEntity, Entity, EntityRecord,
+    AttributeDefinitionEntity, Block, BlockId, BlockReferenceEntity, Drawing, Entity, EntityRecord,
     ExplodeError, Properties, TransactionError, check_name,
 };
 use cad_input::{ExpectedInput, InputKind, Keyword};
@@ -51,6 +52,24 @@ fn explain(ctx: &CommandContext<'_>, name: &str, error: TransactionError) -> Str
         }
         other => refusal(other),
     }
+}
+
+/// The records of `ids` as a definition holds them: in the order `drawing`
+/// paints them, which is what the definition's order says (ADR-0032).
+fn as_painted(drawing: &Drawing, ids: impl Iterator<Item = EntityId>) -> Vec<EntityRecord> {
+    let mut painted = drawing.blocks().all_painted_in_a_definition();
+    let mut records: Vec<_> = ids
+        .filter_map(|id| {
+            let record = drawing.record(id)?;
+            let painted = painted(&record.entity);
+            Some((paint_key(id, record.order, painted), record))
+        })
+        .collect();
+    records.sort_unstable_by_key(|(key, _)| *key);
+    records
+        .into_iter()
+        .map(|(_, record)| EntityRecord::new(Entity::clone(&record.entity), record.properties))
+        .collect()
 }
 
 // ── BLOCK ──
@@ -139,15 +158,14 @@ impl BlockCommand {
                 counted(n, "construction line")
             ),
         };
-        let records: Vec<EntityRecord> = ids
+        // In the order they are painted, which a definition keeps; the
+        // reference goes where the topmost of them was (#632).
+        let records = as_painted(ctx.drawing, ids.iter().copied());
+        let order = ids
             .iter()
-            .filter_map(|id| {
-                Some(EntityRecord::new(
-                    ctx.drawing.entity(*id)?.clone(),
-                    ctx.drawing.properties(*id)?,
-                ))
-            })
-            .collect();
+            .filter_map(|id| Some(ctx.drawing.record(*id)?.order))
+            .max()
+            .unwrap_or_default();
         let block = Block::new(name, base, records);
 
         let result = {
@@ -163,7 +181,7 @@ impl BlockCommand {
                         .expect("selected entities are live and appear once");
                 }
                 transaction
-                    .insert(BlockReferenceEntity::new(id, base, 1.0, 0.0))
+                    .insert_at(order, BlockReferenceEntity::new(id, base, 1.0, 0.0))
                     .expect("the block is defined in this transaction");
                 transaction.commit();
             })
@@ -337,11 +355,15 @@ impl InsertCommand {
         let source = &file.drawing;
         // Its construction lines are not brought: a block cannot hold
         // them (#415).
-        let (records, left): (Vec<EntityRecord>, Vec<EntityRecord>) = source
-            .records()
-            .filter(|(_, record)| record.space == cad_document::LayoutId::MODEL)
-            .map(|(_, record)| record.clone())
-            .partition(|record| !record.entity.is_unbounded());
+        let (records, left): (Vec<EntityRecord>, Vec<EntityRecord>) = as_painted(
+            source,
+            source
+                .records()
+                .filter(|(_, record)| record.space == cad_document::LayoutId::MODEL)
+                .map(|(id, _)| id),
+        )
+        .into_iter()
+        .partition(|record| !record.entity.is_unbounded());
         let left_out = match left.len() {
             0 => String::new(),
             n => format!(
@@ -377,8 +399,17 @@ impl InsertCommand {
     }
 
     fn commit(ctx: &mut CommandContext<'_>, reference: BlockReferenceEntity) -> Step {
+        let reference = Entity::BlockRef(reference);
+        // One that hides what is beneath it goes over everything, as a
+        // wipeout does (#632).
+        let covers = ctx.drawing.blocks().painted(&reference) == Painted::Both;
         let mut transaction = ctx.transaction();
-        match transaction.insert(reference) {
+        let placed = if covers {
+            transaction.insert_on_top(reference)
+        } else {
+            transaction.insert(reference)
+        };
+        match placed {
             Ok(_) => {
                 transaction.commit();
             }
@@ -615,20 +646,12 @@ impl ExplodeCommand {
         let mut exploded: Vec<&'static str> = Vec::new();
         let mut refused: Vec<&'static str> = Vec::new();
         let mut parts = 0;
-        let mut transaction = ctx.transaction();
+        let mut apart = Vec::new();
         for (id, kind, outcome) in outcomes {
             match outcome {
                 Ok(pieces) => {
-                    transaction
-                        .remove(id)
-                        .expect("selected entities are live and appear once");
-                    // Each part in the exploded object's draw-order tier.
-                    for (entity, properties) in pieces {
-                        transaction
-                            .insert_from(id, entity, properties)
-                            .expect("the parts of a live entity are on tables the drawing has");
-                        parts += 1;
-                    }
+                    parts += pieces.len();
+                    apart.push((id, pieces));
                     exploded.push(kind);
                 }
                 Err(ExplodeError::Unsupported(kind)) => {
@@ -638,6 +661,10 @@ impl ExplodeCommand {
                 }
             }
         }
+        let mut transaction = ctx.transaction();
+        transaction
+            .take_apart(apart)
+            .expect("the selection is live, and its parts on tables the drawing has");
         transaction.commit();
 
         if !exploded.is_empty() {

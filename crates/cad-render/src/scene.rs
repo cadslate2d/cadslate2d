@@ -147,10 +147,11 @@ pub struct RenderScene {
     triangle_styles: Vec<u32>,
     /// The style word of each image instance, in instance order.
     image_styles: Vec<u32>,
-    /// What each style index stands for; appended to, never reordered, so
+    /// What each style index stands for — a look, and the level of its tier
+    /// it is painted in; appended to, never reordered, so
     /// an index stays what it was across repacks.
-    properties: Vec<Look>,
-    style_indices: HashMap<Look, u16>,
+    properties: Vec<(Look, u8)>,
+    style_indices: HashMap<(Look, u8), u16>,
     style_revision: Revision,
     /// The style table as it crosses the boundary: see [`Self::styles`].
     styles: Vec<u8>,
@@ -383,12 +384,14 @@ impl RenderScene {
     }
 
     /// The style table: [`Self::BYTES_PER_STYLE`] bytes per row — `red,
-    /// green, blue, kind, weight, pattern`, then two bytes kept for what a
-    /// style gains next. `kind` is [`Self::STYLE_RGB`],
-    /// [`Self::STYLE_FOREGROUND`], or [`Self::STYLE_BACKGROUND`]; `weight` is a lineweight in hundredths of
-    /// a millimetre or [`Self::STYLE_WEIGHT_DEFAULT`]; `pattern` is a row of
-    /// [`Self::patterns`]. Row `i` is what an instance with style index `i`
-    /// is drawn with.
+    /// green, blue, kind, weight, pattern, level`, then a byte kept for what
+    /// a style gains next. `kind` is [`Self::STYLE_RGB`],
+    /// [`Self::STYLE_FOREGROUND`], or [`Self::STYLE_BACKGROUND`]; `weight` is
+    /// a lineweight in hundredths of a millimetre or
+    /// [`Self::STYLE_WEIGHT_DEFAULT`]; `pattern` is a row of
+    /// [`Self::patterns`]; `level` is how many levels beneath its tier's
+    /// uppermost a block's part lies (#632), 0 for everything else. Row `i`
+    /// is what an instance with style index `i` is drawn with.
     pub fn styles(&self) -> &[u8] {
         &self.styles
     }
@@ -710,49 +713,46 @@ impl RenderScene {
             // A block reference is its definition's entities, each drawn
             // with its own properties resolved against the reference's
             // (ADR-0017): one style per distinct result. They are all in
-            // the reference's tier.
-            let parts: Vec<(Entity, Properties)> = match entity {
-                Entity::BlockRef(reference) => drawing.blocks().flatten(reference, properties),
-                other => vec![(other.clone(), properties)],
-            };
-            for (entity, properties) in parts {
-                self.push_part(drawing, &entity, properties, order);
+            // the reference's tier, in its levels (#632).
+            for (part, properties, level) in drawing.blocks().painted_parts(entity, properties) {
+                self.push_part(drawing, &part, properties, order, level);
             }
         }
     }
 
-    /// The style index of `look`: its row, made the first time it is
-    /// asked for.
-    fn style_of(&mut self, look: Look) -> u16 {
-        *self.style_indices.entry(look).or_insert_with(|| {
+    /// The style index of `look` in `level`: its row, made the first time
+    /// it is asked for.
+    fn style_of(&mut self, look: Look, level: u8) -> u16 {
+        *self.style_indices.entry((look, level)).or_insert_with(|| {
             // More distinct styles than indices: the surplus share the
             // last one rather than wrapping round onto the first.
             let index = self.properties.len().min(usize::from(u16::MAX));
             if index == self.properties.len() {
-                self.properties.push(look);
+                self.properties.push((look, level));
             }
             index as u16
         })
     }
 
     /// One drawn entity with the properties it is drawn with, in tier
-    /// `order` of the drawing order.
+    /// `order` of the drawing order, `level` levels beneath its uppermost.
     fn push_part(
         &mut self,
         drawing: &Drawing,
         entity: &Entity,
         mut properties: Properties,
         order: i16,
+        level: u8,
     ) {
         // A linetype is for curves: what is not one is drawn continuous.
         if crate::drawn_continuous(entity) {
             properties.linetype = Linetype::CONTINUOUS;
         }
-        let style = style_word(self.style_of(Look::Drawn(properties)), order);
+        let style = style_word(self.style_of(Look::Drawn(properties), level), order);
         // A wipeout's triangles are its mask, in the background's colour;
         // its frame is drawn in its own.
         let fill = if matches!(entity, Entity::Wipeout(_)) {
-            style_word(self.style_of(Look::Background), order)
+            style_word(self.style_of(Look::Background, level), order)
         } else {
             style
         };
@@ -785,7 +785,7 @@ impl RenderScene {
         self.patterns
             .extend(std::iter::repeat_n(0.0, Self::FLOATS_PER_PATTERN));
         let mut pattern_rows: HashMap<LinetypeId, u8> = HashMap::new();
-        for look in &self.properties {
+        for (look, level) in &self.properties {
             let properties = match look {
                 Look::Drawn(properties) => properties,
                 Look::Background => {
@@ -796,7 +796,7 @@ impl RenderScene {
                         Self::STYLE_BACKGROUND,
                         Self::STYLE_WEIGHT_DEFAULT,
                         Self::PATTERN_CONTINUOUS,
-                        0,
+                        *level,
                         0,
                     ]);
                     continue;
@@ -843,7 +843,7 @@ impl RenderScene {
                 }
             };
             self.styles
-                .extend([red, green, blue, kind, weight, pattern, 0, 0]);
+                .extend([red, green, blue, kind, weight, pattern, *level, 0]);
         }
         self.style_revision = drawing.revision();
     }

@@ -284,8 +284,10 @@ export const FLOATS_PER_ARC = 5;
 /** Floats per filled triangle instance: its three corners (ADR-0021). */
 export const FLOATS_PER_TRIANGLE = 6;
 export const WORDS_PER_BATCH = 3;
-/** Bytes per row of the style table: red, green, blue, kind, weight, pattern, and two spare (ADR-0014). */
+/** Bytes per row of the style table: red, green, blue, kind, weight, pattern, level, and one spare (ADR-0014). */
 export const BYTES_PER_STYLE = 8;
+/** Where in a style row its level is: how many levels beneath its tier's uppermost it is painted (ADR-0032 §8). */
+export const STYLE_LEVEL_AT = 6;
 /** The kind of a style row whose colour is the theme's foreground. */
 export const STYLE_FOREGROUND = 0;
 /** The kind of a style row whose first three bytes are its colour. */
@@ -303,7 +305,7 @@ export const FLOATS_PER_ARC_DISTANCE = 2;
 
 /** The style table and the linetype patterns it names, which change together (ADR-0014, ADR-0015). */
 export interface StyleTables {
-  /** `BYTES_PER_STYLE` bytes per row: `red, green, blue, kind, weight, pattern`. */
+  /** `BYTES_PER_STYLE` bytes per row: `red, green, blue, kind, weight, pattern, level`. */
   readonly styles: Uint8Array;
   /** `FLOATS_PER_PATTERN` floats per row, in drawing units with LTSCALE applied. */
   readonly patterns: Float32Array;

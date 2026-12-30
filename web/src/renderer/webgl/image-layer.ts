@@ -8,6 +8,7 @@
 // decoded by the browser, and stay until the picture leaves the drawing.
 
 import { linkProgram } from "./program";
+import { orderDepth } from "./style-table";
 
 /** Floats per image instance: `x, y, ax, ay, bx, by`. */
 export const FLOATS_PER_IMAGE = 6;
@@ -15,8 +16,6 @@ export const FLOATS_PER_IMAGE = 6;
 export const WORDS_PER_IMAGE = 2;
 /** Words per picture in `imageSources`: `definition, digest_low, digest_high, width, height, format`. */
 export const WORDS_PER_IMAGE_SOURCE = 6;
-/** How far apart two tiers lie in depth; the same as the strokes' and fills' (ADR-0032). */
-const TIERS_PER_DEPTH = 32769;
 
 export const IMAGE_VERTEX_SHADER = `#version 300 es
 precision highp float;
@@ -234,7 +233,8 @@ export class ImageLayer {
 
   /**
    * Draws the pictures `[first, count]` under `transform` (four floats at
-   * `at`). Returns the draw calls.
+   * `at`), at the depths `styleRows` and their style words give. Returns the
+   * draw calls.
    */
   draw(
     gl: WebGL2RenderingContext,
@@ -245,6 +245,7 @@ export class ImageLayer {
     first: number,
     count: number,
     alpha: number,
+    styleRows: Uint8Array,
   ): number {
     const { uniforms } = program;
     gl.uniform2f(uniforms.scale, transform[at] ?? 0, transform[at + 1] ?? 0);
@@ -259,9 +260,9 @@ export class ImageLayer {
       gl.uniform2f(uniforms.across, image[f + 2] ?? 0, image[f + 3] ?? 0);
       gl.uniform2f(uniforms.up, image[f + 4] ?? 0, image[f + 5] ?? 0);
       gl.uniform1f(uniforms.fade, (this.#words[index * WORDS_PER_IMAGE + 1] ?? 0) / 100);
-      // The tier, sign and all, as the fills' depth (ADR-0032).
-      const word = this.#styles?.[index] ?? 0;
-      gl.uniform1f(uniforms.depth, this.#styles ? -(word >> 16) / TIERS_PER_DEPTH : 0);
+      // As deep as the fills of its tier (ADR-0032).
+      const word = this.#styles?.[index];
+      gl.uniform1f(uniforms.depth, word === undefined ? 0 : orderDepth(word, styleRows));
       gl.bindTexture(gl.TEXTURE_2D, texture);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       drawCalls += 1;
