@@ -5,8 +5,8 @@
 use cad_core::Point2;
 
 use crate::{
-    Color, Intent, Measure, Operation, Orientation, PaperSize, Pick, Projection, Relation,
-    RoofKind, Side, StairKind, StairView, Targets, UnderlayMark, iso_point, point,
+    Color, Intent, Measure, Operation, Orientation, PaperSize, Pick, Point, Projection, Relation,
+    RoofKind, Side, StairKind, StairView, Targets, UnderlayMark, corners, iso_point, point,
 };
 
 /// One answer to a prompt. Lengths and points are in the document's
@@ -415,6 +415,17 @@ fn pick(pick: &Pick) -> Step {
     Step::Pick(pick.clone())
 }
 
+/// PLINE's answers for a polyline through `points`; a closed one through
+/// its corners, its first point not said again (#617).
+fn polyline(points: &[Point], closed: bool) -> Vec<Step> {
+    let (points, end) = if closed {
+        (corners(points), keyword("Close"))
+    } else {
+        (points, enter())
+    };
+    points.iter().map(|p| at(*p)).chain([end]).collect()
+}
+
 fn steps_of(operation: &Operation, units: Option<crate::Unit>) -> (&'static str, Vec<Step>) {
     match operation {
         // Compiled with the run of views it is in (`compile`).
@@ -426,11 +437,7 @@ fn steps_of(operation: &Operation, units: Option<crate::Unit>) -> (&'static str,
         }
         // Compiled a LINE per segment (`commands_of`).
         Operation::Segments { .. } => ("LINE", Vec::new()),
-        Operation::Polyline { points, closed } => {
-            let mut steps: Vec<Step> = points.iter().map(|p| at(*p)).collect();
-            steps.push(if *closed { keyword("Close") } else { enter() });
-            ("PLINE", steps)
-        }
+        Operation::Polyline { points, closed } => ("PLINE", polyline(points, *closed)),
         Operation::BillOfMaterials { parts, title } => {
             let mut steps: Vec<Step> = parts
                 .iter()
@@ -531,9 +538,8 @@ fn steps_of(operation: &Operation, units: Option<crate::Unit>) -> (&'static str,
             ("LINE", steps)
         }
         Operation::IsoPolyline { points, closed } => {
-            let mut steps: Vec<Step> = points.iter().map(|p| at(iso_point(*p))).collect();
-            steps.push(if *closed { keyword("Close") } else { enter() });
-            ("PLINE", steps)
+            let points: Vec<Point> = points.iter().map(|p| iso_point(*p)).collect();
+            ("PLINE", polyline(&points, *closed))
         }
         Operation::IsoCircle {
             center,

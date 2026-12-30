@@ -24,7 +24,7 @@ mod datums;
 pub use compile::{Answer, COMMANDS, Compiled, Step, compile};
 pub use datums::unused_datums;
 pub use requirements::{Check, Requirement};
-pub use validate::{IntentError, Reason, limits};
+pub use validate::{IntentError, Reason, corners, limits};
 
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
