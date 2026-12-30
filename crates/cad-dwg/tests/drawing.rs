@@ -604,6 +604,80 @@ fn an_external_reference_is_reported_by_its_path_in_every_version() {
     }
 }
 
+/// The texts of a drawing's `TEXT`s, and its attribute definitions.
+fn texts_and_definitions(
+    drawing: &Drawing,
+) -> (
+    Vec<cad_document::TextEntity>,
+    Vec<cad_document::AttributeDefinitionEntity>,
+) {
+    let mut found = (Vec::new(), Vec::new());
+    for (_, entity) in drawing.entities() {
+        match entity {
+            Entity::Text(text) => found.0.push(text.clone()),
+            Entity::AttributeDefinition(definition) => found.1.push(definition.clone()),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// #635: a DWG says an attribute's vertical alignment and the length of its
+/// field apart, as a DXF does (74 and 73): a definition lies as a text of
+/// the same alignment, 200 to its left, and one with a field length alone on
+/// its baseline.
+#[test]
+fn an_attribute_definition_is_aligned_as_a_text_is_in_every_version() {
+    use cad_core::{Point2, Vec2};
+    for version in ["AC1015", "AC1018", "AC1021"] {
+        let name = format!("acadrust-attribute-alignment.{version}.dwg");
+        let bytes = fs::read(root().join("test-data/dwg/valid").join(&name)).unwrap();
+        let import = cad_dwg::import(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let (texts, definitions) = texts_and_definitions(&import.drawing);
+        assert_eq!((texts.len(), definitions.len()), (4, 5), "{name}");
+        for (text, definition) in texts.iter().zip(&definitions) {
+            assert_eq!(
+                definition.text.insertion,
+                text.insertion + Vec2::new(200.0, 0.0),
+                "{name}: {}",
+                definition.tag
+            );
+        }
+        assert_eq!(definitions[2].text.insertion, Point2::new(250.0, 105.0));
+        assert_eq!(definitions[4].text.insertion, Point2::ORIGIN, "{name}");
+    }
+}
+
+/// #635: and the writer puts each where the reader takes it from. Our own
+/// records have neither, an alignment being a baseline moved, so they are
+/// put in here.
+#[test]
+fn an_attributes_alignment_and_field_length_are_written_apart() {
+    use cad_core::Point2;
+    use cad_dwg::Version;
+    let path = root().join("test-data/dxf/valid/ezdxf-r2010-attribute-alignment.dxf");
+    let source = cad_dxf::import(&fs::read(path).unwrap()).unwrap().drawing;
+    let mut records = cad_dxf::export_records(&source);
+    let mut found = 0;
+    for record in &mut records {
+        if record.kind == "ATTDEF" && record.groups.contains(&(2, "LENGTH".to_owned())) {
+            // Centred on its middle at (50, 50), its field seven long.
+            let own = [(72, "1"), (11, "50"), (21, "50"), (73, "7"), (74, "2")];
+            let own = own.map(|(code, value)| (code, value.to_owned()));
+            record.groups.extend(own);
+            found += 1;
+        }
+    }
+    assert_eq!(found, 1);
+    for version in [Version::R2000, Version::R2004, Version::R2007] {
+        let bytes = cad_dwg::write_records(&records, version).unwrap();
+        let back = cad_dwg::import(&bytes).unwrap().drawing;
+        let (_, definitions) = texts_and_definitions(&back);
+        let long = definitions.iter().find(|d| d.tag == "LENGTH").unwrap();
+        assert_eq!(long.text.insertion, Point2::new(50.0, 45.0), "{version:?}");
+    }
+}
+
 /// #631: sheets made in acadrust and written by it, nothing of ours in
 /// between. Its files do not say which viewport is a paper's own, so every
 /// one is kept: a window as that library makes one — at the origin, showing

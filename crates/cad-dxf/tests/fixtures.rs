@@ -2056,6 +2056,56 @@ fn attributes_from_another_writer() {
     assert_eq!(export(&back.drawing), text);
 }
 
+/// #635: an attribute's vertical justification is group 74, where a TEXT's
+/// is 73, which in an attribute is the length of its field. Each definition
+/// lies as the text of the same justification does, 200 to its left; one
+/// with a field length alone is on its baseline.
+#[test]
+fn an_attribute_definition_is_aligned_as_a_text_is() {
+    let import = load("valid", "ezdxf-r2010-attribute-alignment.dxf").unwrap();
+    let mut texts = Vec::new();
+    let mut definitions = Vec::new();
+    for (_, entity) in import.drawing.entities() {
+        match entity {
+            Entity::Text(text) => texts.push(text.clone()),
+            Entity::AttributeDefinition(definition) => definitions.push(definition.clone()),
+            _ => {}
+        }
+    }
+    assert_eq!((texts.len(), definitions.len()), (12, 13));
+    let along = cad_core::Vec2::new(200.0, 0.0);
+    for (text, definition) in texts.iter().zip(&definitions) {
+        let there = cad_document::TextEntity {
+            insertion: text.insertion + along,
+            ..text.clone()
+        };
+        assert_eq!(definition.text, there, "{}", definition.tag);
+    }
+    // The issue's: centred on its middle, 10 high, its baseline 5 below.
+    let middle = definitions.iter().find(|d| d.tag == "T21").unwrap();
+    assert_eq!(middle.text.insertion, Point2::new(290.0, 105.0));
+    let long = definitions.last().unwrap();
+    assert_eq!(long.tag, "LENGTH");
+    assert_eq!(long.text.insertion, Point2::ORIGIN);
+    // In a block too, whose reference's value is drawn there.
+    let [placed] = references(&import.drawing).try_into().unwrap();
+    let parts = import
+        .drawing
+        .blocks()
+        .flatten(&placed, Properties::default());
+    let [(Entity::Text(shown), _)] = parts.as_slice() else {
+        panic!("{parts:?}");
+    };
+    assert_eq!(shown.content, "101");
+    assert_eq!(shown.insertion, Point2::new(505.0, 0.0));
+    let text = export(&import.drawing);
+    assert_eq!(
+        export(&import_back(&text)),
+        text,
+        "export → import → export"
+    );
+}
+
 // ── layers, colours, linetypes, lineweights (#139) ──
 
 /// The properties of every entity, in file order.
@@ -3027,7 +3077,8 @@ fn an_embedded_object_is_no_part_of_the_text_before_it() {
         .unwrap();
     assert_eq!(definition.text.content, "N/A");
     assert_eq!(definition.text.height, 2.5);
-    assert_eq!(definition.text.insertion, Point2::new(55.0, 77.0));
+    // Hung by its top (74) from (55, 77), as its paragraph is (#635).
+    assert_eq!(definition.text.insertion, Point2::new(55.0, 74.5));
     assert!(
         !import.report.has_unsupported_content(),
         "{:?}",
@@ -4401,17 +4452,18 @@ fn formatting_the_drawing_does_not_hold_is_reported() {
 const KNOWN_GROUPS: &[(&str, &[i32])] = &[
     ("", &[5, 6, 8, 48, 60, 62, 67, 100, 102, 330, 370, 420, 440]),
     ("ARC", &[10, 20, 30, 40, 50, 51]),
-    // 74 the vertical justification; 280 the version.
+    // 73 the length of the field, which says nothing of how it looks; 74 the
+    // vertical justification; 280 the version.
     (
         "ATTDEF",
         &[
-            1, 2, 3, 7, 10, 11, 20, 21, 30, 31, 40, 41, 50, 51, 70, 71, 72, 74, 280,
+            1, 2, 3, 7, 10, 11, 20, 21, 30, 31, 40, 41, 50, 51, 70, 71, 72, 73, 74, 280,
         ],
     ),
     (
         "ATTRIB",
         &[
-            1, 2, 7, 10, 11, 20, 21, 30, 31, 40, 41, 50, 51, 70, 71, 72, 74, 280,
+            1, 2, 7, 10, 11, 20, 21, 30, 31, 40, 41, 50, 51, 70, 71, 72, 73, 74, 280,
         ],
     ),
     ("CIRCLE", &[10, 20, 30, 40]),

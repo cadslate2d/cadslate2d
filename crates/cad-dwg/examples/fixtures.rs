@@ -24,7 +24,10 @@
 use std::io::Cursor;
 use std::path::Path;
 
-use acadrust::entities::{Insert, Line, Viewport};
+use acadrust::entities::{
+    AttributeDefinition, HorizontalAlignment, Insert, Line, Text, TextHorizontalAlignment,
+    TextVerticalAlignment, VerticalAlignment, Viewport,
+};
 use acadrust::objects::{Layout, ObjectType};
 use acadrust::tables::BlockRecord;
 use acadrust::types::Vector3;
@@ -180,9 +183,51 @@ fn made_in_acadrust(name: &str) -> CadDocument {
                     .unwrap();
             }
         }
+        // Each vertical alignment, centred, of a text and, 200 to its
+        // right, of an attribute definition; and a definition on its
+        // baseline whose field is two long (#635).
+        "acadrust-attribute-alignment" => {
+            use TextVerticalAlignment as Of;
+            use VerticalAlignment as To;
+            let rows = [
+                (Of::Baseline, To::Baseline),
+                (Of::Bottom, To::Bottom),
+                (Of::Middle, To::Middle),
+                (Of::Top, To::Top),
+            ];
+            for (row, (of, to)) in rows.into_iter().enumerate() {
+                let y = 50.0 + 30.0 * row as f64;
+                let mut text = Text::new();
+                text.value = "AB".to_owned();
+                text.height = 10.0;
+                text.insertion_point = Vector3::new(50.0, y, 0.0);
+                text.alignment_point = Some(text.insertion_point);
+                text.horizontal_alignment = TextHorizontalAlignment::Center;
+                text.vertical_alignment = of;
+                doc.add_entity(EntityType::Text(text)).unwrap();
+                let mut definition = attribute(&format!("T{row}"), 250.0, y);
+                definition.horizontal_alignment = HorizontalAlignment::Center;
+                definition.vertical_alignment = to;
+                doc.add_entity(EntityType::AttributeDefinition(definition))
+                    .unwrap();
+            }
+            let mut long = attribute("LENGTH", 0.0, 0.0);
+            long.field_length = 2;
+            doc.add_entity(EntityType::AttributeDefinition(long))
+                .unwrap();
+        }
         _ => panic!("no document {name} is made here"),
     }
     doc
+}
+
+/// A definition of the attribute `tag` at a point, 10 high.
+fn attribute(tag: &str, x: f64, y: f64) -> AttributeDefinition {
+    let mut definition = AttributeDefinition::new(tag.to_owned(), "P".to_owned(), "AB".to_owned());
+    definition.height = 10.0;
+    definition.insertion_point = Vector3::new(x, y, 0.0);
+    definition.alignment_point = definition.insertion_point;
+    definition
 }
 
 /// A window beside the first on its sheet, showing another part of the model.
