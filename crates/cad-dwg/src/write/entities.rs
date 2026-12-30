@@ -502,7 +502,7 @@ fn lwpolyline(w: &mut ObjectWriter, f: &Fields<'_>) {
 }
 
 /// A SPLINE (§20.4.40): by its fit points when they are what defines it
-/// (scenario 2) — none, or control data that is exactly what a spline
+/// (scenario 2) — none, or control data that is what a spline
 /// through them has — else by its control points (scenario 1), and the
 /// fit points, if any, go (`export_losses`).
 fn spline(w: &mut ObjectWriter, f: &Fields<'_>) {
@@ -554,7 +554,10 @@ fn spline(w: &mut ObjectWriter, f: &Fields<'_>) {
 /// Whether `fits` define the spline whose control data this is: the
 /// spline through them has the same degree, control points, and knots,
 /// and no weights. Then the fit points alone carry it, and a reader that
-/// interpolates them gets this control data back.
+/// interpolates them gets this control data back. The comparison is to the
+/// tolerance of the drawing (#639): a spline moved, turned, or scaled has
+/// its control points and fit points transformed apart, so they agree only
+/// in the last digits.
 pub(crate) fn fit_points_define(
     fits: &[(Point2, f64)],
     degree: i32,
@@ -569,14 +572,31 @@ pub(crate) fn fit_points_define(
     let Some(through) = cad_document::SplineEntity::through(&points) else {
         return false;
     };
+    let all: Vec<Point2> = points
+        .iter()
+        .copied()
+        .chain(controls.iter().map(|(point, _)| *point))
+        .collect();
+    let distance = cad_core::tolerance::LinearTolerance::DEFAULT.around(&all);
+    // Knots are a range of parameters; their tolerance is relative to it.
+    let range = match (through.knots.first(), through.knots.last()) {
+        (Some(first), Some(last)) => (last - first).abs(),
+        _ => 0.0,
+    };
+    let parameter = cad_core::tolerance::ParametricTolerance::DEFAULT.value() * range;
     through.degree as i32 == degree
-        && through.knots == knots
+        && through.knots.len() == knots.len()
+        && through
+            .knots
+            .iter()
+            .zip(knots)
+            .all(|(a, b)| (a - b).abs() <= parameter)
         && through.control.len() == controls.len()
         && through
             .control
             .iter()
             .zip(controls)
-            .all(|(a, (b, z))| a == b && *z == 0.0)
+            .all(|(a, (b, z))| distance.coincident(*a, *b) && *z == 0.0)
 }
 
 /// A HATCH (§20.4.75), from its groups in the order a file carries them.
