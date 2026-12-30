@@ -114,13 +114,14 @@ pub fn stated(prompt: &str) -> Stated {
         let (from, mut to) = run(right, 1);
         // Scales listed with no space, `1:50,1:200`: the comma between two
         // colons is the list's, and so is one after what is no scale's
-        // number, `A2,1:50`.
+        // number, `A2,1:50`, or after a digit that ends a word, `A2,5:1`.
         let listed = colon(chars[..start].iter().rev().find(|c| **c != ' '));
+        let ends_word = start > 0 && chars[start - 1].is_alphabetic();
         let is_scales = |from: usize, to: usize| {
             numeral(&chars[from..to]).is_some_and(|n| DRAFTING.contains(&n))
         };
         if let Some(at) = comma(start, end)
-            && (listed || !is_scales(start, end))
+            && (listed || ends_word || !is_scales(start, end))
         {
             start = at + 1;
         }
@@ -342,6 +343,7 @@ mod tests {
             ("1:20,2.5:1", &[20.0, 1.0 / 2.5]),
             ("1:20,5:1", &[20.0, 1.0 / 5.0]),
             ("A2,1:50", &[50.0]),
+            ("A2,5:1", &[1.0 / 5.0]),
             // Not the scale its first digits are.
             ("1:50.000", &[]),
             ("1:50,000", &[]),
