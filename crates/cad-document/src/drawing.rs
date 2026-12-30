@@ -1135,7 +1135,7 @@ impl Drawing {
     /// out by its style as a dimension of its own is (#388). For a block
     /// row, that is every reference that places it or a block that does.
     /// Each table change that redraws its dependents asks here.
-    fn dependents_of(&self, row: TableRow) -> Vec<EntityId> {
+    pub fn dependents_of(&self, row: TableRow) -> Vec<EntityId> {
         self.dependents_where(|entity| entity.refers_to(row))
     }
 
