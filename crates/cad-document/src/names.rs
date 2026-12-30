@@ -33,18 +33,39 @@ pub fn check_name(name: &str) -> Result<(), NameError> {
 pub fn name_from_file(file_name: &str) -> Option<String> {
     let last = file_name.rsplit(['/', '\\']).next().unwrap_or(file_name);
     let stem = last.rsplit_once('.').map_or(last, |(stem, _)| stem);
-    let name: String = stem
-        .chars()
+    let name = allowed(stem, '_').trim().to_owned();
+    check_name(&name).is_ok().then_some(name)
+}
+
+/// A row's name as near `text` as one can be, for a row called after what
+/// someone wrote, a drawing's number `A/01` (#624): each character a name
+/// may not hold made `-`, trimmed, and cut where a name ends; `None` when
+/// nothing is left.
+pub fn name_from_text(text: &str) -> Option<String> {
+    let name = cut(allowed(text, '-').trim(), MAX_NAME).to_owned();
+    check_name(&name).is_ok().then_some(name)
+}
+
+/// `text` with `instead` for each character a name may not hold.
+fn allowed(text: &str, instead: char) -> String {
+    text.chars()
         .map(|c| {
             if FORBIDDEN.contains(&c) || c.is_control() {
-                '_'
+                instead
             } else {
                 c
             }
         })
-        .collect();
-    let name = name.trim().to_owned();
-    check_name(&name).is_ok().then_some(name)
+        .collect()
+}
+
+/// The first `most` characters of `text`, with no space left at the end.
+fn cut(text: &str, most: usize) -> &str {
+    let end = text
+        .char_indices()
+        .nth(most)
+        .map_or(text.len(), |(at, _)| at);
+    text[..end].trim_end()
 }
 
 /// Whether two names are the same name: case does not count.
@@ -93,6 +114,19 @@ impl<Row: Named> crate::Table<Row> {
         self.iter()
             .find(|(_, row)| same_name(row.name(), name))
             .map(|(id, _)| id)
+    }
+
+    /// `name` where no row has it, or the first of `name (2)`, `name (3)`
+    /// that is free, cut to stay a name.
+    pub fn free_name(&self, name: &str) -> String {
+        let mut free = name.to_owned();
+        let mut n = 1;
+        while self.find(&free).is_some() {
+            n += 1;
+            let suffix = format!(" ({n})");
+            free = format!("{}{suffix}", cut(name, MAX_NAME - suffix.len()));
+        }
+        free
     }
 }
 
@@ -154,6 +188,46 @@ mod tests {
             Some("noextension")
         );
         assert_eq!(name_from_file(" .png"), None);
+    }
+
+    /// #624: what a drawing is numbered is not always a name.
+    #[test]
+    fn a_text_names_a_row_with_a_dash_for_what_a_name_cannot_hold() {
+        for (text, name) in [
+            ("H-02", Some("H-02")),
+            ("A/01", Some("A-01")),
+            (" REV:A ", Some("REV-A")),
+            ("DWG-01/03*", Some("DWG-01-03-")),
+            ("a\tb", Some("a-b")),
+            ("", None),
+            ("  ", None),
+        ] {
+            assert_eq!(name_from_text(text).as_deref(), name, "{text:?}");
+        }
+        let long = format!("{} é", "é".repeat(MAX_NAME - 1));
+        assert_eq!(name_from_text(&long), Some("é".repeat(MAX_NAME - 1)));
+    }
+
+    #[test]
+    fn a_free_name_is_the_name_or_the_first_number_after_it() {
+        let layouts = |names: &[&str]| {
+            let mut drawing = crate::Drawing::new();
+            for name in names {
+                let mut tx = drawing.transaction();
+                tx.add_layout(crate::Layout::named(*name)).unwrap();
+                tx.commit();
+            }
+            drawing
+        };
+        let drawing = layouts(&["H02", "h02 (2)", "H02 (4)"]);
+        assert_eq!(drawing.layouts().free_name("H03"), "H03");
+        assert_eq!(drawing.layouts().free_name("h02"), "h02 (3)");
+        assert_eq!(drawing.layouts().free_name("Model"), "Model (2)");
+        // One as long as a name can be is cut to make room.
+        let long = "é".repeat(MAX_NAME);
+        let free = layouts(&[&long]).layouts().free_name(&long);
+        assert_eq!(free, format!("{} (2)", "é".repeat(MAX_NAME - 4)));
+        assert_eq!(check_name(&free), Ok(()));
     }
 
     #[test]
