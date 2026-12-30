@@ -37,7 +37,7 @@ test("drafting on a layout leaves the model as it was, and the tabs go between t
   // Drafted on the sheet: a title line and a viewport onto the model.
   await enter(page, "L", "20,20", "400,20", "");
   await enter(page, "MVIEW", "20,40", "400,280");
-  await expect(logLines(page).last()).toContainText("Viewport at 1:");
+  await expect(logLines(page).last()).toContainText("Viewport at 3.8:1 of the model.");
 
   // Back on the model: its one line, and the sheet's are not there.
   await tab(page, "Model").click();

@@ -41,9 +41,8 @@ impl MviewCommand {
         match transaction.insert(viewport) {
             Ok(_) => {
                 transaction.commit();
-                let ratio = crate::summary::number(1.0 / viewport.scale);
-                let ratio = ratio.trim_end_matches('0').trim_end_matches('.');
-                ctx.message(format!("Viewport at 1:{ratio} of the model."));
+                let scale = crate::summary::viewport_scale(&viewport, ctx.space, ctx.drawing);
+                ctx.message(format!("Viewport at {scale} of the model."));
             }
             Err(error) => ctx.message(format!("Cannot make the viewport: {error}.")),
         }

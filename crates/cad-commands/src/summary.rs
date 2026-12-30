@@ -6,8 +6,8 @@
 
 use std::f64::consts::TAU;
 
-use cad_core::Point2;
-use cad_document::{Drawing, Entity, Properties};
+use cad_core::{LengthUnit, Point2};
+use cad_document::{Drawing, Entity, LayoutId, Properties, ViewportEntity};
 
 use crate::Selection;
 
@@ -105,7 +105,7 @@ impl SelectionSummary {
     pub fn of(drawing: &Drawing, selection: &Selection) -> Self {
         let mut counts = [0usize; KINDS.len()];
         let mut common: Option<Common> = None;
-        let mut only: Option<&Entity> = None;
+        let mut only: Option<(&Entity, LayoutId)> = None;
         let mut count = 0;
         let mut groups = std::collections::BTreeMap::new();
         for id in selection.iter() {
@@ -118,7 +118,7 @@ impl SelectionSummary {
             let properties = drawing.properties(id).unwrap_or_default();
             counts[kind_index(entity)] += 1;
             count += 1;
-            only = if count == 1 { Some(entity) } else { None };
+            only = (count == 1).then(|| (entity, drawing.space_of(id).unwrap_or(LayoutId::MODEL)));
             common = Some(match common {
                 None => Common::of(drawing, properties),
                 Some(so_far) => so_far.narrowed(Common::of(drawing, properties)),
@@ -139,7 +139,7 @@ impl SelectionSummary {
             linetype: common.linetype,
             lineweight: common.lineweight,
             geometry: only
-                .map(|entity| geometry_of(entity, drawing))
+                .map(|(entity, space)| geometry_of(entity, space, drawing))
                 .unwrap_or_default(),
             method: selection.method().describe().to_owned(),
             groups: groups.into_values().collect(),
@@ -225,8 +225,25 @@ pub(crate) fn direction(radians: f64) -> String {
     }
 }
 
-/// What defines one entity, as the panel lists it.
-pub(crate) fn geometry_of(entity: &Entity, drawing: &Drawing) -> Vec<(String, String)> {
+/// The scale a viewport on the paper of `space` shows the model at, as a
+/// drafter writes it: paper to real, `1:50`. The viewport's own number is
+/// of paper units to a model unit (ADR-0030), the same only where both are
+/// in one unit; a unitless model is taken in millimetres (ADR-0027).
+pub(crate) fn viewport_scale(
+    viewport: &ViewportEntity,
+    space: LayoutId,
+    drawing: &Drawing,
+) -> String {
+    let unit = |space| drawing.unit_in(space).unwrap_or(LengthUnit::Millimetres);
+    crate::compose::ratio_text(unit(space).convert(viewport.scale, unit(LayoutId::MODEL)))
+}
+
+/// What defines one entity, which is in `space`, as the panel lists it.
+pub(crate) fn geometry_of(
+    entity: &Entity,
+    space: LayoutId,
+    drawing: &Drawing,
+) -> Vec<(String, String)> {
     let row = |label: &str, value: String| (label.to_owned(), value);
     match entity {
         Entity::Line(line) => {
@@ -335,7 +352,7 @@ pub(crate) fn geometry_of(entity: &Entity, drawing: &Drawing) -> Vec<(String, St
             row("Width", number(viewport.width)),
             row("Height", number(viewport.height)),
             row("View centre", point(viewport.view_center)),
-            row("Scale", format!("1:{}", number(1.0 / viewport.scale))),
+            row("Scale", viewport_scale(viewport, space, drawing)),
             row("On", if viewport.on { "yes" } else { "no" }.to_owned()),
         ],
         Entity::Point(place) => vec![row("Position", point(place.position))],
@@ -537,7 +554,7 @@ mod tests {
             std::f64::consts::TAU - 1e-12,
             std::f64::consts::FRAC_PI_2,
         ));
-        let rows = geometry_of(&arc, &drawing);
+        let rows = geometry_of(&arc, LayoutId::MODEL, &drawing);
         let angle = |label: &str| {
             rows.iter()
                 .find(|(l, _)| l == label)
@@ -547,7 +564,7 @@ mod tests {
         assert_eq!(angle("Start angle"), "0.0000°");
         assert_eq!(angle("End angle"), "90.0000°");
         assert_eq!(
-            geometry_of(&line, &drawing),
+            geometry_of(&line, LayoutId::MODEL, &drawing),
             vec![
                 ("Start".to_owned(), "0.0000, 0.0000".to_owned()),
                 ("End".to_owned(), "100.0000, 0.0000".to_owned()),
@@ -774,7 +791,8 @@ impl AiContext {
             .take(AI_CONTEXT_LIMIT)
             .filter_map(|id| {
                 let entity = drawing.entity(id)?;
-                let mut geometry = geometry_of(entity, drawing)
+                let within = drawing.space_of(id)?;
+                let mut geometry = geometry_of(entity, within, drawing)
                     .into_iter()
                     .map(|(label, value)| format!("{} {value}", label.to_lowercase()))
                     .collect::<Vec<_>>()

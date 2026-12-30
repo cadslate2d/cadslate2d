@@ -304,8 +304,9 @@ impl ListCommand {
                 .layers()
                 .get(properties.layer)
                 .map_or_else(String::new, |layer| layer.name.clone());
-            let space = match ctx.drawing.space_of(id) {
-                Some(space) if space != LayoutId::MODEL => ctx
+            let within = ctx.drawing.space_of(id).unwrap_or(LayoutId::MODEL);
+            let space = match within {
+                space if space != LayoutId::MODEL => ctx
                     .drawing
                     .layouts()
                     .get(space)
@@ -319,7 +320,7 @@ impl ListCommand {
                 properties.linetype.describe(ctx.drawing.linetypes()),
                 properties.lineweight.describe(),
             );
-            let rows = geometry_of(entity, ctx.drawing);
+            let rows = geometry_of(entity, within, ctx.drawing);
             ctx.message(headline);
             for (label, value) in rows {
                 ctx.message(format!("  {label}: {value}"));
