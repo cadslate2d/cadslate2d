@@ -200,6 +200,42 @@ fn on_a_layout_the_paper_is_the_sheet_and_a_paper_named_becomes_it() {
     );
 }
 
+/// #651: PLOT on a layout changes nothing until its last prompt is
+/// answered. Escape at any of them leaves the sheet and the plot settings
+/// as they were, with nothing to undo; answered to the end, all it was told
+/// is one undo, the paper named the way the sheet was held and then turned.
+#[test]
+fn escape_at_any_prompt_of_a_plot_leaves_the_layout_as_it_was() {
+    let answers = ["A4", "W", "0,0", "200,100", "1:2", "90", "N", "M"];
+    let mut h = Harness::new();
+    h.enter_all(&["LAYOUT", "N", "Sheet"]);
+    let sheet = h.session.space();
+    let row = |h: &Harness| h.session.drawing().layouts().get(sheet).unwrap().clone();
+    let (before, revision) = (row(&h), h.session.drawing().revision());
+    let settings = h.session.settings().plot;
+    for answered in 0..answers.len() {
+        h.enter("PLOT");
+        h.enter_all(&answers[..answered]);
+        let prompt = h.prompt();
+        assert_ne!(prompt, "Command:", "{answered} answered");
+        h.escape();
+        assert_eq!(h.prompt(), "Command:");
+        assert_eq!(row(&h), before, "Escape at {prompt}");
+        assert_eq!(h.session.drawing().revision(), revision, "at {prompt}");
+        assert_eq!(h.session.settings().plot, settings, "at {prompt}");
+        assert_eq!(h.session.take_host_request(), None, "at {prompt}");
+    }
+    h.enter("PLOT");
+    h.enter_all(&answers);
+    assert_eq!(h.session.take_host_request(), Some(HostRequest::Plot));
+    let after = row(&h);
+    assert_eq!(after.paper(), Vec2::new(297.0, 210.0));
+    assert_eq!(after.sheet_size(), Vec2::new(210.0, 297.0), "turned");
+    assert_eq!(after.plot_settings().scale, Some(0.5));
+    h.undo();
+    assert_eq!(row(&h), before, "one undo");
+}
+
 /// #208: on a layout, PLOT offers the layout's own area, scale, and
 /// rotation, and a choice made keeps them on its row, undone as one.
 #[test]
