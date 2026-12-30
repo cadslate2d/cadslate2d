@@ -27,6 +27,10 @@ const DRAFTING: [f64; 26] = [
     250.0, 300.0, 400.0, 500.0, 750.0, 1000.0, 1250.0, 2000.0, 2500.0, 5000.0,
 ];
 
+/// What separates a number's thousands or its decimals: English writes
+/// `2,500.5`, and Portuguese `2.500,5`.
+const SEPARATORS: [char; 2] = ['.', ','];
+
 /// Words that make a ratio a slope, in the languages the corpus asks in.
 const SLOPES: [&str; 9] = [
     "slope", "gradient", "ramp", "pitch", "inclin", "declive", "caimento", "rampa", "pendente",
@@ -75,22 +79,24 @@ pub fn stated(prompt: &str) -> Stated {
     };
     // Scales: digits, a colon, digits, neither run touching more digits.
     let mut scales: Vec<f64> = Vec::new();
-    let number = |from: usize, step: isize| -> (String, usize) {
-        let mut at = from as isize;
-        let mut text = String::new();
-        while at >= 0
-            && (at as usize) < chars.len()
-            && (chars[at as usize].is_ascii_digit() || chars[at as usize] == '.')
+    // The digits at `from` and the separators among them, reading on by
+    // `step`, and where the run begins and ends.
+    let run = |from: usize, step: isize| -> (usize, usize) {
+        let mut at = from;
+        while let Some(next) = at.checked_add_signed(step)
+            && chars
+                .get(next)
+                .is_some_and(|c| c.is_ascii_digit() || SEPARATORS.contains(c))
         {
-            if step > 0 {
-                text.push(chars[at as usize]);
-            } else {
-                text.insert(0, chars[at as usize]);
-            }
-            at += step;
+            at = next;
         }
-        (text, at.max(0) as usize)
+        while SEPARATORS.contains(&chars[at]) {
+            at = at.saturating_add_signed(-step);
+        }
+        (from.min(at), from.max(at) + 1)
     };
+    let colon = |c: Option<&char>| c == Some(&':');
+    let comma = |from: usize, to: usize| (from..to).rev().find(|i| chars[*i] == ',');
     for (i, c) in chars.iter().enumerate() {
         if *c != ':' || i == 0 {
             continue;
@@ -104,16 +110,34 @@ pub fn stated(prompt: &str) -> Stated {
         if right >= chars.len() || !chars[left].is_ascii_digit() || !chars[right].is_ascii_digit() {
             continue;
         }
-        let (paper_text, start) = number(left, -1);
-        let (real_text, _) = number(right, 1);
-        let (Ok(paper), Ok(real)) = (paper_text.parse::<f64>(), real_text.parse::<f64>()) else {
+        let (mut start, end) = run(left, -1);
+        let (from, mut to) = run(right, 1);
+        // Scales listed with no space, `1:50,1:200`: the comma between two
+        // colons is the list's, and so is one after what is no scale's
+        // number, `A2,1:50`.
+        let listed = colon(chars[..start].iter().rev().find(|c| **c != ' '));
+        let is_scales = |from: usize, to: usize| {
+            numeral(&chars[from..to]).is_some_and(|n| DRAFTING.contains(&n))
+        };
+        if let Some(at) = comma(start, end)
+            && (listed || !is_scales(start, end))
+        {
+            start = at + 1;
+        }
+        if let Some(at) = comma(from, to)
+            && colon(chars[to..].iter().find(|c| **c != ' '))
+        {
+            to = at;
+        }
+        let (Some(paper), Some(real)) = (numeral(&chars[start..end]), numeral(&chars[from..to]))
+        else {
             continue;
         };
         let ratio = paper / real;
         // A drafter's scale has a 1 on one side: 1:50, 5:1.
-        let n = if paper_text == "1" {
+        let n = if chars[start..end] == ['1'] {
             real
-        } else if real_text == "1" {
+        } else if chars[from..to] == ['1'] {
             paper
         } else {
             continue;
@@ -135,6 +159,29 @@ pub fn stated(prompt: &str) -> Stated {
         portrait,
         scales,
     }
+}
+
+/// A number as either language writes it (#604): a separator before exactly
+/// three digits separates thousands, and any other is the decimal sign,
+/// whichever of the two it is. `0.500` has no thousands. `None` for digits
+/// grouped as no number is.
+fn numeral(text: &[char]) -> Option<f64> {
+    let groups: Vec<String> = text
+        .split(|c| SEPARATORS.contains(c))
+        .map(|group| group.iter().collect())
+        .collect();
+    let (whole, rest) = groups.split_first()?;
+    let grouped = whole.len() <= 3 && !whole.starts_with('0');
+    let (thousands, decimals) = match rest.split_last() {
+        Some((last, before)) if last.len() != 3 || !grouped => (before, last.as_str()),
+        _ => (rest, "0"),
+    };
+    if !thousands.is_empty() && !(grouped && thousands.iter().all(|group| group.len() == 3)) {
+        return None;
+    }
+    format!("{whole}{}.{decimals}", thousands.concat())
+        .parse()
+        .ok()
 }
 
 fn close(a: f64, b: f64) -> bool {
@@ -267,8 +314,47 @@ mod tests {
         /// Spaces, colons, and digits: what a scale is made of, in any
         /// order — a colon first among them.
         #[test]
-        fn any_run_of_spaces_colons_and_digits_is_read_without_a_panic(text in "[ :0-9.]{0,12}") {
+        fn any_run_of_spaces_colons_and_digits_is_read_without_a_panic(text in "[ :0-9.,]{0,12}") {
             let _ = stated(&text);
+        }
+    }
+
+    /// #604: thousands and decimals as English and Portuguese write them.
+    #[test]
+    fn a_scales_number_is_read_with_either_languages_separators() {
+        for (text, scales) in [
+            ("Planta na escala 1:2.500, folha A1", &[2500.0][..]),
+            ("escala 1:5.000", &[5000.0]),
+            ("scale 1:1,000", &[1000.0]),
+            ("1:1.000", &[1000.0]),
+            ("escala 1:2,5", &[2.5]),
+            ("scale 1:2.5", &[2.5]),
+            ("at 1 : 1,250.", &[1250.0]),
+            ("1:1.250, 1:50", &[1250.0, 50.0]),
+            ("1:100.", &[100.0]),
+            ("1:100,", &[100.0]),
+            ("detalhe em 2,5:1", &[1.0 / 2.5]),
+            ("a detail at 2.5:1", &[1.0 / 2.5]),
+            // Listed with no space between them.
+            ("1:50,1:200", &[50.0, 200.0]),
+            ("1:2.500,1:500", &[2500.0, 500.0]),
+            ("1:2,500,1:500", &[2500.0, 500.0]),
+            ("1:20,2.5:1", &[20.0, 1.0 / 2.5]),
+            ("1:20,5:1", &[20.0, 1.0 / 5.0]),
+            ("A2,1:50", &[50.0]),
+            // Not the scale its first digits are.
+            ("1:50.000", &[]),
+            ("1:50,000", &[]),
+            ("1:1,5", &[]),
+            ("1:0.500", &[]),
+            ("1:1.00.000", &[]),
+            ("3.1:50", &[]),
+        ] {
+            let read = stated(text).scales;
+            assert_eq!(read.len(), scales.len(), "{text}: {read:?}");
+            for (read, n) in read.iter().zip(scales) {
+                assert!(close(*read, 1.0 / n), "{text}: {read}");
+            }
         }
     }
 
@@ -325,6 +411,15 @@ mod tests {
             "{}",
             moved[1]
         );
+        // A site plan at the scale a Portuguese request writes (#604).
+        let site = cad_intent::parse(&format!(
+            r#"{{"version": {}, "operations": [
+               {{"op": "title_block", "paper": "A1", "scale": 2500, "title": "X", "at": [0, 0]}}]}}"#,
+            cad_intent::VERSION
+        ))
+        .unwrap();
+        let asked_site = stated("Planta na escala 1:2.500, folha A1");
+        assert_eq!(departures(&site, &asked_site), Vec::<String>::new());
         // A document that draws no sheet departs from nothing.
         let circle = cad_intent::parse(&format!(
             r#"{{"version": {}, "operations": [{{"op": "circle", "center": [0, 0], "radius": 5}}]}}"#,
