@@ -13,6 +13,8 @@
 //! answer asked for again draws for the check: a label on the layer, a
 //! slot as a polyline, a sheet round a stair.
 
+use std::collections::HashMap;
+
 use cad_core::{Aabb, EntityId};
 use cad_document::{Drawing, Entity, LayoutId};
 use cad_intent::{Check, Intent, Requirement};
@@ -53,6 +55,24 @@ fn scope(drawing: &Drawing, view: Option<&str>) -> Result<Vec<EntityId>, String>
         .find(|(_, g)| g.name == name)
         .map(|(_, g)| g.members.clone())
         .ok_or_else(|| format!("there is no view {id}"))
+}
+
+/// How many times its true size each object of a view at a scale of its own
+/// is drawn (ADR-0041 §4), on whichever sheet it is. What is not here is
+/// drawn true size.
+fn enlarged(drawing: &Drawing) -> HashMap<EntityId, f64> {
+    let groups = || drawing.groups().iter().map(|(_, group)| group);
+    groups()
+        .filter(|group| group.name.starts_with(crate::compose::VIEW_GROUP))
+        .filter_map(|group| {
+            let view = crate::compose::ViewRecord::read(&group.description)?;
+            let ratio = view.ratio?;
+            let sheet = groups().find(|sheet| sheet.name == view.sheet)?;
+            let frame = crate::titleblock::SheetFrame::read(&sheet.description)?;
+            Some((group, frame.magnification(ratio)))
+        })
+        .flat_map(|(group, times)| group.members.iter().map(move |id| (*id, times)))
+        .collect()
 }
 
 /// What a dimension reads: its length through its style's factor.
@@ -172,16 +192,21 @@ fn check_one(drawing: &Drawing, requirement: &Requirement, factor: f64) -> Outco
             };
             let (w, h) = (width * factor, height * factor);
             let tables = drawing.tables();
+            let enlarged = enlarged(drawing);
             let found = ids
                 .iter()
-                .filter_map(|id| match drawing.entity(*id)? {
-                    entity @ Entity::Polyline(p) if p.closes() => Some(entity.bounds(tables)),
-                    // A hole is an outline as much as a block is.
-                    entity @ Entity::Circle(_) => Some(entity.bounds(tables)),
-                    _ => None,
-                })
-                .filter(|b: &Aabb| {
-                    let (bw, bh) = (b.max().x - b.min().x, b.max().y - b.min().y);
+                .filter(|id| {
+                    let outline = match drawing.entity(**id) {
+                        Some(entity @ Entity::Polyline(p)) if p.closes() => entity,
+                        // A hole is an outline as much as a block is.
+                        Some(entity @ Entity::Circle(_)) => entity,
+                        _ => return false,
+                    };
+                    // As large as it is, not as it is drawn (#607).
+                    let times = enlarged.get(id).copied().unwrap_or(1.0);
+                    let b: Aabb = outline.bounds(tables);
+                    let bw = (b.max().x - b.min().x) / times;
+                    let bh = (b.max().y - b.min().y) / times;
                     (same(bw, w) && same(bh, h)) || (same(bw, h) && same(bh, w))
                 })
                 .count();
@@ -464,5 +489,76 @@ mod tests {
             ),
         ];
         assert_eq!(check_document(&plate, &wanted, None), None);
+    }
+
+    /// #607: an outline is as large as what it draws, in a view enlarged on
+    /// its sheet or made smaller, and in one at the sheet's own scale.
+    #[test]
+    fn an_outline_is_measured_true_size_in_a_view_at_a_scale_of_its_own() {
+        let house = |at: f64, scale: f64, side: f64, n: &str| {
+            format!(
+                r#"{{"op": "title_block", "paper": "A2", "scale": {scale}, "title": "H", "at": [{at}, 0]}},
+                   {{"op": "dim_scale", "scale": {scale}}},
+                   {{"op": "view", "id": "plan{n}", "placed": "principal", "operations": [
+                       {{"op": "rectangle", "corner": [0, 0], "opposite": [3000, 2000]}}]}},
+                   {{"op": "view", "id": "det{n}", "placed": "free", "scale": "1:12", "operations": [
+                       {{"op": "rectangle", "corner": [0, 0], "opposite": [{side}, 400]}},
+                       {{"op": "circle", "center": [300, 200], "radius": 50}}]}},
+                   {{"op": "view", "id": "key{n}", "placed": "free", "scale": "1:200", "operations": [
+                       {{"op": "rectangle", "corner": [0, 0], "opposite": [9000, 5000]}}]}}"#
+            )
+        };
+        // Each outline: how many, its size, and the view it is in.
+        let holds = |operations: &str, outlines: &[(u32, f64, f64, Option<&str>)]| {
+            let intent = cad_intent::parse(&format!(
+                r#"{{"version": {}, "units": "mm", "operations": [{operations}]}}"#,
+                cad_intent::VERSION
+            ))
+            .unwrap();
+            let wanted: Vec<Requirement> = outlines
+                .iter()
+                .map(|(count, width, height, view)| Requirement {
+                    says: "Outlines".to_owned(),
+                    check: Check::Outlines {
+                        count: *count,
+                        width: *width,
+                        height: *height,
+                        view: view.map(str::to_owned),
+                    },
+                })
+                .collect();
+            for unit in ["mm", "m"] {
+                for outcome in check_document(&intent, &wanted, Some(unit)).unwrap() {
+                    assert!(outcome.met, "in {unit}: {}", outcome.found);
+                }
+            }
+        };
+        let one = house(0.0, 48.0, 600.0, "");
+        holds(
+            &one,
+            &[
+                (1, 600.0, 400.0, Some("det")),
+                (1, 100.0, 100.0, Some("det")),
+                (1, 9000.0, 5000.0, Some("key")),
+                (1, 3000.0, 2000.0, Some("plan")),
+                // As it is drawn on the sheet, which is no size of its own.
+                (0, 2400.0, 1600.0, Some("det")),
+                // With no view named, each by the view it is in.
+                (1, 600.0, 400.0, None),
+                (1, 3000.0, 2000.0, None),
+                (0, 2400.0, 1600.0, None),
+            ],
+        );
+        // And by the sheet its view is on: 1:12 is four times 1:48, and
+        // twice 1:24.
+        holds(
+            &format!("{one}, {}", house(60000.0, 24.0, 700.0, "-2")),
+            &[
+                (1, 600.0, 400.0, None),
+                (1, 700.0, 400.0, None),
+                (2, 100.0, 100.0, None),
+                (1, 700.0, 400.0, Some("det-2")),
+            ],
+        );
     }
 }
