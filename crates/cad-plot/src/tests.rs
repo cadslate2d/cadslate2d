@@ -8,9 +8,9 @@ use cad_commands::{Paper, PlotArea, PlotScale, PlotSettings};
 use cad_core::{Aabb, LengthUnit, Point2, Vec2};
 use cad_document::{
     ArcEntity, Block, BlockReferenceEntity, CircleEntity, Color, DimensionEntity, Drawing,
-    EllipseEntity, Entity, EntityRecord, HatchEntity, HatchStyle, Layer, LayoutId, LineEntity,
-    Linetype, LinetypeDef, Lineweight, MTextEntity, Measure, Path, PolylineEntity, Properties,
-    SplineEntity, TextEntity, ViewportEntity,
+    EllipseEntity, Entity, EntityRecord, HatchEntity, HatchStyle, Layer, LayerId, LayoutId,
+    LineEntity, Linetype, LinetypeDef, Lineweight, MTextEntity, Measure, Path, PolylineEntity,
+    Properties, SplineEntity, TextEntity, ViewportEntity,
 };
 use proptest::prelude::*;
 
@@ -1236,6 +1236,70 @@ fn the_page_is_painted_in_the_drawing_order_and_a_wipeout_masks_in_white() {
     for point in &parse(content).points {
         assert!(page.contains_point(*point), "{point:?} is off the page");
     }
+}
+
+/// #641: what is on a layer that is not plotted is left out of the page: on
+/// the model and through a viewport, and in a block by the layer a part is
+/// drawn on — its own, or its reference's for one on layer 0. The page is
+/// laid out as if it were there, as on screen.
+#[test]
+fn a_layer_that_is_not_plotted_is_left_off_the_page() {
+    let sheet = Some(Vec2::new(420.0, 297.0));
+    let window = ViewportEntity {
+        center: p(210.0, 150.0),
+        width: 400.0,
+        height: 280.0,
+        view_center: p(0.0, 0.0),
+        scale: 1.0,
+        on: true,
+    };
+    let (mut drawing, layout) = layout_drawing(sheet, &[window]);
+    let mut tx = drawing.transaction();
+    let guides = tx.add_layer(Layer::named("guides")).unwrap();
+    let walls = tx.add_layer(Layer::named("walls")).unwrap();
+    let on = |layer| Properties {
+        layer,
+        ..Properties::default()
+    };
+    let part = |y: f64, layer| EntityRecord::new(line(0.0, y, 10.0, y), on(layer));
+    let door = tx
+        .define_block(Block::new(
+            "door",
+            Point2::ORIGIN,
+            vec![
+                part(0.0, LayerId::FIRST),
+                part(1.0, guides),
+                part(2.0, walls),
+            ],
+        ))
+        .unwrap();
+    let at = |x: f64| Entity::from(BlockReferenceEntity::new(door, p(x, 0.0), 1.0, 0.0));
+    tx.insert_with(line(-50.0, -50.0, 50.0, -50.0), on(guides))
+        .unwrap();
+    tx.insert_with(line(-50.0, 50.0, 50.0, 50.0), on(walls))
+        .unwrap();
+    tx.insert_with(at(0.0), on(walls)).unwrap();
+    tx.insert_with(at(20.0), on(guides)).unwrap();
+    tx.commit();
+    let strokes = |drawing: &Drawing, space| {
+        let pdf = plot_pdf_in(drawing, space, &settings());
+        content_of(&pdf).lines().filter(|l| *l == "S").count()
+    };
+    let page = Page::new(&drawing, &settings());
+    let all = [LayoutId::MODEL, layout].map(|space| strokes(&drawing, space));
+
+    let mut tx = drawing.transaction();
+    let row = Layer {
+        plotted: false,
+        ..Layer::named("guides")
+    };
+    tx.replace_layer(guides, row).unwrap();
+    tx.commit();
+    let kept = [LayoutId::MODEL, layout].map(|space| strokes(&drawing, space));
+    // Eight lines were drawn. Gone are the guide, the guide's part of both
+    // doors, and the part on layer 0 of the door on the guides' layer.
+    assert_eq!(all.map(|n| n - 4), kept, "{all:?}");
+    assert_eq!(Page::new(&drawing, &settings()), page);
 }
 
 /// #632 (ADR-0032 §8): a wipeout made into a block with the line beneath it

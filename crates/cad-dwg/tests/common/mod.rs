@@ -131,14 +131,15 @@ pub fn describe(drawing: &Drawing) -> Vec<String> {
         .iter()
         .map(|(_, l)| {
             format!(
-                "layer {} color={:?} linetype={} lineweight={:?} on={} frozen={} locked={}",
+                "layer {} color={:?} linetype={} lineweight={:?} on={} frozen={} locked={} plotted={}",
                 l.name,
                 l.color,
                 linetype_name(l.linetype),
                 l.lineweight,
                 l.on,
                 l.frozen,
-                l.locked
+                l.locked,
+                l.plotted
             )
         })
         .collect();

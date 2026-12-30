@@ -121,6 +121,8 @@ pub struct LayerRow {
     /// Frozen (#213): hidden like a layer that is off, switched apart.
     pub frozen: bool,
     pub locked: bool,
+    /// Whether what is on it is put on paper (#641).
+    pub plotted: bool,
     /// New objects go on this layer.
     pub current: bool,
     /// The linetype's name.

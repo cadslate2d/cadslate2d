@@ -109,11 +109,15 @@ pub fn layer(
     let frozen = values & 1 != 0;
     let off = values & 2 != 0;
     let locked = values & 8 != 0;
+    let plotted = values & 16 != 0;
     let lineweight = ((values as u16 & 0x03e0) >> 5) as u8;
     let mut groups = Groups::default();
     groups.text(2, &name);
     groups.int(70, i64::from(frozen) | (i64::from(locked) << 2));
     color_groups(&mut groups, color, off);
+    if !plotted {
+        groups.int(290, 0);
+    }
     groups.int(370, lineweight_code(lineweight));
     groups.handle(5, handle);
     Ok(Row {

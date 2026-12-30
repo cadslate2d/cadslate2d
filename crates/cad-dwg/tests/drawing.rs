@@ -45,6 +45,11 @@ const WRITER_LOSSES: &[(&str, &str)] = &[
         "ezdxf-r2010-mixed-content.autocad",
         "Properties the drawing cannot hold were dropped from 1 entity.",
     ),
+    // The generator hands the writer the source as this project reads it,
+    // and before #641 it read every layer as plotted: ezdxf's Defpoints,
+    // which is not, is in the fixtures of that time.
+    // `a_layer_that_is_not_plotted_is_read_in_every_version`.
+    ("ezdxf-", "layer Defpoints "),
 ];
 
 #[test]
@@ -675,6 +680,23 @@ fn an_attributes_alignment_and_field_length_are_written_apart() {
         let (_, definitions) = texts_and_definitions(&back);
         let long = definitions.iter().find(|d| d.tag == "LENGTH").unwrap();
         assert_eq!(long.text.insertion, Point2::new(50.0, 45.0), "{version:?}");
+    }
+}
+
+/// #641: whether a layer is plotted is a bit of its own in a DWG.
+#[test]
+fn a_layer_that_is_not_plotted_is_read_in_every_version() {
+    for version in ["AC1015", "AC1018", "AC1021"] {
+        let name = format!("acadrust-layers-not-plotted.{version}.dwg");
+        let bytes = fs::read(root().join("test-data/dwg/valid").join(&name)).unwrap();
+        let import = cad_dwg::import(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let rows = import.drawing.layers().iter();
+        let plotted: Vec<_> = rows.map(|(_, l)| (l.name.as_str(), l.plotted)).collect();
+        assert_eq!(
+            plotted,
+            [("0", true), ("GUIDES", false), ("WALLS", true)],
+            "{name}"
+        );
     }
 }
 

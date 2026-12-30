@@ -4,7 +4,8 @@
 //! A layer state is a row of its own table: a name, a description, and
 //! for each layer it names, by that layer's name, its switches — on,
 //! frozen, locked — its colour, its linetype, by name, and its
-//! lineweight. Saving copies the layers as they are; restoring sets each
+//! lineweight; whether it is plotted (#641) is not kept, and a restore
+//! leaves it. Saving copies the layers as they are; restoring sets each
 //! layer the state names that the drawing still has, and leaves the rest
 //! as they are. Like every table, it changes in transactions, and a
 //! restore is one undo. A new drawing has none.

@@ -250,6 +250,8 @@ export interface LayerRow {
   /** Frozen (#213): hidden like a layer that is off, switched apart. */
   readonly frozen: boolean;
   readonly locked: boolean;
+  /** Whether what is on it is put on paper (#641). */
+  readonly plotted: boolean;
   /** New objects go on this layer. */
   readonly current: boolean;
   readonly linetype: string;

@@ -9046,7 +9046,7 @@ mod tests {
         Restyle(usize, usize, u8),
         AddLayer(u8),
         RenameLayer(usize, u8),
-        SwitchLayer(usize, bool, bool, bool),
+        SwitchLayer(usize, bool, bool, bool, bool),
         RemoveLayer(usize),
         SetCurrent(usize),
         SetUnit(usize),
@@ -9203,8 +9203,8 @@ mod tests {
             2 => (any::<usize>(), any::<usize>(), 1..8u8).prop_map(|(i, layer, color)| Op::Restyle(i, layer, color)),
             2 => (0..12u8).prop_map(Op::AddLayer),
             1 => (any::<usize>(), 0..12u8).prop_map(|(i, name)| Op::RenameLayer(i, name)),
-            1 => (any::<usize>(), any::<bool>(), prop::bool::weighted(0.25), any::<bool>())
-                .prop_map(|(i, on, frozen, locked)| Op::SwitchLayer(i, on, frozen, locked)),
+            1 => (any::<usize>(), any::<bool>(), prop::bool::weighted(0.25), any::<bool>(), any::<bool>())
+                .prop_map(|(i, on, frozen, locked, plotted)| Op::SwitchLayer(i, on, frozen, locked, plotted)),
             1 => any::<usize>().prop_map(Op::RemoveLayer),
             1 => any::<usize>().prop_map(Op::SetCurrent),
             1 => any::<usize>().prop_map(Op::SetUnit),
@@ -9485,12 +9485,13 @@ mod tests {
                         let renamed = change_layer(&mut drawing, id, |layer| layer.name = name);
                         prop_assert_eq!(renamed.is_ok(), id != LayerId::FIRST && taken.is_none(), "{:?}", renamed);
                     }
-                    Op::SwitchLayer(pick, on, frozen, locked) => {
+                    Op::SwitchLayer(pick, on, frozen, locked, plotted) => {
                         let id = layer(pick);
                         let switched = change_layer(&mut drawing, id, |layer| {
                             layer.on = on;
                             layer.frozen = frozen;
                             layer.locked = locked;
+                            layer.plotted = plotted;
                         });
                         prop_assert_eq!(switched.is_ok(), (on && !frozen) || id != drawing.current_layer(), "{:?}", switched);
                     }

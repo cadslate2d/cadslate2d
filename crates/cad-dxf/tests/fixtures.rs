@@ -2594,6 +2594,36 @@ fn frozen_and_off_layers_from_another_writer_round_trip_as_they_were() {
     assert_eq!(export(&back.drawing), text, "export → import → export");
 }
 
+/// #641: a layer that is not plotted (290 of 0) is so in the drawing, one
+/// that says it is (1) or says nothing is, and the file says it again.
+#[test]
+fn layers_not_plotted_from_another_writer_round_trip() {
+    let import = load("valid", "ezdxf-r2010-layers-not-plotted.dxf").unwrap();
+    let drawing = &import.drawing;
+    let plotted = |drawing: &Drawing| -> Vec<(String, bool)> {
+        let rows = drawing.layers().iter();
+        rows.map(|(_, l)| (l.name.clone(), l.plotted)).collect()
+    };
+    let rows = [
+        ("0", true),
+        // ezdxf's own, as AutoCAD has it.
+        ("Defpoints", false),
+        ("GUIDES", false),
+        ("WALLS", true),
+        ("NOTES", true),
+    ];
+    assert_eq!(plotted(drawing), rows.map(|(n, on)| (n.to_owned(), on)));
+    assert!(!import.report.has_unsupported_content());
+    assert_eq!(drawing.shown().count(), 5, "shown all the same");
+
+    let text = export(drawing);
+    assert!(text.contains("\n  2\nGUIDES\n 70\n0\n 62\n8\n  6\nContinuous\n290\n0\n370\n"));
+    assert!(text.contains("\n  2\nWALLS\n 70\n0\n 62\n1\n  6\nContinuous\n370\n"));
+    let back = import_back(&text);
+    assert_eq!(plotted(&back), plotted(drawing));
+    assert_eq!(export(&back), text, "export → import → export");
+}
+
 /// A baseline chain from another writer (#212): its style's `DIMDLI` is
 /// the baseline spacing, and each dimension stands where chaining the one
 /// before it by that spacing would put it; the spacing round-trips.

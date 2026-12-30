@@ -186,7 +186,9 @@ fn layer(f: &Fields<'_>, handle: u64, name: &str, control: u64, names: &Names) -
     if flags & 4 != 0 {
         values |= 8; // locked
     }
-    values |= 16; // plots
+    if f.int(290) != Some(0) {
+        values |= 16; // plotted
+    }
     values |= (u16::from(lineweight) & 0x1f) << 5;
     w.data.bs(values as i16);
     w.cmc(color.unsigned_abs().min(256) as i16);

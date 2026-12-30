@@ -183,6 +183,14 @@ fn made_in_acadrust(name: &str) -> CadDocument {
                     .unwrap();
             }
         }
+        // A layer that is not plotted, and one that is (#641).
+        "acadrust-layers-not-plotted" => {
+            for (layer, plotted) in [("GUIDES", false), ("WALLS", true)] {
+                let mut row = acadrust::tables::Layer::new(layer);
+                row.is_plottable = plotted;
+                doc.layers.add(row).unwrap();
+            }
+        }
         // Each vertical alignment, centred, of a text and, 200 to its
         // right, of an attribute definition; and a definition on its
         // baseline whose field is two long (#635).

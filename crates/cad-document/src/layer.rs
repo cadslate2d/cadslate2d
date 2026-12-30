@@ -4,12 +4,14 @@
 //! renamed, so `Properties::default()` always names a layer that exists.
 //!
 //! A layer gives the objects on it a colour, a linetype, and a lineweight —
-//! what `ByLayer` resolves to — and two switches:
+//! what `ByLayer` resolves to — and three switches:
 //!
 //! - **off**: its objects are not shown, and are not there for the pointer:
 //!   not picked, not selected, not snapped to;
 //! - **locked**: its objects are shown and can be snapped to, but nothing
-//!   changes them.
+//!   changes them;
+//! - **not plotted**: its objects are on the screen like any others, and
+//!   not on paper (#641).
 
 use crate::names::Named;
 use crate::table::{Table, TableChange, TableId};
@@ -33,6 +35,10 @@ pub struct Layer {
     pub frozen: bool,
     /// Whether the layer's objects are protected from change.
     pub locked: bool,
+    /// Whether what is drawn on the layer is put on paper (#641): off for
+    /// construction lines and notes between drafters, which are shown and
+    /// edited like the rest.
+    pub plotted: bool,
 }
 
 impl Layer {
@@ -42,7 +48,7 @@ impl Layer {
     pub const DEFAULT_COLOR: Color = Color::Index(7);
 
     /// A layer of that name with the settings a new layer has: colour 7,
-    /// continuous, the default lineweight, on, unlocked.
+    /// continuous, the default lineweight, on, unlocked, plotted.
     pub fn named(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
@@ -52,6 +58,7 @@ impl Layer {
             on: true,
             frozen: false,
             locked: false,
+            plotted: true,
         }
     }
 
@@ -89,7 +96,7 @@ mod tests {
         assert_eq!(layer.color, Color::Index(7));
         assert_eq!(layer.linetype, Linetype::CONTINUOUS);
         assert_eq!(layer.lineweight, Lineweight::Default);
-        assert!(layer.on && !layer.locked);
+        assert!(layer.on && !layer.locked && layer.plotted);
     }
 
     #[test]

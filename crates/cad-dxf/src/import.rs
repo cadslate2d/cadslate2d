@@ -1825,7 +1825,8 @@ impl<'a> Reader<'a> {
 
     /// A row of the LAYER table. Its name must be one a layer can have; the
     /// first row of a name counts. A negative colour is a layer that is
-    /// off; the frozen flag, one that is frozen (#213).
+    /// off; the frozen flag, one that is frozen (#213); a 290 of 0, one
+    /// that is not plotted (#641).
     fn table_layer(&mut self, body: &RecordBody) -> Result<(), DxfError> {
         let Some(name) = body.name.as_deref().filter(|name| check_name(name).is_ok()) else {
             self.report.count_unsupported(BAD_LAYER_NAME);
@@ -1847,6 +1848,7 @@ impl<'a> Reader<'a> {
         }
         layer.frozen = body.flags & LAYER_FROZEN != 0;
         layer.locked = body.flags & LAYER_LOCKED != 0;
+        layer.plotted = body.plotted != Some(0);
         if let Some(Lineweight::Hundredths(hundredths)) =
             body.lineweight.and_then(lineweight_from_dxf)
         {
@@ -3773,6 +3775,8 @@ struct RecordBody {
     linetype: Option<String>,
     /// Group 370, as written.
     lineweight: Option<i64>,
+    /// Group 290 of a LAYER: 0 when what is on it is not plotted (#641).
+    plotted: Option<i64>,
     /// Groups 49 of a linetype: dash, gap, dot lengths.
     elements: Vec<f64>,
     /// Any group 74 that is not zero: the linetype has text or shapes in it.
@@ -4014,6 +4018,7 @@ impl RecordBody {
             17 => self.view_target_x = Some(real(group)?),
             27 => self.view_target_y = Some(real(group)?),
             331 => self.frozen_layers |= group.value.trim() != "0",
+            290 => self.plotted = group.value.parse().ok(),
             68 => self.status = group.value.trim().parse().ok(),
             // DIMTFILL in a DIMSTYLE, a VIEWPORT's number in one.
             69 => {

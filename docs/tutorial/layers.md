@@ -150,7 +150,7 @@ Outline       1 layer unlocked.
 Enter         Command:
 ```
 
-In the Layers panel these are the columns On, Freeze, and Lock. Freezing hides a layer as switching it off does.
+In the Layers panel these are the columns On, Freeze, and Lock. Freezing hides a layer as switching it off does. The column beside them, Plot, keeps a layer on the screen and off the paper, which suits guide lines and notes to yourself.
 
 ## See the line widths
 

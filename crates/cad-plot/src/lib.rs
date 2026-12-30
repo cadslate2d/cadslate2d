@@ -350,7 +350,7 @@ fn has_a_visible_gap(dashes: &[f64], width: f64) -> bool {
 }
 
 /// The content stream: every shown entity of the space, in the drawing
-/// order (ADR-0032),
+/// order (ADR-0032), but what is on a layer that is not plotted (#641),
 /// each part with its look, inside a clip to the plotted area. On a
 /// layout, for each viewport that is on, the model's entities through it,
 /// inside a clip to its frame; then the paper's entities at the page's
@@ -473,6 +473,13 @@ impl Painter<'_> {
                     // A viewport is a window, not a thing on the paper: what
                     // it shows is plotted, its frame is not.
                     if matches!(part, Entity::Viewport(_)) {
+                        continue;
+                    }
+                    // Nor is what is drawn on a layer that is not plotted: in
+                    // a block, the layer its look is of, the part's own or,
+                    // for one on layer 0, its reference's.
+                    let layer = drawing.layers().get(properties.layer);
+                    if layer.is_some_and(|layer| !layer.plotted) {
                         continue;
                     }
                     // As on screen: what is not a curve is drawn continuous,

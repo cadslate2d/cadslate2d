@@ -468,7 +468,7 @@ body {
 .layers__table th {
   position: sticky;
   top: 0;
-  padding: var(--space-1) 6px;
+  padding: var(--space-1) 4px;
   background: var(--color-surface-panel);
   color: var(--color-text-muted);
   font-weight: 500;
@@ -476,7 +476,7 @@ body {
 }
 
 .layers__table td {
-  padding: 0 6px;
+  padding: 0 4px;
   border-top: 1px solid var(--color-border);
   vertical-align: middle;
 }
@@ -929,7 +929,10 @@ body {
   display: flex;
   gap: var(--space-3);
   padding-right: var(--space-3);
-  white-space: pre;
+  /* A prompt with many options takes two lines, not a scroll sideways that
+     hides the start of every line. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .command__number {
@@ -944,12 +947,12 @@ body {
 }
 
 .command__row--prompt label {
-  flex: none;
+  min-width: 0;
 }
 
 .command__input {
-  flex: 1;
-  min-width: 0;
+  flex: 1 0 12ch;
+  min-width: 12ch;
   padding: 0;
   border: 0;
   outline: none;

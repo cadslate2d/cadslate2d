@@ -49,12 +49,13 @@ Six sheets are made in acadrust 0.6.9 and written by it, by the same example, wi
 | `acadrust-paper-alone` | A sheet of A3 with the viewport `add_layout` gives it, the paper's own, laid over the paper; no window. |
 | `acadrust-paper-and-window` | The same with a window, which is the active one. |
 
-Two more are made the same way, for the drawings a drawing shows and does not hold (#644), and for how an attribute is aligned (#635):
+Three more are made the same way, for the drawings a drawing shows and does not hold (#644), for how an attribute is aligned (#635), and for a layer that is not plotted (#641):
 
 | File | What it covers |
 | --- | --- |
 | `acadrust-external-references` | `site`, an external reference to `C:\plans\site.dwg`, and `survey`, one laid over, to `..\survey.dwg`, each inserted once. |
 | `acadrust-attribute-alignment` | A `TEXT` 10 high centred on its baseline, bottom, middle, and top, and 200 to its right an `ATTDEF` of the same; an `ATTDEF` at the origin with a field length of 2 and no alignment. |
+| `acadrust-layers-not-plotted` | Two layers beside `0`: `GUIDES`, which is not plotted, and `WALLS`, which is. |
 
 Two sources are written a second time with what AutoCAD writes and acadrust does not of itself, by a name ending in `.autocad` (`fixtures -- ezdxf-r2010-mtext.autocad`), through acadrust 0.6.9, in `AC1018` and `AC1021`, which is where these came in. They make the same drawing as their source, but for what the table says they lose:
 
