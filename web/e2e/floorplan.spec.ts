@@ -28,6 +28,12 @@ const BRIEF = {
   adjacent: [["living room", "kitchen"]],
 };
 
+/** The app on a drawing in metres, which these lengths are typed in. */
+async function openInMetres(page: Parameters<typeof enter>[0]) {
+  await openApp(page);
+  await enter(page, "UNITS", "M");
+}
+
 /** The drawing's entities on `layer`, as DXFOUT writes them. */
 async function onLayer(page: Parameters<typeof enter>[0], layer: string) {
   const file = await downloadFrom(page, () => enter(page, "DXFOUT"));
@@ -37,7 +43,7 @@ async function onLayer(page: Parameters<typeof enter>[0], layer: string) {
 test("a brief as JSON is planned, the plans cycled, and one drawn as one undo", async ({
   page,
 }) => {
-  await openApp(page);
+  await openInMetres(page);
   await enter(page, "FLOORPLAN", "B", JSON.stringify(BRIEF), "");
   await expect(prompt(page)).toHaveText("Plan 1 of 3 or [Next/Previous/Accept] <Accept>:");
   await enter(page, "N");
@@ -59,7 +65,7 @@ test("a brief as JSON is planned, the plans cycled, and one drawn as one undo", 
 });
 
 test("a spec file is read as the brief, and the menu starts the command", async ({ page }) => {
-  await openApp(page);
+  await openInMetres(page);
   await chooseMenu(page, "Draw", "Building", "Floor Plan...");
   await expect(prompt(page)).toHaveText("Specify terrain width or [Brief/File] <15>:");
   await chooseFile(page, () => enter(page, "F"), {
@@ -74,7 +80,7 @@ test("a spec file is read as the brief, and the menu starts the command", async 
 });
 
 test("a brief that cannot be built is refused with the reason", async ({ page }) => {
-  await openApp(page);
+  await openInMetres(page);
   await enter(page, "FLOORPLAN", "8", "8", "living", "40", "bedroom", "30", "", "", "", "", "");
   await expect(logLines(page).last()).toContainText(
     "This cannot be built: The rooms need at least 66.5 m²",
@@ -84,7 +90,7 @@ test("a brief that cannot be built is refused with the reason", async ({ page })
 
 // #324: windows at the width asked, in every room's outside walls.
 test("a plan with windows: the width typed at its prompt", async ({ page }) => {
-  await openApp(page);
+  await openInMetres(page);
   await enter(
     page,
     "FLOORPLAN",
@@ -114,7 +120,7 @@ test("a plan with windows: the width typed at its prompt", async ({ page }) => {
 // #325: a window cut into a drawn wall afterwards — here the plan's — by
 // the WINDOW command, one undo.
 test("WINDOW opens a wall of a drawn plan", async ({ page }) => {
-  await openApp(page);
+  await openInMetres(page);
   await enter(page, "FLOORPLAN", "B", JSON.stringify(BRIEF), "", "");
   await expect(logLines(page).last()).toContainText("Plan 1 drawn");
   const before = (await onLayer(page, "WALL-EXT")).length;
@@ -137,7 +143,7 @@ test("WINDOW opens a wall of a drawn plan", async ({ page }) => {
 // #331: a stair by itself, from Draw › Building › Stair..., and one in the
 // room a brief gives it.
 test("STAIR draws a stair sized by Blondel's rule as one undo", async ({ page }) => {
-  await openApp(page);
+  await openInMetres(page);
   await chooseMenu(page, "Draw", "Building", "Stair...");
   await expect(prompt(page)).toHaveText("Specify floor-to-floor height <2.8>:");
   await enter(page, "", "1", "U", "Plan", "0,0", "");
@@ -152,7 +158,7 @@ test("STAIR draws a stair sized by Blondel's rule as one undo", async ({ page })
 });
 
 test("a brief's stair room is made for its stair and has it drawn", async ({ page }) => {
-  await openApp(page);
+  await openInMetres(page);
   const brief = {
     ...BRIEF,
     rooms: [...BRIEF.rooms, { name: "hall", area: 12, stair: true }],
@@ -168,7 +174,7 @@ test("a brief's stair room is made for its stair and has it drawn", async ({ pag
 
 // #337: a façade of the plan drawn, from Draw › Building › Elevation....
 test("ELEVATION draws a plan's façade on its layers as one undo", async ({ page }) => {
-  await openApp(page);
+  await openInMetres(page);
   await enter(page, "FLOORPLAN", "B", JSON.stringify({ ...BRIEF, windows: 1.2 }), "", "");
   await expect(logLines(page).last()).toContainText("Plan 1 drawn");
   await chooseMenu(page, "Draw", "Building", "Elevation...");
@@ -185,7 +191,7 @@ test("ELEVATION draws a plan's façade on its layers as one undo", async ({ page
 
 // #338: a section through the plan, from Draw › Building › Section....
 test("BSECTION cuts the plan, hatches what it cuts, and marks the plan", async ({ page }) => {
-  await openApp(page);
+  await openInMetres(page);
   await enter(page, "FLOORPLAN", "B", JSON.stringify({ ...BRIEF, windows: 1.2 }), "", "");
   await expect(logLines(page).last()).toContainText("Plan 1 drawn");
   await chooseMenu(page, "Draw", "Building", "Section...");

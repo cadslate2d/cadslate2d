@@ -72,7 +72,7 @@ impl Projection {
 /// A part from its JSON, in the units of a drawing in `drawing`: the JSON
 /// may say the units it is in, `"units": "mm"`, as an intent's does (#594),
 /// and is in the drawing's own otherwise.
-pub fn parse_in(text: &str, drawing: Option<LengthUnit>) -> Result<Part, String> {
+pub fn parse_in(text: &str, drawing: LengthUnit) -> Result<Part, String> {
     let part = parse(text)?;
     let said = serde_json::from_str::<Value>(text)
         .ok()
@@ -82,10 +82,7 @@ pub fn parse_in(text: &str, drawing: Option<LengthUnit>) -> Result<Part, String>
     };
     let units: Unit = serde_json::from_value(said)
         .map_err(|_| "The part's units must be mm, cm, m, in, or ft.".to_owned())?;
-    Ok(match drawing {
-        Some(drawing) => part.scaled(units.length_unit().metres() / drawing.metres()),
-        None => part,
-    })
+    Ok(part.scaled(units.length_unit().convert(1.0, drawing)))
 }
 
 /// A part from its JSON; why not, said.

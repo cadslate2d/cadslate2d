@@ -22,7 +22,7 @@ use std::fmt::Write as _;
 
 use cad_commands::{PlotArea, PlotScale, PlotSettings};
 use cad_core::tolerance::LinearTolerance;
-use cad_core::{Aabb, EntityId, Point2, Vec2};
+use cad_core::{Aabb, EntityId, LengthUnit, Point2, Vec2};
 use cad_document::{
     Drawing, Entity, HatchEntity, ImageDef, ImageDefId, ImageFormat, Layout, LayoutArea, LayoutId,
     Linetype, LinetypeId, Paint, Properties, ViewportEntity, Weight, WipeoutEntity, draw_order,
@@ -190,7 +190,9 @@ impl Page {
             (width_mm - 2.0 * MARGIN_MM) * POINTS_PER_MM,
             (height_mm - 2.0 * MARGIN_MM) * POINTS_PER_MM,
         );
-        let mm_per_unit = drawing.unit().map_or(1.0, |unit| unit.metres() * 1000.0);
+        let mm_per_unit = drawing
+            .sizing_unit_in(LayoutId::MODEL)
+            .convert(1.0, LengthUnit::Millimetres);
         let scale = match settings.scale {
             PlotScale::Ratio(denominator) => mm_per_unit / denominator * POINTS_PER_MM,
             PlotScale::Fit => Self::fit(usable, size),

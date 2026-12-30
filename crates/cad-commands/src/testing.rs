@@ -11,7 +11,7 @@
 //! assert_eq!(cad.lines().len(), 1);
 //! ```
 
-use cad_core::{EntityId, Point2, ScreenPoint};
+use cad_core::{EntityId, LengthUnit, Point2, ScreenPoint};
 use cad_document::{Drawing, Entity, LineEntity, Properties};
 
 use crate::{Dirty, FileFormat, KeyAction, Modifiers, PointerButton, Session, Toggle, Toggles};
@@ -50,6 +50,13 @@ impl Harness {
             Session::with_drawing(drawing).with_toggles(Toggles::only(&[Toggle::Osnap]));
         session.resize(800.0, 600.0);
         Self { session }
+    }
+
+    /// The same harness with its drawing's numbers said to be in `unit`: a
+    /// unitless one is taken in millimetres by what draws real sizes.
+    #[must_use]
+    pub fn in_unit(self, unit: LengthUnit) -> Self {
+        Self::with_drawing(self.session.drawing().clone().with_unit(Some(unit)))
     }
 
     /// The host saved the drawing as it stands.

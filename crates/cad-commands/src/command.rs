@@ -180,10 +180,21 @@ impl CommandContext<'_> {
     }
 
     /// The unit of the current space: the drawing's in the model, the
-    /// paper's on a layout. What a length in a unit of its own — a typed
-    /// one, a door's standard width — is turned into.
+    /// paper's on a layout, `None` in a unitless drawing. What is shown
+    /// beside a length; what a known size is drawn in is `sizing_unit`.
     pub fn unit(&self) -> Option<LengthUnit> {
         self.drawing.unit_in(self.space)
+    }
+
+    /// The unit a real size is drawn in, in the current space: its own,
+    /// millimetres in a unitless drawing (`Drawing::sizing_unit_in`).
+    pub fn sizing_unit(&self) -> LengthUnit {
+        self.drawing.sizing_unit_in(self.space)
+    }
+
+    /// How many units of the current space a metre is.
+    pub fn units_per_metre(&self) -> f64 {
+        LengthUnit::Metres.convert(1.0, self.sizing_unit())
     }
 
     /// Writes a line to the command log.

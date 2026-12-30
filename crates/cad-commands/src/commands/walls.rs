@@ -108,10 +108,9 @@ fn explain(error: WallsError) -> String {
 /// Draws `spec`, its origin at `base`, as one transaction, or says why not.
 fn draw(spec: &WallsSpec, base: Point2, ctx: &mut CommandContext<'_>) -> Result<String, String> {
     // The spec's lengths in the drawing's units.
-    let factor = match (spec.units, ctx.unit()) {
-        (Some(from), Some(to)) => from.length_unit().metres() / to.metres(),
-        _ => 1.0,
-    };
+    let factor = spec.units.map_or(1.0, |from| {
+        from.length_unit().convert(1.0, ctx.sizing_unit())
+    });
     let point = |p: [f64; 2]| base + cad_core::Vec2::new(p[0] * factor, p[1] * factor);
     let walls: Vec<Wall> = spec
         .walls
@@ -226,8 +225,7 @@ fn draw(spec: &WallsSpec, base: Point2, ctx: &mut CommandContext<'_>) -> Result<
 
 impl Command for WallsCommand {
     fn start(&mut self, ctx: &mut CommandContext<'_>) -> Step {
-        // A unitless drawing is taken in millimetres.
-        self.scale = ctx.unit().map_or(1000.0, |unit| 1.0 / unit.metres());
+        self.scale = ctx.units_per_metre();
         Step::Continue
     }
 
