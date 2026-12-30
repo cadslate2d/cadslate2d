@@ -4,8 +4,10 @@
 //!
 //! On a layout (#194) the paper is the layout's sheet: the prompt offers
 //! the sheet as it is, and a paper named here becomes the sheet, kept on
-//! the layout's row as one undoable change. The area is the sheet or a
-//! window of it; a fit of the sheet is one to one.
+//! the layout's row with the other choices as one undoable change when the
+//! last prompt is answered: cancelled before that, the command changes
+//! nothing (#651). The area is the sheet or a window of it; a fit of the
+//! sheet is one to one.
 
 use cad_core::{Aabb, Point2, Vec2};
 use cad_document::{Layout, LayoutArea, LayoutId, LayoutPlot};
@@ -53,8 +55,8 @@ enum State {
 pub(crate) struct PlotCommand {
     state: State,
     settings: PlotSettings,
-    /// The layout plotted, with its name and sheet as the command found
-    /// them; `None` on the model.
+    /// The layout plotted, with its name and its sheet: as the command
+    /// found it, or of the paper named since. `None` on the model.
     layout: Option<(LayoutId, String, Vec2)>,
     /// On a layout, its plot settings as the prompts leave them (#208):
     /// they start as the layout's own and are kept on its row.
@@ -96,22 +98,12 @@ impl PlotCommand {
         }
     }
 
-    /// On a layout, a paper named becomes its sheet, kept on the row.
-    fn take_paper(&mut self, paper: Paper, ctx: &mut CommandContext<'_>) {
+    /// On a layout, a paper named becomes its sheet, once the command is
+    /// finished ([`Self::finish_layout`]).
+    fn take_paper(&mut self, paper: Paper) {
         match &mut self.layout {
             None => self.settings.paper = paper,
-            Some((id, _, sheet)) => {
-                let size = Self::sheet_of(paper, *sheet);
-                if size != *sheet {
-                    let mut tx = ctx.transaction();
-                    if let Err(error) = tx.set_layout_sheet(*id, size) {
-                        ctx.refuse(format_args!("The sheet cannot be set: {error}"));
-                        return;
-                    }
-                    tx.commit();
-                    *sheet = size;
-                }
-            }
+            Some((_, _, sheet)) => *sheet = Self::sheet_of(paper, *sheet),
         }
     }
 
@@ -201,9 +193,9 @@ impl PlotCommand {
 }
 
 impl PlotCommand {
-    /// A layout's plot (#208): its settings kept on its row when the
-    /// prompts changed them — one undoable change — then the page asked of
-    /// the host.
+    /// A layout's plot (#208): its sheet and its settings kept on its row
+    /// when the prompts changed them — one undoable change — then the page
+    /// asked of the host.
     fn finish_layout(
         &self,
         ctx: &mut CommandContext<'_>,
@@ -213,10 +205,19 @@ impl PlotCommand {
     ) -> Step {
         ctx.settings.plot.lineweights = self.settings.lineweights;
         ctx.settings.plot.monochrome = self.settings.monochrome;
-        let current = ctx.drawing.layouts().get(id).map(Layout::plot_settings);
-        if current != Some(self.plot) {
+        let row = ctx.drawing.layouts().get(id);
+        let new_sheet = row.map(Layout::sheet_size) != Some(sheet);
+        let new_plot = row.map(Layout::plot_settings) != Some(self.plot);
+        if new_sheet || new_plot {
             let mut tx = ctx.transaction();
-            if let Err(error) = tx.set_layout_plot(id, self.plot) {
+            // The sheet first: it was named the way the layout is held now,
+            // and a turn chosen since turns it.
+            if new_sheet && let Err(error) = tx.set_layout_sheet(id, sheet) {
+                drop(tx);
+                ctx.refuse(format_args!("The sheet cannot be set: {error}"));
+                return Step::Finished;
+            }
+            if new_plot && let Err(error) = tx.set_layout_plot(id, self.plot) {
                 drop(tx);
                 ctx.refuse(format_args!("The plot settings cannot be kept: {error}"));
                 return Step::Finished;
@@ -337,7 +338,7 @@ impl Command for PlotCommand {
                     .find(|(_, name)| *name == keyword)
                     .map(|(paper, _)| *paper)
                 {
-                    self.take_paper(paper, ctx);
+                    self.take_paper(paper);
                 }
                 self.state = State::Area;
             }
