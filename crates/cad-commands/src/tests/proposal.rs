@@ -1,10 +1,13 @@
 //! Proposals (#254): an intent run against a copy, shown by the overlay,
 //! applied on Accept as one undo, dropped on Reject without a trace.
 
+use std::collections::BTreeSet;
+
 use cad_core::Point2;
-use cad_document::{CircleEntity, Entity, LineEntity};
+use cad_document::{CircleEntity, Entity, LayoutId, LineEntity};
 use cad_intent::{Intent, VERSION, parse};
 
+use crate::difference::{Difference, Tally};
 use crate::testing::Harness;
 use crate::{Dirty, OverlayItem};
 
@@ -405,6 +408,131 @@ fn the_ai_context_describes_the_selection_with_its_ids_and_the_layers() {
         "{}",
         context.objects[0].geometry
     );
+}
+
+/// The headline of `operations` proposed to `h`, and rejected.
+fn headline(h: &mut Harness, operations: &str) -> String {
+    h.session.propose(document(operations));
+    let summary = h.session.proposal().unwrap().summary();
+    assert_eq!(summary.error, None, "{operations}");
+    h.session.reject_proposal();
+    summary.headline
+}
+
+/// #618: a proposal that changes a layer, a style, or a constraint and no
+/// object says so, and "Changes nothing" is said of one that does.
+#[test]
+fn the_headline_says_what_changes_besides_the_objects() {
+    let mut h = with_a_line();
+    for (operations, said) in [
+        (
+            r#"{"op": "layer", "name": "0", "color": 1}"#,
+            "Changes 1 layer",
+        ),
+        (
+            r#"{"op": "dim_scale", "scale": 50}"#,
+            "Changes 1 dimension style",
+        ),
+        (r#"{"op": "layer", "name": "NEW"}"#, "Adds 1 layer"),
+        (
+            r#"{"op": "constrain", "relation": "horizontal", "first": {"id": 1}}"#,
+            "Adds 1 constraint",
+        ),
+        (
+            r#"{"op": "layer", "name": "NEW", "current": true}"#,
+            "Adds 1 layer, changes the current layer",
+        ),
+        // The scale it has already: nothing at all.
+        (r#"{"op": "dim_scale", "scale": 1}"#, "Changes nothing"),
+        (
+            r#"{"op": "layer", "name": "NEW", "linetype": "HIDDEN"},
+               {"op": "layer", "name": "0", "color": 1},
+               {"op": "circle", "center": [50, 50], "radius": 10},
+               {"op": "dim_scale", "scale": 50}"#,
+            "Adds 1 object, 1 layer, and 1 linetype, changes 1 layer and 1 dimension style",
+        ),
+    ] {
+        assert_eq!(headline(&mut h, operations), said, "{operations}");
+    }
+
+    // What goes with an object is said with it.
+    let mut h = with_a_line();
+    h.session.propose(document(
+        r#"{"op": "constrain", "relation": "horizontal", "first": {"id": 1}}"#,
+    ));
+    h.session.accept_proposal();
+    assert_eq!(h.session.drawing().constraints().len(), 1, "{:?}", h.log());
+    assert_eq!(
+        headline(&mut h, r#"{"op": "erase", "targets": [1]}"#),
+        "Removes 1 object and 1 constraint"
+    );
+}
+
+/// #618: a new scale resizes the dimensions there are, which are not
+/// changed themselves: the headline says how many, those placed in a block
+/// too, and not one that the proposal draws itself.
+#[test]
+fn the_headline_says_how_many_objects_a_style_redraws() {
+    let mut h = with_a_line();
+    let scale = r#"{"op": "dim_scale", "scale": 50}"#;
+    h.enter_all(&["DIMLINEAR", "0,0", "100,0", "50,20"]);
+    assert_eq!(
+        headline(&mut h, scale),
+        "Changes 1 dimension style; redraws 1 object"
+    );
+    h.enter_all(&["DIMLINEAR", "0,0", "100,0", "50,40"]);
+    let with_one_more = format!(
+        r#"{scale}, {{"op": "dim_linear", "from": [0, 0], "to": [100, 0], "at": [50, 60]}}"#
+    );
+    assert_eq!(
+        headline(&mut h, scale),
+        "Changes 1 dimension style; redraws 2 objects"
+    );
+    assert_eq!(
+        headline(&mut h, &with_one_more),
+        "Adds 1 object, changes 1 dimension style; redraws 2 objects"
+    );
+}
+
+/// #618: a layout made is not nothing, though no object is on the canvas
+/// shown.
+#[test]
+fn a_proposal_that_only_makes_a_layout_does_not_change_nothing() {
+    let mut h = with_a_line();
+    h.session.propose(document(
+        r#"{"op": "circle", "center": [50, 50], "radius": 10}"#,
+    ));
+    let mut proposal = h.session.proposal().unwrap().clone();
+    proposal.added.clear();
+    assert_eq!(proposal.summary().headline, "Changes nothing");
+    proposal.layouts = vec!["H-03".to_owned()];
+    assert_eq!(proposal.summary().headline, "Lays it out as H-03");
+}
+
+/// #618: an object of a space not shown, which the overlay does not draw,
+/// is said to be there.
+#[test]
+fn the_objects_of_another_space_are_counted_apart() {
+    let mut h = with_a_line();
+    h.enter_all(&["LAYOUT", "N", "Sheet"]);
+    let before = h.session.drawing().clone();
+    let sheet = before.layouts().find("Sheet").expect("a layout");
+    let mut after = before.clone();
+    let mut transaction = after.transaction();
+    transaction.remove(cad_core::EntityId::from_raw(1)).unwrap();
+    transaction.commit();
+    let seen_from = |space| Difference::between(&before, &after, space, &BTreeSet::new()).tallies;
+    assert_eq!(
+        seen_from(sheet),
+        [Tally {
+            names: ["object in another space", "objects in another space"],
+            added: 0,
+            changed: 0,
+            removed: 1,
+        }]
+    );
+    // From the model it is an object shown, which the proposal counts.
+    assert_eq!(seen_from(LayoutId::MODEL), []);
 }
 
 /// A composed sheet's layout is said, not drawn over the model (#358):

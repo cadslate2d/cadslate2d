@@ -15,6 +15,7 @@ mod commands;
 pub mod compare;
 pub mod compose;
 pub mod constraint_display;
+pub mod difference;
 mod dirty;
 pub mod elevation;
 #[cfg(any(test, feature = "testing"))]

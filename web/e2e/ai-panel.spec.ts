@@ -269,7 +269,7 @@ test("a plate made by prompt, then widened by prompt with its holes following", 
   await signIn(page, service);
   await ask(page, PART);
   const proposal = panel(page).getByTestId("ai-proposal");
-  await expect(proposal).toContainText("Adds 8 objects");
+  await expect(proposal).toContainText("Adds 8 objects and 22 constraints");
   await proposal.getByRole("button", { name: "Accept" }).click();
   await expect(proposal).toHaveCount(0);
 

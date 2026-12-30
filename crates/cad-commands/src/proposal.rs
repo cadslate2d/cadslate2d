@@ -4,10 +4,13 @@
 //! dropped on Reject. The drawing and its revision are untouched until
 //! then, as transient edits never touch the document.
 
+use std::collections::BTreeSet;
+
 use cad_core::EntityId;
 use cad_document::{Entity, ImageDef, ImageDefId, Revision};
 use cad_intent::{Intent, Operation};
 
+use crate::difference::{Difference, Tally};
 use crate::intent::{Ran, RunError};
 use crate::log::sentence;
 use crate::{Dirty, OverlayItem, Session};
@@ -32,6 +35,9 @@ pub struct Proposal {
     /// The layouts it makes, by name: a composed sheet's (#358), on paper
     /// the overlay of the space shown does not draw.
     pub layouts: Vec<String>,
+    /// What else it does: to the tables, the constraints, the settings, and
+    /// the objects of other spaces, which the overlay does not draw (#618).
+    pub besides: Difference,
     /// What ran, or what stopped it. A run that stopped is still a
     /// proposal: what ran before the stop is what it would do.
     pub outcome: Result<Vec<Ran>, RunError>,
@@ -59,8 +65,11 @@ impl Proposal {
 /// The proposal as the panel shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProposalSummary {
-    /// One line: what it adds, changes, and removes.
+    /// One line: what it adds, changes, and removes, of the objects shown
+    /// and of everything else. "Changes nothing" is said of a proposal that
+    /// leaves the drawing as it is, and of no other (#618).
     pub headline: String,
+    /// Of the objects of the space shown, and so the next two.
     pub added: usize,
     pub changed: usize,
     pub removed: usize,
@@ -83,35 +92,58 @@ pub struct Accepted {
 }
 
 impl Proposal {
-    /// How many objects it adds, changes, and removes, in words.
+    /// What it adds, changes, and removes, in words.
     pub fn summary(&self) -> ProposalSummary {
-        let count = |n: usize, what: &str| match n {
-            0 => None,
-            1 => Some(format!("{what} 1 object")),
-            n => Some(format!("{what} {n} objects")),
+        let objects = Tally {
+            names: ["object", "objects"],
+            added: self.added.len(),
+            changed: self.changed.len(),
+            removed: self.removed.len(),
         };
+        let counted = |of: fn(&Tally) -> usize| -> Vec<String> {
+            std::iter::once(&objects)
+                .chain(&self.besides.tallies)
+                .filter_map(|tally| {
+                    let [one, many] = tally.names;
+                    match of(tally) {
+                        0 => None,
+                        1 => Some(format!("1 {one}")),
+                        n => Some(format!("{n} {many}")),
+                    }
+                })
+                .collect()
+        };
+        let mut changes = counted(|tally| tally.changed);
+        changes.extend(self.besides.settings.iter().map(ToString::to_string));
         let parts: Vec<String> = [
-            count(self.added.len(), "adds"),
-            count(self.changed.len(), "changes"),
-            count(self.removed.len(), "removes"),
+            ("adds", counted(|tally| tally.added)),
+            ("changes", changes),
+            ("removes", counted(|tally| tally.removed)),
         ]
         .into_iter()
-        .flatten()
+        .filter_map(|(verb, what)| Some(format!("{verb} {}", listed(&what)?)))
         .collect();
-        let mut headline = if parts.is_empty() {
-            "Changes nothing".to_owned()
-        } else {
-            let mut text = parts.join(", ");
-            if let Some(first) = text.get_mut(..1) {
-                first.make_ascii_uppercase();
-            }
-            text
-        };
+        let mut clauses = Vec::new();
+        if !parts.is_empty() {
+            clauses.push(parts.join(", "));
+        }
+        // A dimension style's scale resizes every dimension it draws.
+        match self.besides.redrawn {
+            0 => {}
+            1 => clauses.push("redraws 1 object".to_owned()),
+            n => clauses.push(format!("redraws {n} objects")),
+        }
         // A layout made, said: it is not on the canvas shown (#358).
-        match self.layouts.as_slice() {
-            [] => {}
-            [one] => headline.push_str(&format!("; lays it out as {one}")),
-            many => headline.push_str(&format!("; lays it out as {}", many.join(", "))),
+        if !self.layouts.is_empty() {
+            clauses.push(format!("lays it out as {}", self.layouts.join(", ")));
+        }
+        let mut headline = if clauses.is_empty() {
+            "changes nothing".to_owned()
+        } else {
+            clauses.join("; ")
+        };
+        if let Some(first) = headline.get_mut(..1) {
+            first.make_ascii_uppercase();
         }
         // What was passed over is said where it is seen first (#358).
         let skipped = self
@@ -155,6 +187,16 @@ impl Proposal {
         for (_, entity) in &self.removed {
             out.push(OverlayItem::ProposalRemoved(entity.clone()));
         }
+    }
+}
+
+/// `a`, `a and b`, `a, b, and c`; none of nothing.
+fn listed(items: &[String]) -> Option<String> {
+    match items {
+        [] => None,
+        [one] => Some(one.clone()),
+        [one, other] => Some(format!("{one} and {other}")),
+        [most @ .., last] => Some(format!("{}, and {last}", most.join(", "))),
     }
 }
 
@@ -215,7 +257,9 @@ impl Session {
         for (id, entity) in after.entities().filter(|(id, _)| here(after, *id)) {
             match before.entity(id) {
                 None => added.push((id, entity.clone())),
-                Some(was) if was != entity || before.properties(id) != after.properties(id) => {
+                // The record whole: its layer and its place in the drawing
+                // order too.
+                Some(was) if before.record(id) != after.record(id) => {
                     changed.push((id, was.clone(), entity.clone()));
                 }
                 Some(_) => {}
@@ -226,6 +270,12 @@ impl Session {
             .filter(|(id, _)| here(before, *id) && after.entity(*id).is_none())
             .map(|(id, entity)| (id, entity.clone()))
             .collect();
+        let touched: BTreeSet<EntityId> = added
+            .iter()
+            .map(|(id, _)| *id)
+            .chain(changed.iter().map(|(id, _, _)| *id))
+            .collect();
+        let besides = Difference::between(before, after, space, &touched);
         // Where the proposal is: what it adds and what it changes as they
         // would be, what it removes as it was.
         let reach = added
@@ -252,6 +302,7 @@ impl Session {
             changed,
             removed,
             layouts,
+            besides,
             outcome,
             revision,
             space_epoch,
@@ -285,6 +336,7 @@ impl Session {
             changed: Vec::new(),
             removed: Vec::new(),
             layouts: Vec::new(),
+            besides: Difference::default(),
             outcome: Err(error),
             revision: self.drawing().revision(),
             space_epoch: self.space_epoch(),
