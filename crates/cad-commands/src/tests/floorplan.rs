@@ -340,6 +340,25 @@ fn the_preview_is_the_plan_drawn() {
     assert_eq!(previewed, drawn);
 }
 
+/// #612: a brief that names a pair of rooms both ways round had two door
+/// leaves and two swings on top of each other.
+#[test]
+fn a_pair_of_rooms_named_both_ways_round_has_one_door() {
+    let drawn = |spec: &Spec| {
+        let mut h = Harness::new();
+        h.enter_all(&["UNITS", "m", "FLOORPLAN", "B", &spec.to_json(), "", ""]);
+        h.entities()
+    };
+    let once = house();
+    let mut twice = house();
+    twice
+        .adjacent
+        .push(["kitchen".into(), "living room".into()]);
+    let plan = drawn(&once);
+    assert!(!plan.is_empty());
+    assert_eq!(drawn(&twice), plan);
+}
+
 /// The house with a hall that holds the stair (#331).
 fn house_with_a_stair() -> Spec {
     let mut spec = house();

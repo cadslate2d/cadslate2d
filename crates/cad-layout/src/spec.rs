@@ -200,12 +200,19 @@ impl Spec {
         self.rooms.iter().position(|r| r.name == name)
     }
 
-    /// The adjacent pairs, by index; names already checked.
+    /// The adjacent pairs, by index, the lower first; names already
+    /// checked. A pair named twice, either way round, is one pair (#612).
     pub(crate) fn adjacent_pairs(&self) -> Vec<(usize, usize)> {
-        self.adjacent
-            .iter()
-            .filter_map(|[a, b]| Some((self.room(a)?, self.room(b)?)))
-            .collect()
+        let mut pairs = Vec::new();
+        for [a, b] in &self.adjacent {
+            if let (Some(a), Some(b)) = (self.room(a), self.room(b)) {
+                let pair = (a.min(b), a.max(b));
+                if !pairs.contains(&pair) {
+                    pairs.push(pair);
+                }
+            }
+        }
+        pairs
     }
 
     /// What makes the brief unreadable, before any search: a number that is

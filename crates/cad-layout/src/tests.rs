@@ -51,6 +51,31 @@ fn a_small_house_is_laid_out_and_keeps_every_hard_constraint() {
     assert_eq!(solve(&spec).unwrap(), layout);
 }
 
+/// #612: a pair of rooms named twice, either way round, is one pair and
+/// one door — in the search, and in the proof that a brief has no plan.
+#[test]
+fn a_pair_of_rooms_named_twice_is_one_door() {
+    let mut once = brief(
+        14.0,
+        20.0,
+        &[("living", 24.0), ("kitchen", 10.0), ("bath", 4.5)],
+    );
+    let pair = |a: &str, b: &str| [a.to_owned(), b.to_owned()];
+    once.adjacent = vec![pair("living", "kitchen"), pair("living", "bath")];
+    let plans = alternatives(&once, 3).unwrap();
+    let mut again = once.clone();
+    again.adjacent.push(pair("kitchen", "living"));
+    // Twelve doors would not go round a bath of 4.5 m².
+    for _ in 0..6 {
+        again.adjacent.push(pair("bath", "living"));
+        again.adjacent.push(pair("living", "bath"));
+    }
+    assert_eq!(alternatives(&again, 3).unwrap(), plans);
+    for plan in &plans {
+        assert_eq!(verify(&again, plan), Vec::<String>::new());
+    }
+}
+
 #[test]
 fn what_has_no_plan_is_refused_as_infeasible_with_the_reason() {
     let spec = brief(8.0, 8.0, &[("living", 40.0), ("bedroom", 30.0)]);
@@ -492,6 +517,15 @@ fn a_door_through_a_corner_or_to_nowhere_is_caught() {
     layout.doors = vec![(0, 1), (0, 2), (1, 7)];
     assert!(breaks(&spec, &layout, "a door names a space"));
     assert!(breaks(&spec, &layout, "the r3 cannot be reached"));
+}
+
+#[test]
+fn two_doors_in_one_place_are_caught() {
+    let (spec, mut layout) = tee(2.0);
+    layout.doors = vec![(0, 1), (0, 2), (0, 1)];
+    assert!(breaks(&spec, &layout, "the r0 and the r1 have two doors"));
+    layout.doors = vec![(0, 1), (0, 2), (1, 0)];
+    assert!(breaks(&spec, &layout, "the r1 and the r0 have two doors"));
 }
 
 #[test]

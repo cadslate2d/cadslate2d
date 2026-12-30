@@ -131,7 +131,7 @@ One JSON shape (`cad_layout::Spec`), in metres, for a spec file, for `FLOORPLAN`
 | `setbacks` | `front`, `back`, `left`, `right` | 0 |
 | `rooms` | `name`, `area` (the floor inside the walls), `min_width`, `max_aspect`, `min_length` (its longer side at least this), `exterior` (wants an outside wall), `entrance` (the way in), `stair` (holds the stair to the floor above: `FLOORPLAN` makes the room at least as wide as a stair turning back on itself with a door's width of passage beside it, and as long as the stair and the floor at its foot; offers first the plans in which the stair fits clear of the doorways; and draws it, #331) | `min_width` 1.5 m, `max_aspect` 2.5, no `min_length`, the first room the entrance |
 | `storey_height` | the floor-to-floor height a stair climbs, sized by Blondel's rule | 2.8 m |
-| `adjacent` | pairs of room names that must share a wall with a door | none |
+| `adjacent` | pairs of room names that must share a wall with a door; a pair named twice, either way round, is one door (#612) | none |
 | `exterior_wall`, `interior_wall` | thicknesses | 0.25 m, 0.15 m |
 | `door` | clear width of a door | 0.9 m |
 | `max_circulation` | the most floor the search may add as circulation, as a share of the rooms' floor; **0 forbids it** | 0.15 |
