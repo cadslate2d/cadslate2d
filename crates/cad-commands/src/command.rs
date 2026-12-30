@@ -207,7 +207,8 @@ impl CommandContext<'_> {
     /// intent run finds its reason by that (#369, #623), so an error goes
     /// to the log here and never through [`Self::message`]. What was being
     /// done goes before it with `format_args!("Cannot …: {error}")`, with
-    /// no period of its own.
+    /// no period of its own; a name the user gave never comes first, for
+    /// the capital would change it.
     pub fn refuse(&mut self, error: impl std::fmt::Display) {
         self.log.push(crate::log::refusal(error));
     }

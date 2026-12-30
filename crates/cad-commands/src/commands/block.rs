@@ -370,7 +370,7 @@ impl InsertCommand {
             }
             Err(error) => {
                 drop(transaction);
-                ctx.refuse(format_args!("{} cannot be inserted: {error}", file.name));
+                ctx.refuse(format_args!("Cannot insert {}: {error}", file.name));
                 None
             }
         }

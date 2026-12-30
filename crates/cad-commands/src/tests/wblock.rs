@@ -85,6 +85,23 @@ fn insert_ends_when_its_file_is_no_drawing() {
     assert_eq!(h.entities().len(), 1);
 }
 
+/// #623: a refusal begins with a capital, but a file is called as it is: a
+/// file named after a block it holds cannot be a block of that name.
+#[test]
+fn a_file_that_cannot_be_inserted_keeps_its_name_in_the_refusal() {
+    let mut h = Harness::new();
+    h.enter_all(&["INSERT", "~"]);
+    h.session.insert_drawing(file(), "seat.dxf", vec![]);
+    let log = h.log();
+    let why = log
+        .iter()
+        .find(|line| line.contains("already has that name"))
+        .expect("the refusal");
+    assert!(why.starts_with("Cannot insert seat.dxf: block "), "{why}");
+    assert!(why.ends_with("already has that name."), "{why}");
+    assert!(h.session.drawing().blocks().find("seat").is_none());
+}
+
 #[test]
 fn insert_takes_a_file_as_a_block_with_its_rows_and_places_it() {
     let mut h = Harness::new();
