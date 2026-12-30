@@ -1907,15 +1907,28 @@ impl<'a> Reader<'a> {
     /// one that cannot be laid out are reported; so is a fill behind the
     /// text that the dimension's overrides give it (`crate::dim_fill`).
     fn dimension(&mut self, body: &RecordBody) -> Result<(), DxfError> {
+        // #648: only the text (11) and two-line arc (16) are in the
+        // object's coordinates. Definition points are already in the world.
+        let facing = body.facing();
+        if facing == Facing::Tilted {
+            self.report.count_unsupported(EXTRUSION_TILTED);
+        }
+        let down = facing == Facing::Down;
         let point = |x: Option<f64>, y: Option<f64>| Some(Point2::new(x?, y?));
-        let (p10, p11) = (point(body.x0, body.y0), point(body.x1, body.y1));
+        let local = |x: Option<f64>, y| point(if down { x.map(|v| -v) } else { x }, y);
+        let (p10, p11) = (point(body.x0, body.y0), local(body.x1, body.y1));
         let (p13, p14) = (point(body.x13, body.y13), point(body.x14, body.y14));
-        let (p15, p16) = (point(body.x15, body.y15), point(body.x16, body.y16));
+        let (p15, p16) = (point(body.x15, body.y15), local(body.x16, body.y16));
         let built = match body.flags & 15 {
             kind @ (0 | 1) => (|| {
                 let (a, b, place) = (p13?, p14?, p10?);
                 let measure = if kind == 0 {
                     let rotation = body.start_degrees.unwrap_or(0.0).to_radians();
+                    let rotation = if down {
+                        std::f64::consts::PI - rotation
+                    } else {
+                        rotation
+                    };
                     Measure::Linear { a, b, rotation }
                 } else {
                     Measure::Aligned { a, b }
@@ -1995,6 +2008,8 @@ impl<'a> Reader<'a> {
             && turn != 0.0
         {
             let (_, on_its_own) = dimension.text_place(&DimStyle::named(DimStyle::STANDARD));
+            // Group 53 is a relative turn, not an absolute direction.
+            let turn = if down { -turn } else { turn };
             dimension.text_angle = Some(on_its_own + turn.to_radians());
         }
         if dimension.check().is_err() {
@@ -4747,6 +4762,96 @@ mod tests {
         ];
         let claimed = import(entities(&body).as_bytes()).unwrap();
         assert_eq!(claimed.report.hatches, 1);
+    }
+
+    /// #648: compare each kind to the same dimension written face up.
+    /// The two lines meet at (3, 2), away from the reflection axis.
+    #[test]
+    fn a_dimension_facing_down_reflects_only_its_local_coordinates() {
+        let read = |kind, normal, x11, x16, angle, turn| {
+            let groups = [
+                (0, "DIMENSION"),
+                (8, "0"),
+                (70, kind),
+                (10, "3"),
+                (20, "8"),
+                (11, x11),
+                (21, "6"),
+                (13, "3"),
+                (23, "2"),
+                (14, "9"),
+                (24, "2"),
+                (15, "3"),
+                (25, "-2"),
+                (16, x16),
+                (26, "5"),
+                (50, angle),
+                (53, turn),
+                (230, normal),
+            ];
+            import(entities(&groups).as_bytes()).unwrap()
+        };
+        for kind in ["32", "33", "34", "35", "36", "37", "38"] {
+            let down = read(kind, "-1", "-20", "-6", "30", "15");
+            let up = read(kind, "1", "20", "6", "150", "-15");
+            let actual = entities_of(&down);
+            let [Entity::Dimension(d)] = actual.as_slice() else {
+                panic!("{kind}: {actual:?}")
+            };
+            let expected = entities_of(&up);
+            let [Entity::Dimension(other)] = expected.as_slice() else {
+                panic!("{kind}: {expected:?}")
+            };
+            assert_eq!(d.line_point, other.line_point, "kind {kind}");
+            if let (
+                Measure::Linear { a, b, rotation },
+                Measure::Linear {
+                    a: aa,
+                    b: bb,
+                    rotation: r,
+                },
+            ) = (&d.measure, &other.measure)
+            {
+                assert_eq!((a, b), (aa, bb));
+                assert!((rotation - r).abs() < 1e-12);
+            } else {
+                assert_eq!(d.measure, other.measure);
+            }
+            assert!((d.text_angle.unwrap() - other.text_angle.unwrap()).abs() < 1e-12);
+            assert!(down.report.unsupported.is_empty());
+            let first = export(&down.drawing);
+            assert_eq!(
+                export(&import(first.as_bytes()).unwrap().drawing),
+                first,
+                "kind {kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_radius_keeps_its_world_point_without_text_and_reports_a_tilt() {
+        let mut groups = vec![
+            (0, "DIMENSION"),
+            (8, "0"),
+            (70, "36"),
+            (10, "3"),
+            (20, "8"),
+            (15, "7"),
+            (25, "8"),
+            (230, "-1"),
+        ];
+        let down = import(entities(&groups).as_bytes()).unwrap();
+        let Entity::Dimension(d) = &entities_of(&down)[0] else {
+            panic!()
+        };
+        assert_eq!(d.line_point, Point2::new(7.0, 8.0));
+        groups.extend([(11, "-20"), (21, "6"), (210, "1")]);
+        let tilted = import(entities(&groups).as_bytes()).unwrap();
+        let Entity::Dimension(d) = &entities_of(&tilted)[0] else {
+            panic!()
+        };
+        assert_eq!(d.line_point, Point2::new(-20.0, 6.0));
+        assert_eq!(tilted.report.unsupported.get(EXTRUSION_TILTED), Some(&1));
     }
 
     /// #391: an object whose coordinate system faces down — AutoCAD's
