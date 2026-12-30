@@ -2906,6 +2906,20 @@ fn a_composed_sheet_is_laid_out_whatever_its_number() {
             .unwrap_or_else(|e| panic!("{name}: {e:?}"));
         assert!(h.session.drawing().layouts().find(name).is_some(), "{name}");
     }
+    // A sheet erased and drawn again is on the layout that shows it: no
+    // refusal, and no layout beside it.
+    let mut h = Harness::new();
+    h.enter_all(&["UNITS", "mm"]);
+    h.session.run_intent(&sheet("H02")).unwrap();
+    h.enter_all(&["ERASE", "ALL", ""]);
+    h.session
+        .run_intent(&sheet("H02"))
+        .unwrap_or_else(|e| panic!("drawn again: {e:?}"));
+    assert_eq!(
+        h.log().last().unwrap(),
+        "The sheet is laid out already, on layout H02."
+    );
+    assert_eq!(h.session.drawing().layouts().iter().count(), 2);
 }
 
 // ── The request's picture, laid under the drawing (#529, ADR-0042 §7) ──

@@ -135,7 +135,7 @@ fn the_layout_of_a_sheet_is_said_at_the_sheets_scale_in_any_unit() {
 }
 
 /// #624: by hand too, a number that is no name, or is another sheet's, has
-/// its layout; one sheet has one, and an undo takes it from its record.
+/// its layout; one sheet has one, whatever that is called since.
 #[test]
 fn a_sheet_has_one_layout_named_as_near_its_number_as_a_name_can_be() {
     let said = |h: &Harness| h.log().last().unwrap().clone();
@@ -173,10 +173,20 @@ fn a_sheet_has_one_layout_named_as_near_its_number_as_a_name_can_be() {
     h.enter_all(&["LAYOUT", "D", "A-01 (2)"]);
     h.enter("SHEETLAYOUT");
     assert_eq!(layouts(&h), ["A-01", "A-01 (2)"]);
+    // Renamed, it is the sheet's still.
+    h.enter_all(&["LAYOUT", "R", "A-01 (2)", "Ground floor"]);
+    let revision = h.session.drawing().revision();
+    h.enter("SHEETLAYOUT");
+    assert_eq!(
+        said(&h),
+        "The sheet is laid out already, on layout Ground floor."
+    );
+    assert_eq!(h.session.drawing().revision(), revision);
+    assert_eq!(layouts(&h), ["A-01", "Ground floor"]);
     // One with no number is called by which sheet it is.
     title(&mut h, "");
     h.enter("SHEETLAYOUT");
-    assert_eq!(layouts(&h), ["A-01", "A-01 (2)", "Sheet 3"]);
+    assert_eq!(layouts(&h), ["A-01", "Ground floor", "Sheet 3"]);
 }
 
 /// #603: a sheet drawn before a title block recorded its unit is said at

@@ -6,16 +6,19 @@
 //! layout's name can be (#624), on the sheet's paper and orientation, with
 //! one viewport over the whole paper showing the sheet at exactly 1:N; the
 //! layout plots its whole sheet at one to one.
-//! The model is left as it is. One undo; the title block's record keeps
-//! which layout is its sheet's, and a sheet that has its layout already is
-//! said so.
+//! The model is left as it is. One undo; a sheet that has its layout
+//! already is said so.
 
+use cad_core::tolerance::LinearTolerance;
 use cad_core::{Point2, Vec2};
-use cad_document::{Entity, Layer, Layout, Properties, ViewportEntity, name_from_text};
+use cad_document::{
+    Drawing, Entity, Group, Layer, Layout, LayoutId, Properties, ViewportEntity, name_from_text,
+};
 use cad_input::{ExpectedInput, InputKind};
 
 use crate::compose::{sheet_of, sheet_scale};
 use crate::settings::Paper;
+use crate::titleblock::SheetFrame;
 use crate::{Command, CommandContext, CommandInput, Prompt, Step};
 
 /// The layer a sheet's viewport is on.
@@ -30,42 +33,112 @@ impl SheetLayoutCommand {
     }
 }
 
-/// The layout of the drawing's sheet, made; what is said of it, or why not.
-fn make(ctx: &mut CommandContext<'_>) -> Result<String, String> {
-    let sheet = sheet_of(ctx.drawing)
-        .ok_or("There is no sheet to lay out: compose one on a title block first.")?;
-    let (block, mut group, mut record) = ctx
-        .drawing
-        .groups()
-        .iter()
-        .find(|(_, g)| g.name == sheet.group)
-        .and_then(|(id, g)| {
-            let record: serde_json::Value = serde_json::from_str(&g.description).ok()?;
-            Some((id, g.clone(), record))
-        })
-        .ok_or("The sheet's title block keeps no record of its paper.")?;
-    // Another sheet may have the number, so it is not the name that says
-    // this one is laid out (#624).
-    if let Some(name) = record["layout"].as_str()
-        && ctx.drawing.layouts().find(name).is_some()
-    {
-        return Err(format!("The sheet is laid out already, on layout {name}."));
-    }
+/// The paper of the sheet that `record`, a title block's, is of, and whether
+/// it lies landscape; `None` for a paper no layout has.
+fn paper_of(record: &serde_json::Value) -> Option<(Paper, bool)> {
     let paper = Paper::ALL
         .into_iter()
-        .find(|p| Some(p.name()) == record["paper"].as_str())
-        .ok_or("The sheet's paper is not one a layout has.")?;
-    let landscape = record["landscape"].as_bool().unwrap_or(true);
+        .find(|p| Some(p.name()) == record["paper"].as_str())?;
+    Some((paper, record["landscape"].as_bool().unwrap_or(true)))
+}
+
+/// The viewport a sheet's layout has: the whole paper, showing the sheet's
+/// middle at a paper millimetre to every `per_mm` drawing units, 1:N.
+fn viewport_of(
+    record: &serde_json::Value,
+    (paper, landscape): (Paper, bool),
+    per_mm: f64,
+) -> ViewportEntity {
     let at = Point2::new(
         record["at"][0].as_f64().unwrap_or(0.0),
         record["at"][1].as_f64().unwrap_or(0.0),
     );
+    let (w, h) = crate::titleblock::sheet(paper, landscape);
+    ViewportEntity::new(
+        Point2::new(w / 2.0, h / 2.0),
+        w,
+        h,
+        at + Vec2::new(w * per_mm / 2.0, h * per_mm / 2.0),
+        1.0 / per_mm,
+    )
+}
+
+/// Whether two viewports show the same of the model at the same scale,
+/// wherever they lie on their papers.
+fn show_the_same(a: &ViewportEntity, b: &ViewportEntity) -> bool {
+    let places = LinearTolerance::DEFAULT.around(&[a.view_center, b.view_center]);
+    places.coincident(a.view_center, b.view_center)
+        && crate::compose::same_scale(a.scale, b.scale)
+        && LinearTolerance::DEFAULT.eq(a.width, b.width)
+        && LinearTolerance::DEFAULT.eq(a.height, b.height)
+}
+
+/// The layout the sheet seen by `whole` has already. It is read from what
+/// the layouts show and not from their names, which may be changed, and may
+/// be another sheet's (#624). Sheets drawn over each other are seen by the
+/// same viewport: while fewer layouts show it than there are such sheets,
+/// the newest has none.
+fn laid_out(drawing: &Drawing, whole: &ViewportEntity) -> Option<LayoutId> {
+    let sheets = drawing
+        .groups()
+        .iter()
+        .filter(|(_, group)| {
+            let seen = |group: &Group| {
+                let frame = SheetFrame::read(&group.description)?;
+                let record = serde_json::from_str(&group.description).ok()?;
+                Some(viewport_of(&record, paper_of(&record)?, frame.units_per_mm))
+            };
+            group.name.starts_with(crate::titleblock::GROUP)
+                && seen(group).is_some_and(|other| show_the_same(&other, whole))
+        })
+        .count();
+    let mut layouts: Vec<LayoutId> = drawing
+        .records()
+        .filter(|(_, record)| record.space != LayoutId::MODEL)
+        .filter(|(_, record)| {
+            matches!(&*record.entity, Entity::Viewport(other) if show_the_same(other, whole))
+        })
+        .map(|(_, record)| record.space)
+        .collect();
+    layouts.sort_unstable();
+    layouts.dedup();
+    layouts.pop().filter(|_| layouts.len() + 1 >= sheets)
+}
+
+/// The layout of the drawing's sheet, made; what is said of it, or why not.
+fn make(ctx: &mut CommandContext<'_>) -> Result<String, String> {
+    let sheet = sheet_of(ctx.drawing)
+        .ok_or("There is no sheet to lay out: compose one on a title block first.")?;
+    let record: serde_json::Value = ctx
+        .drawing
+        .groups()
+        .iter()
+        .find(|(_, g)| g.name == sheet.group)
+        .and_then(|(_, g)| serde_json::from_str(&g.description).ok())
+        .ok_or("The sheet's title block keeps no record of its paper.")?;
+    let (paper, landscape) =
+        paper_of(&record).ok_or("The sheet's paper is not one a layout has.")?;
     let per_mm = sheet.frame.units_per_mm;
+    let viewport = viewport_of(&record, (paper, landscape), per_mm);
+    if let Some(id) = laid_out(ctx.drawing, &viewport) {
+        let name = ctx
+            .drawing
+            .layouts()
+            .get(id)
+            .map_or_else(String::new, |row| row.name.clone());
+        // Named what it is: what was asked for is so already, which is no
+        // refusal to an intent that draws an erased sheet again (#434).
+        let mut transaction = ctx.drawing.transaction();
+        if transaction.rename_layout(id, name.clone()).is_ok() {
+            transaction.commit();
+        }
+        return Ok(format!("The sheet is laid out already, on layout {name}."));
+    }
     // The N of the title block's 1:N, real to paper, which is what is said
     // of the sheet. `per_mm` is that in drawing units: the same number only
     // in a drawing in millimetres (#603).
     let real = sheet_scale(ctx.drawing, &sheet);
-    let (w, h) = crate::titleblock::sheet(paper, landscape);
+    let (w, h) = (viewport.width, viewport.height);
     // Named after the drawing's number, or which sheet it is. The number is
     // free text, `A/01`, and may be another sheet's too: the name is as near
     // it as a layout's can be (#624).
@@ -78,8 +151,6 @@ fn make(ctx: &mut CommandContext<'_>) -> Result<String, String> {
         format!("Sheet {n}")
     });
     let name = ctx.drawing.layouts().free_name(&name);
-    record["layout"] = name.as_str().into();
-    group.description = record.to_string();
     let found = ctx.drawing.layers().find(VIEWPORTS);
     let mut transaction = ctx.drawing.transaction();
     let layout = transaction
@@ -94,18 +165,6 @@ fn make(ctx: &mut CommandContext<'_>) -> Result<String, String> {
             .add_layer(Layer::named(VIEWPORTS))
             .map_err(|e| e.to_string())?,
     };
-    // The whole paper, showing the sheet's middle at a paper millimetre
-    // to every `per_mm` drawing units: 1:N.
-    let viewport = ViewportEntity::new(
-        Point2::new(w / 2.0, h / 2.0),
-        w,
-        h,
-        at + Vec2::new(w * per_mm / 2.0, h * per_mm / 2.0),
-        1.0 / per_mm,
-    );
-    transaction
-        .replace_group(block, group)
-        .map_err(|_| "The sheet's title block cannot keep which layout is its.")?;
     transaction
         .insert_with_in(
             layout,

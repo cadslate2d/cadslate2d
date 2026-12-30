@@ -1286,6 +1286,25 @@ mod tests {
         assert!(cad.session.drawing().blocks().find("new").is_none());
     }
 
+    /// #624: a sheet laid out and saved, here by an earlier version, is on
+    /// its layout still, for nothing but the drawing says so.
+    #[test]
+    fn a_sheet_opened_from_a_file_is_on_its_layout_already() {
+        let dxf = include_bytes!("../../../docs/tutorial/plate-sheet.dxf");
+        let drawing = cad_dxf::import(dxf).unwrap().drawing;
+        let dwg = cad_dwg::export(&drawing, cad_dwg::Version::R2004).unwrap();
+        for (bytes, name) in [(dxf.as_slice(), "plate.dxf"), (&dwg, "plate.dwg")] {
+            let mut cad = CadSession::new();
+            cad.load_drawing(bytes, name);
+            cad.submit_text("SHEETLAYOUT");
+            assert_eq!(
+                cad.session.log_since(0).last().map(String::as_str),
+                Some("The sheet is laid out already, on layout PL-01."),
+                "{name}"
+            );
+        }
+    }
+
     /// #319: SAVEAS with each format keyword asks the host for that format
     /// and the bytes carry its signature; SAVE after opening a DWG writes
     /// its version; a new drawing saves as DXF.
