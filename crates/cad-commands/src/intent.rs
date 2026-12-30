@@ -8,6 +8,8 @@
 
 use std::fmt;
 
+mod aside;
+
 use cad_core::{EntityId, LengthUnit, Point2, Vec2};
 use cad_document::{ImageDef, LayoutId, Part};
 use cad_geometry::Transform;
@@ -16,6 +18,7 @@ use cad_intent::{Answer, Compiled, Intent, Pick, Step, Targets};
 use cad_input::InputKind;
 
 use crate::{Dirty, Modifiers, PointerButton, Session};
+use aside::Aside;
 
 /// What stopped an operation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -135,6 +138,8 @@ fn paper_of(paper: cad_intent::PaperSize) -> crate::settings::Paper {
 /// where each view of the document was drawn.
 struct Place<'a> {
     offset: Vec2,
+    /// The move of a point on the plan the operation names.
+    on_plan: Vec2,
     staging: &'a [(String, Vec2)],
     /// What the operation's commands before this one made (#529).
     made: &'a [EntityId],
@@ -248,7 +253,7 @@ impl Session {
             .drawing()
             .unit_in(self.space())
             .map_or(1.0, |unit| 0.001 / unit.metres());
-        let beside = |op: &cad_intent::Operation| -> Option<Vec2> {
+        let beside = |op: &cad_intent::Operation| -> Option<(bool, f64)> {
             let cad_intent::Operation::TitleBlock {
                 paper,
                 portrait,
@@ -266,26 +271,65 @@ impl Session {
             let corner = Point2::new(x * scale, y * scale);
             let sheet =
                 cad_core::Aabb::from_points(corner, corner + Vec2::new(w * per_mm, h * per_mm));
-            sheet
-                .intersects(&held)
-                .then(|| Vec2::new(held.max().x + SHEET_GAP * per_mm - corner.x, 0.0))
+            // Whether it would lie on what is held, and how far to the right
+            // it goes to be clear of it.
+            Some((
+                sheet.intersects(&held),
+                held.max().x + SHEET_GAP * per_mm - corner.x,
+            ))
         };
+        // The whole document goes with it (#602): what is drawn on a sheet
+        // outside its views is written in the sheet's coordinates, and the
+        // model cannot know the sheet will be moved. One move for every
+        // sheet of the document, the furthest any of them needs, so that
+        // they lie as they were written to each other.
+        let sheets: Vec<(bool, f64)> = intent.operations.iter().filter_map(beside).collect();
+        let mut aside = sheets.iter().any(|(on_held, _)| *on_held).then(|| {
+            let by = sheets.iter().map(|(_, by)| *by).fold(0.0, f64::max);
+            Aside::new(Vec2::new(by, 0.0), self.drawing().next_entity_id())
+        });
+        // Whether the operation being run is about something that is not on
+        // the sheet, and stays there: decided once, before its first command.
+        let mut off_sheet: Option<(usize, bool)> = None;
         // What the operation being run has made so far, by its index.
         let mut made_by: (usize, Vec<EntityId>) = (0, Vec::new());
         for compiled in compiled_all {
             if made_by.0 != compiled.operation {
                 made_by = (compiled.operation, Vec::new());
             }
-            let moved = (compiled.view.is_none() && compiled.command == "TITLEBLOCK")
-                .then(|| intent.operations.get(compiled.operation).and_then(beside))
-                .flatten();
+            // A view's operations are drawn in its staging place, and
+            // VIEWFRAME's points are the views' own.
+            let loose = compiled.view.is_none() && compiled.command != "VIEWFRAME";
+            let source = &intent.operations[compiled.operation];
+            let stays = aside
+                .as_ref()
+                .filter(|_| loose)
+                .is_some_and(|aside| match off_sheet {
+                    Some((operation, stays)) if operation == compiled.operation => stays,
+                    _ => self.is_off_sheet(&compiled, source, scale, aside),
+                });
+            off_sheet = Some((compiled.operation, stays));
+            let moved = aside
+                .as_ref()
+                .filter(|_| loose && !stays)
+                .map(|aside| aside.by);
             let offset = compiled
                 .view
                 .as_ref()
                 .and_then(|v| staging.iter().find(|(id, _)| id == v))
                 .map_or(moved.unwrap_or(Vec2::new(0.0, 0.0)), |(_, at)| *at);
+            // A cut is on its plan, wherever the section it makes goes.
+            let on_plan = match (source, &aside) {
+                (cad_intent::Operation::BuildingSection { plan, .. }, Some(aside))
+                    if moved.is_some() && self.plan_is_off_sheet(plan, aside) =>
+                {
+                    Vec2::new(0.0, 0.0)
+                }
+                _ => offset,
+            };
             let place = Place {
                 offset,
+                on_plan,
                 staging: &staging,
                 made: &made_by.1,
                 picture,
@@ -316,7 +360,10 @@ impl Session {
             };
             let mut done = done;
             made_by.1.extend(&done.made);
-            if moved.is_some() {
+            if let Some(aside) = aside.as_mut().filter(|_| stays) {
+                aside.made_off_sheet(&done.made);
+            }
+            if moved.is_some() && compiled.command == "TITLEBLOCK" {
                 done.log.push(
                     "The sheet is drawn to the right of what the drawing held, clear of it."
                         .to_owned(),
@@ -559,6 +606,10 @@ impl Session {
                     }
                     let text = match answer {
                         Answer::Point(p) => format_answer(&Answer::Point(drawn(*p)), 1.0),
+                        Answer::OnPlan(p) => {
+                            let at = Point2::new(p.x * scale, p.y * scale) + place.on_plan;
+                            format_answer(&Answer::Point(at), 1.0)
+                        }
                         Answer::Staging(view) => {
                             let at = place
                                 .staging
@@ -855,7 +906,9 @@ fn format_answer(answer: &Answer, scale: f64) -> String {
         Answer::Beyond { points, .. } => points.first().map_or_else(String::new, |p| {
             format!("{},{}", number(p.x * scale), number(p.y * scale))
         }),
-        Answer::Point(p) => format!("{},{}", number(p.x * scale), number(p.y * scale)),
+        Answer::Point(p) | Answer::OnPlan(p) => {
+            format!("{},{}", number(p.x * scale), number(p.y * scale))
+        }
         Answer::Length(v) => number(v * scale),
         Answer::Number(v) | Answer::Angle(v) => number(*v),
         Answer::Keyword(k) => (*k).to_string(),
