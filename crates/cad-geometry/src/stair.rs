@@ -104,6 +104,10 @@ pub enum StairError {
     Headroom(f64),
     /// A cut across is drawn for a straight or U stair only.
     Across,
+    /// A cut across before the foot or past the end of the climb, where
+    /// there is no stair (#619). Carries how long the climb is: the
+    /// furthest cut there is.
+    Beyond(f64),
 }
 
 /// What a helix must climb in one full turn: the headroom under the stair
@@ -603,7 +607,8 @@ impl Stair {
     /// down to its underside, a waist below the nosings. Beyond it, the
     /// nosings of the first flight's steps still to climb, and the landing;
     /// a U's second flight, when the cut is short of it, as the nosings it
-    /// climbs by.
+    /// climbs by. A cut is on the stair from its foot to the end of the
+    /// climb, both included: a straight stair's last tread, a U's landing.
     pub fn across(&self, at: f64) -> Result<Drawing, StairError> {
         if !matches!(self.kind, Kind::Straight | Kind::U) {
             return Err(StairError::Across);
@@ -619,19 +624,22 @@ impl Stair {
         let a = g * first as f64;
         let b = g * second as f64;
         let landing = (self.kind == Kind::U).then(|| h * (first + 1) as f64);
+        let climb = if landing.is_some() { a + w } else { a };
+        let tolerance = LinearTolerance::DEFAULT.around(&[p(0.0, climb)]).value();
+        if !(-tolerance..=climb + tolerance).contains(&at) {
+            return Err(StairError::Beyond(climb));
+        }
+        let at = at.clamp(0.0, climb);
         let mut out = Drawing::default();
         let block = |x0: f64, x1: f64, low: f64, high: f64| Piece::Polyline {
             points: vec![p(x0, low), p(x1, low), p(x1, high), p(x0, high)],
             closed: true,
         };
-        // The first flight: the step the cut is on, and those beyond.
-        let last = if landing.is_some() {
-            first
-        } else {
-            sizing.treads()
-        };
-        if (0.0..g * last as f64).contains(&at) {
-            let k = (at / g).floor() as usize;
+        // The first flight: the step the cut is on, and those beyond. At
+        // its very end that is a U's landing, a straight stair's last step.
+        let last = first;
+        if at < a || landing.is_none() {
+            let k = ((at / g).floor() as usize).min(last - 1);
             let tread = h * (k + 1) as f64;
             let under = (h + at * h / g - WAIST * pitch).max(0.0);
             out.treads.push(block(-half, half, under, tread));
@@ -1101,6 +1109,54 @@ mod tests {
         assert!(close(top(&slab), level) && close(right(&slab), w / 2.0));
         // An L is cut along it, not across.
         assert_eq!(stair(Kind::L).across(0.5), Err(StairError::Across));
+    }
+
+    /// #619: past either end of the climb there is no stair to cut; at
+    /// either end, and all the way between, there is.
+    #[test]
+    fn a_cut_across_is_on_the_stair_or_refused_with_the_climbs_length() {
+        for kind in [Kind::Straight, Kind::U] {
+            // Down to a stair of two risers, a U's first flight then none.
+            for height in [0.3, 0.7, 2.5, 2.8, 3.2, 4.5] {
+                let s = Stair {
+                    height,
+                    ..stair(kind)
+                };
+                // The plan climbs along y, from the foot.
+                let climb = s.footprint().unwrap().max().y;
+                for part in 0..=20 {
+                    let at = climb * f64::from(part) / 20.0;
+                    let d = s.across(at).unwrap();
+                    assert!(
+                        d.treads
+                            .iter()
+                            .any(|piece| matches!(piece, Piece::Polyline { closed: true, .. })),
+                        "{kind:?} {height} high, nothing cut at {at} of {climb}"
+                    );
+                }
+                for at in [
+                    -0.001,
+                    climb + 0.001,
+                    99.0,
+                    f64::NAN,
+                    f64::INFINITY,
+                    f64::NEG_INFINITY,
+                ] {
+                    match s.across(at) {
+                        Err(StairError::Beyond(said)) => assert!(close(said, climb)),
+                        other => panic!("{kind:?} {height} high at {at}: {other:?}"),
+                    }
+                }
+            }
+        }
+        // At the very end of a straight stair: its last tread, nothing beyond.
+        let s = stair(Kind::Straight);
+        let sizing = s.sizing().unwrap();
+        let end = s.across(sizing.going()).unwrap();
+        let tread = points(&end.treads[0]);
+        let top = tread.iter().map(|q| q.y).fold(f64::NEG_INFINITY, f64::max);
+        assert!(close(top, sizing.riser * sizing.treads() as f64));
+        assert!(end.beyond.is_empty());
     }
 
     fn room(w: f64, h: f64) -> Aabb {

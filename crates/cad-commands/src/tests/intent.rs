@@ -2697,6 +2697,29 @@ fn the_sheets_of_a_document_are_moved_together() {
     }
 }
 
+/// #619: a stair cut across past its end is refused with the reason, and
+/// nothing is drawn.
+#[test]
+fn a_stair_cut_beyond_its_climb_is_refused() {
+    let mut h = Harness::new();
+    h.enter_all(&["UNITS", "mm"]);
+    let refused = h.session.run_intent(&document(
+        r#"{"op": "stair", "height": 2800, "width": 900, "view": "across", "cut": 99000, "at": [0, 0]}"#,
+    ));
+    match refused {
+        Err(RunError::Refused {
+            operation: 0,
+            reason,
+            ..
+        }) => assert_eq!(
+            reason,
+            "The stair is only 4.2 m long along its climb: cut it across within that."
+        ),
+        other => panic!("{other:?}"),
+    }
+    assert!(h.entities().is_empty());
+}
+
 /// One stair in every view (#358): the house's plans and sections drew
 /// four different stairs. One `id`, one height, width, and kind: the plan's
 /// run along the climb is the section's, and the cut across is as wide as

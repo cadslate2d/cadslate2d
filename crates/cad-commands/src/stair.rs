@@ -108,6 +108,11 @@ pub fn explain(error: stair::StairError) -> String {
             "A cut across the flights is drawn for a straight or U stair; cut an L or a helix along it."
                 .to_owned()
         }
+        // To the millimetre below, so that the length said is one to cut at.
+        stair::StairError::Beyond(climb) => format!(
+            "The stair is only {} m long along its climb: cut it across within that.",
+            (climb * 1000.0 + 1e-6).floor() / 1000.0
+        ),
         stair::StairError::Headroom(climb) => format!(
             "A full turn climbs only {:.2} m: less than the {:.1} m of headroom under the stair above. Make the stair wider.",
             climb,
