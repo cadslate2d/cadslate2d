@@ -574,7 +574,8 @@ fn a_plot_of_the_extents_holds_the_whole_width_of_the_outermost_lines() {
 
 /// #645: on a layout too, whose printable area may be the whole sheet: a
 /// fit of what is on it leaves the outermost lines room for their width,
-/// the widest of them in a block here.
+/// the widest of them in a block here. A wider line that is not plotted
+/// takes no room.
 #[test]
 fn a_fit_of_a_layouts_extents_leaves_room_for_the_outermost_lines() {
     use cad_document::{LayoutArea, LayoutPlot};
@@ -599,6 +600,17 @@ fn a_fit_of_a_layouts_extents_leaves_room_for_the_outermost_lines() {
         BlockReferenceEntity::new(frame, p(50.0, 50.0), 1.0, 0.0),
     )
     .unwrap();
+    let guides = Layer {
+        plotted: false,
+        ..Layer::named("guides")
+    };
+    let guide = Properties {
+        layer: tx.add_layer(guides).unwrap(),
+        lineweight: Lineweight::Hundredths(211),
+        ..Properties::default()
+    };
+    tx.insert_with_in(sheet, line(60.0, 60.0, 70.0, 60.0), guide)
+        .unwrap();
     tx.set_layout_plot(
         sheet,
         LayoutPlot {

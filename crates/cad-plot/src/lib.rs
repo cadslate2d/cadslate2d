@@ -324,16 +324,29 @@ fn width_of(drawing: &Drawing, settings: &PlotSettings, properties: Properties) 
     width_mm * POINTS_PER_MM
 }
 
+/// What is plotted of an object: its parts as they are painted, without
+/// those on a layer that is not plotted — a block reference on one is left
+/// out whole, as one on a layer that is off is not shown, and as AutoCAD is
+/// reported to do (#641). Nothing of a viewport, which is a window, not a
+/// thing on the paper: what it shows is plotted, its frame is not.
+fn plotted_parts(
+    drawing: &Drawing,
+    id: EntityId,
+    entity: &Entity,
+) -> Vec<(Entity, Properties, u8)> {
+    let plotted = |layer| (drawing.layers().get(layer)).is_none_or(|layer| layer.plotted);
+    let properties = drawing.properties(id).unwrap_or_default();
+    let mut parts = (drawing.blocks()).painted_parts_on(entity, properties, plotted);
+    parts.retain(|(part, ..)| !matches!(part, Entity::Viewport(_)));
+    parts
+}
+
 /// The width of the widest line plotted of `space`'s own objects, in
-/// points; 0 when it has none. A viewport's frame is not plotted.
+/// points; 0 when it has none.
 fn widest_line(drawing: &Drawing, space: LayoutId, settings: &PlotSettings) -> f64 {
-    let blocks = drawing.blocks();
     drawing
         .shown_in(space)
-        .filter(|(_, entity)| !matches!(entity, Entity::Viewport(_)))
-        .flat_map(|(id, entity)| {
-            blocks.painted_parts(entity, drawing.properties(id).unwrap_or_default())
-        })
+        .flat_map(|(id, entity)| plotted_parts(drawing, id, entity))
         .map(|(_, properties, _)| width_of(drawing, settings, properties))
         .fold(0.0, f64::max)
 }
@@ -501,20 +514,7 @@ impl Painter<'_> {
                 let Some(entity) = drawing.entity(*id) else {
                     continue;
                 };
-                let properties = drawing.properties(*id).unwrap_or_default();
-                // What is on a layer that is not plotted is left out, a
-                // block reference whole, as one on a layer that is off is
-                // not shown — and as AutoCAD is reported to do (#641).
-                let plotted =
-                    |layer| (drawing.layers().get(layer)).is_none_or(|layer| layer.plotted);
-                let blocks = drawing.blocks();
-                let parts = blocks.painted_parts_on(entity, properties, plotted);
-                for (part, mut properties, level) in parts {
-                    // A viewport is a window, not a thing on the paper: what
-                    // it shows is plotted, its frame is not.
-                    if matches!(part, Entity::Viewport(_)) {
-                        continue;
-                    }
+                for (part, mut properties, level) in plotted_parts(drawing, *id, entity) {
                     // As on screen: what is not a curve is drawn continuous,
                     // whatever its linetype says.
                     if drawn_continuous(&part) {
