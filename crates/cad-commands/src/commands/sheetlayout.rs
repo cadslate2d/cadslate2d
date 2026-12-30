@@ -49,6 +49,15 @@ fn make(ctx: &mut CommandContext<'_>) -> Result<String, String> {
         record["at"][1].as_f64().unwrap_or(0.0),
     );
     let per_mm = sheet.frame.units_per_mm;
+    // The N of the title block's 1:N, real to paper, which is what is said
+    // of the sheet. `per_mm` is that in drawing units: the same number only
+    // in a drawing in millimetres (#603). It is the record's own, for a
+    // sheet drawn before its unit was recorded knows no other.
+    let real = record["scale"]
+        .as_str()
+        .and_then(|said| said.strip_prefix("1:")?.parse::<f64>().ok())
+        .filter(|n| *n > 0.0)
+        .unwrap_or_else(|| sheet.frame.scale());
     let (w, h) = crate::titleblock::sheet(paper, landscape);
     // Named after the drawing's number, or which sheet it is.
     let number = record["number"].as_str().unwrap_or("").trim().to_owned();
@@ -102,7 +111,7 @@ fn make(ctx: &mut CommandContext<'_>) -> Result<String, String> {
         "Layout {name}: {} {}, the sheet through one viewport at {}.",
         paper.name(),
         if landscape { "landscape" } else { "portrait" },
-        crate::compose::ratio_text(1.0 / per_mm)
+        crate::compose::ratio_text(1.0 / real)
     ))
 }
 
