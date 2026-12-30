@@ -13,7 +13,9 @@
 //!   together: where a partition meets a wall there is no line across the
 //!   joint, as a plan shows walls of one construction.
 //! - **Openings.** An opening is a stretch of a wall's centreline: the
-//!   faces are cut across it, its jambs closing the wall at each end. A
+//!   faces are cut across it, its jambs closing the wall at each end. It is
+//!   cut out of that wall from face to face: a lining or a pier beside the
+//!   wall is whole, and another wall is cut only where it is in it. A
 //!   window's glass runs along it; a door's leaf stands open into the side
 //!   it swings to, hinged at the end asked, its swing drawn to the other
 //!   jamb ([`crate::opening`]).
@@ -376,7 +378,10 @@ pub fn walls(walls: &[Wall], openings: &[Opening]) -> Result<Walled, WallsError>
         taken.push((opening.wall, s0, s1));
         let at = |s: f64, across: f64| wall.from + u * s + v * across;
         let t = wall.thickness;
-        cut_out.push([at(s0, -t), at(s1, -t), at(s1, t), at(s0, t)]);
+        // From face to face and no further: a wall beside this one is not
+        // cut, and one that meets it only where it is in it (#621).
+        let half = t / 2.0;
+        cut_out.push([at(s0, -half), at(s1, -half), at(s1, half), at(s0, half)]);
         // What fills it, from the wall's two faces.
         let first = Segment::new(at(0.0, -t / 2.0), at(length, -t / 2.0));
         let second = Segment::new(at(0.0, t / 2.0), at(length, t / 2.0));
@@ -545,6 +550,107 @@ mod tests {
         assert!((w.swings[0].center.x - 550.0).abs() < 1e-6 && w.swings[0].center.y > 0.0);
         assert!(w.leaves.iter().all(|s| s.start.y >= 100.0 - 1e-6));
         assert_eq!(w.glass.len(), 2);
+    }
+
+    /// #621: an opening is in its own wall. What stands beside the wall is
+    /// drawn as it is alone, and what is in it is cut at its face; at any
+    /// angle, near the origin and far from it.
+    #[test]
+    fn an_opening_cuts_no_wall_but_its_own() {
+        // The wall is 300 thick, its faces 150 either side, its opening
+        // from 1550 to 2450. Each other wall, and the stretches of it that
+        // are out of the wall, each drawn whole.
+        type Line = ((f64, f64), (f64, f64));
+        let beside: [(Line, f64, Vec<Line>); 8] = [
+            // A lining 20 clear of the wall, on either side.
+            (
+                ((0.0, 200.0), (4000.0, 200.0)),
+                60.0,
+                vec![((0.0, 200.0), (4000.0, 200.0))],
+            ),
+            (
+                ((4000.0, -200.0), (0.0, -200.0)),
+                60.0,
+                vec![((4000.0, -200.0), (0.0, -200.0))],
+            ),
+            // One that ends near the opening, one that ends on the wall's
+            // face, and one that ends on its centreline.
+            (
+                ((2000.0, 160.0), (2000.0, 3000.0)),
+                100.0,
+                vec![((2000.0, 160.0), (2000.0, 3000.0))],
+            ),
+            (
+                ((2000.0, 150.0), (2000.0, 3000.0)),
+                100.0,
+                vec![((2000.0, 150.0), (2000.0, 3000.0))],
+            ),
+            (
+                ((2000.0, 0.0), (2000.0, 3000.0)),
+                100.0,
+                vec![((2000.0, 150.0), (2000.0, 3000.0))],
+            ),
+            // One that runs through the opening.
+            (
+                ((2000.0, -2000.0), (2000.0, 3000.0)),
+                100.0,
+                vec![
+                    ((2000.0, -2000.0), (2000.0, -150.0)),
+                    ((2000.0, 150.0), (2000.0, 3000.0)),
+                ],
+            ),
+            // A pier near the jamb, and one further along.
+            (
+                ((1500.0, 180.0), (1700.0, 180.0)),
+                40.0,
+                vec![((1500.0, 180.0), (1700.0, 180.0))],
+            ),
+            (
+                ((3000.0, 220.0), (3400.0, 220.0)),
+                60.0,
+                vec![((3000.0, 220.0), (3400.0, 220.0))],
+            ),
+        ];
+        for degrees in (0..360).step_by(7).map(f64::from) {
+            for far in [0.0, 1.0e6] {
+                let (sin, cos) = degrees.to_radians().sin_cos();
+                let at = |(x, y): (f64, f64)| p(x * cos - y * sin + far, x * sin + y * cos - far);
+                let turned = |(a, b): Line, thickness: f64| Wall {
+                    from: at(a),
+                    to: at(b),
+                    thickness,
+                };
+                let its = turned(((0.0, 0.0), (4000.0, 0.0)), 300.0);
+                let opening = Opening {
+                    wall: 0,
+                    at: 2000.0,
+                    width: 900.0,
+                    kind: Kind::Opening,
+                    left: true,
+                    hinge_at_start: true,
+                };
+                let alone = walls(&[its], &[opening]).unwrap().faces;
+                for (other, thickness, out_of_it) in &beside {
+                    let both = walls(&[its, turned(*other, *thickness)], &[opening]).unwrap();
+                    let mut left = both.faces;
+                    let whole = out_of_it
+                        .iter()
+                        .flat_map(|l| walls(&[turned(*l, *thickness)], &[]).unwrap().faces);
+                    for face in alone.iter().copied().chain(whole) {
+                        let near = |a: Point2, b: Point2| a.distance_to(b) < 1e-3;
+                        let k = left.iter().position(|s| {
+                            near(s.start, face.start) && near(s.end, face.end)
+                                || near(s.start, face.end) && near(s.end, face.start)
+                        });
+                        let k = k.unwrap_or_else(|| {
+                            panic!("{other:?} at {degrees} from {far}: no {face:?} in {left:?}")
+                        });
+                        left.swap_remove(k);
+                    }
+                    assert!(left.is_empty(), "{other:?} at {degrees}, more: {left:?}");
+                }
+            }
+        }
     }
 
     #[test]
