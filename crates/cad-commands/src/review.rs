@@ -391,7 +391,7 @@ fn fills_over_voids(drawing: &Drawing, boxed: &[(EntityId, &Entity, Aabb)]) -> V
 /// said 1:50 and was drawn at the sheet's 1:100 — and its title written
 /// again, the program having titled it.
 fn scales_said(drawing: &Drawing) -> Vec<String> {
-    use crate::compose::{sheet_of, sheet_scale, view_group, views_on};
+    use crate::compose::{same_scale, sheet_of, sheet_scale, view_group, views_on};
     let Some(sheet) = sheet_of(drawing) else {
         return Vec::new();
     };
@@ -428,7 +428,7 @@ fn scales_said(drawing: &Drawing) -> Vec<String> {
             if let Some(said) = crate::stated::stated(text)
                 .scales
                 .into_iter()
-                .find(|s| (s / drawn - 1.0).abs() > 1e-9)
+                .find(|s| !same_scale(*s, drawn))
             {
                 wrong = Some(said);
             }

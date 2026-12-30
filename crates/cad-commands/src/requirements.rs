@@ -17,7 +17,7 @@ use cad_core::{Aabb, EntityId};
 use cad_document::{Drawing, Entity};
 use cad_intent::{Check, Intent, Requirement};
 
-use crate::compose::{sheet_of, sheet_scale, view_group, views_on};
+use crate::compose::{same_scale, sheet_of, sheet_scale, view_group, views_on};
 
 /// A requirement, checked.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,7 +107,7 @@ fn check_one(drawing: &Drawing, requirement: &Requirement, factor: f64) -> Outco
                 .ratio
                 .unwrap_or_else(|| 1.0 / sheet_scale(drawing, &sheet));
             outcome(
-                (drawn / wanted - 1.0).abs() < 1e-9,
+                same_scale(drawn, wanted),
                 format!(
                     "view {id} is drawn at {}",
                     crate::compose::ratio_text(drawn)
@@ -387,12 +387,55 @@ mod tests {
         assert_eq!(at_sheets(96.0, "1 : 96"), "");
         assert_eq!(at_sheets(96.0, "1:100"), "view plan is drawn at 1:96");
         assert_eq!(at_sheets(96.0, "1:48"), "view plan is drawn at 1:96");
+        // An enlarged sheet, whose 1:N is no whole number.
+        let enlarged = |times: f64, wanted: &str| {
+            let mut intent = sheet("");
+            intent.units = Some(cad_intent::Unit::Mm);
+            for operation in &mut intent.operations {
+                match operation {
+                    cad_intent::Operation::TitleBlock { scale, .. } => *scale = Some(1.0 / times),
+                    cad_intent::Operation::DimScale { scale } => *scale = 1.0 / times,
+                    _ => {}
+                }
+            }
+            let check = format!(r#"{{"kind": "view", "id": "plan", "scale": "{wanted}"}}"#);
+            let wanted = [requirement("The view at its scale", &check)];
+            check_document(&intent, &wanted, Some("mm"))
+                .unwrap()
+                .remove(0)
+                .found
+        };
+        assert_eq!(enlarged(3.0, "3:1"), "");
+        assert_eq!(enlarged(6.0, "6:1"), "");
+        assert_eq!(enlarged(1.5, "1.5:1"), "");
+        assert_eq!(enlarged(1.0 / 0.3333, "3:1"), "");
+        assert_eq!(enlarged(3.0, "2.5:1"), "view plan is drawn at 3:1");
         // Not a scale, or none that anything is drawn at.
         for wanted in ["half size", "1:", "1:0", ""] {
             assert_eq!(
                 at_sheets(96.0, wanted),
                 format!("view plan is required at \"{wanted}\", which is not a scale like 1:50")
             );
+        }
+    }
+
+    /// The title block writes 30:1 as `1:0.0333`, and the sheet is at 30:1
+    /// all the same.
+    #[test]
+    fn a_sheets_scale_is_not_the_one_its_record_rounds() {
+        for n in [1.0 / 3.0, 1.0 / 15.0, 1.0 / 30.0, 0.5, 1.0, 48.0, 2500.0] {
+            for unit in ["mm", "m"] {
+                let intent = cad_intent::parse(&format!(
+                    r#"{{"version": {}, "operations": [
+                       {{"op": "title_block", "paper": "A3", "scale": {n}, "title": "X", "at": [0, 0]}}]}}"#,
+                    cad_intent::VERSION
+                ))
+                .unwrap();
+                let (session, _) = crate::intent::run_on_empty(&intent, Some(unit)).unwrap();
+                let drawing = session.drawing();
+                let read = sheet_scale(drawing, &sheet_of(drawing).unwrap());
+                assert!((read / n - 1.0).abs() < 1e-9, "{n} in {unit}: {read}");
+            }
         }
     }
 
