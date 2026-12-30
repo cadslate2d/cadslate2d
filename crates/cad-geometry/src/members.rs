@@ -38,12 +38,15 @@ pub struct Member {
     pub width: f64,
 }
 
-/// A member's outline: a closed ring, counter-clockwise, and the members
-/// given that it was made from — more than one where collinear ones were
-/// one member.
+/// A member's outline: a closed ring, counter-clockwise, the member it is
+/// the outline of, and the members given that it was made from — more than
+/// one where collinear ones were one member. Its centreline is then its own,
+/// and theirs only near it: they are joined by direction, so an end they
+/// share may be off it by more than the linear tolerance.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Outline {
     pub ring: Vec<Point2>,
+    pub member: Member,
     pub sources: Vec<usize>,
 }
 
@@ -205,6 +208,10 @@ pub fn outlines(
         }
         out.push(Outline {
             ring,
+            member: Member {
+                centre: Segment::new(member.start, member.end),
+                width: member.width,
+            },
             sources: member.sources.clone(),
         });
     }

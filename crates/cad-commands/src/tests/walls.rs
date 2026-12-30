@@ -220,6 +220,41 @@ fn a_door_and_window_sharing_one_new_layer_are_both_drawn() {
     );
 }
 
+/// #621: a lining 20 clear of a wall is whole beside the wall's opening,
+/// which cut it too.
+#[test]
+fn an_opening_leaves_the_lining_beside_its_wall_whole() {
+    let mut h = Harness::new();
+    h.enter_all(&["UNITS", "mm"]);
+    let intent = cad_intent::parse(&format!(
+        r#"{{"version": {}, "operations": [{{"op": "walls", "walls": [
+            {{"from": [0, 0], "to": [4000, 0], "thickness": 300}},
+            {{"from": [0, 200], "to": [4000, 200], "thickness": 60}}],
+          "openings": [{{"wall": 0, "at": 2000, "width": 900, "kind": "opening"}}]}}]}}"#,
+        cad_intent::VERSION
+    ))
+    .unwrap();
+    h.session.run_intent(&intent).unwrap();
+    // How much is drawn along the wall's faces and the lining's.
+    let along = |y: f64| -> f64 {
+        h.lines()
+            .iter()
+            .filter(|l| (l.start.y - y).abs() < 1e-6 && (l.end.y - y).abs() < 1e-6)
+            .map(|l| l.start.distance_to(l.end))
+            .sum()
+    };
+    for (y, length) in [
+        (-150.0, 3100.0),
+        (150.0, 3100.0),
+        (170.0, 4000.0),
+        (230.0, 4000.0),
+    ] {
+        assert!((along(y) - length).abs() < 1e-6, "{y}: {}", along(y));
+    }
+    // Two pieces of wall and the lining, four sides each.
+    assert_eq!(h.lines().len(), 12);
+}
+
 #[test]
 fn walls_that_cannot_be_are_refused_with_why() {
     let mut h = Harness::new();

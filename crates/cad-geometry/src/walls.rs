@@ -13,7 +13,9 @@
 //!   together: where a partition meets a wall there is no line across the
 //!   joint, as a plan shows walls of one construction.
 //! - **Openings.** An opening is a stretch of a wall's centreline: the
-//!   faces are cut across it, its jambs closing the wall at each end. A
+//!   faces are cut across it, its jambs closing the wall at each end. It is
+//!   cut out of that wall from face to face: a lining or a pier beside the
+//!   wall is whole, and another wall is cut only where it is in it. A
 //!   window's glass runs along it; a door's leaf stands open into the side
 //!   it swings to, hinged at the end asked, its swing drawn to the other
 //!   jamb ([`crate::opening`]).
@@ -103,6 +105,10 @@ pub enum WallsError {
 /// enough that no other edge lies between.
 const PROBE: f64 = 1000.0;
 
+/// How far out of a wall another may be and still lie in it, in the wall's
+/// thicknesses: what rounding their coordinates does to two on one line.
+const ROUNDING: f64 = 0.01;
+
 /// Whether `q` is inside the closed `ring`, by the crossings of a ray.
 fn inside(ring: &[Point2], q: Point2) -> bool {
     let mut odd = false;
@@ -122,15 +128,26 @@ fn cross(a: Vec2, b: Vec2) -> f64 {
     a.x * b.y - a.y * b.x
 }
 
-/// Where, along `s` from 0 to 1, the segments of `all` cut or touch it.
-fn cuts(s: Segment, all: &[Segment], tolerance: f64) -> Vec<f64> {
+/// Where, along `s` from 0 to 1, the segments of `all` cut or touch it, or
+/// end having run along it within `reach`: as far as it is looked at to
+/// either side, for a wall seen there is beside it only as far as it goes.
+fn cuts(s: Segment, all: &[Segment], tolerance: f64, reach: f64) -> Vec<f64> {
     let d = s.end - s.start;
     let length = d.length();
     let mut at = vec![0.0, 1.0];
     for o in all {
         let e = o.end - o.start;
         let denominator = cross(d, e);
-        if denominator.abs() > tolerance * length.max(e.length()) {
+        let off = |q: Point2| cross(d, q - s.start).abs() / length;
+        if off(o.start) <= reach && off(o.end) <= reach {
+            // Along this one: its ends, where they are on it.
+            for q in [o.start, o.end] {
+                let t = (q - s.start).dot(d) / (length * length);
+                if (0.0..=1.0).contains(&t) {
+                    at.push(t);
+                }
+            }
+        } else if denominator.abs() > tolerance * length.max(e.length()) {
             // Crossing lines: where they meet, if on both.
             let w = o.start - s.start;
             let t = cross(w, e) / denominator;
@@ -138,17 +155,6 @@ fn cuts(s: Segment, all: &[Segment], tolerance: f64) -> Vec<f64> {
             let slack = tolerance / length;
             if (-slack..=1.0 + slack).contains(&t) && (-slack..=1.0 + slack).contains(&u) {
                 at.push(t.clamp(0.0, 1.0));
-            }
-        } else {
-            // Parallel: the other's ends where they lie on this one.
-            for q in [o.start, o.end] {
-                let w = q - s.start;
-                if cross(d, w).abs() <= tolerance * length {
-                    let t = w.dot(d) / (length * length);
-                    if (0.0..=1.0).contains(&t) {
-                        at.push(t);
-                    }
-                }
             }
         }
     }
@@ -198,7 +204,7 @@ fn boundary(solid: &[Boxed], cut_out: &[Boxed], tolerance: f64) -> Pieces {
             continue;
         }
         // Only what is near the edge cuts it, or is on either side of it.
-        let near = bounds.expanded(2.0 * tolerance);
+        let near = bounds.expanded(2.0 * probe);
         let others: Vec<Segment> = edges
             .iter()
             .filter(|(_, other)| near.intersects(other))
@@ -216,7 +222,7 @@ fn boundary(solid: &[Boxed], cut_out: &[Boxed], tolerance: f64) -> Pieces {
                 && !gaps.iter().any(|&i| cut_out[i].contains(q))
         };
         let n = Vec2::new(-d.y / length, d.x / length);
-        for pair in cuts(*s, &others, tolerance).windows(2) {
+        for pair in cuts(*s, &others, tolerance, probe).windows(2) {
             let a = s.start + d * pair[0];
             let b = s.start + d * pair[1];
             if (b - a).length() <= tolerance {
@@ -333,6 +339,16 @@ impl Pieces {
     }
 }
 
+/// Where `wall` starts on the line of `centre`, which it is drawn along,
+/// and its direction there, from its `from` to its `to`.
+fn along(centre: Segment, wall: &Wall) -> (Point2, Vec2) {
+    let d = centre.end - centre.start;
+    let u = d * (1.0 / d.length());
+    let from = centre.start + u * (wall.from - centre.start).dot(u);
+    let forth = (wall.to - wall.from).dot(u) >= 0.0;
+    (from, if forth { u } else { -u })
+}
+
 /// The walls drawn, their openings cut and filled.
 pub fn walls(walls: &[Wall], openings: &[Opening]) -> Result<Walled, WallsError> {
     let points: Vec<Point2> = walls.iter().flat_map(|w| [w.from, w.to]).collect();
@@ -354,9 +370,14 @@ pub fn walls(walls: &[Wall], openings: &[Opening]) -> Result<Walled, WallsError>
     let mut out = Walled::default();
     for (k, opening) in openings.iter().enumerate() {
         let wall = walls.get(opening.wall).ok_or(WallsError::NoWall(k))?;
-        let d = wall.to - wall.from;
-        let length = d.length();
-        let u = d * (1.0 / length);
+        let length = wall.from.distance_to(wall.to);
+        // Laid out on the wall as it is drawn: one of collinear pieces is
+        // drawn along the line of them all, which its own is only near.
+        let drawn = rings
+            .iter()
+            .find(|o| o.sources.contains(&opening.wall))
+            .map_or(members[opening.wall], |o| o.member);
+        let (from, u) = along(drawn.centre, wall);
         let v = Vec2::new(-u.y, u.x);
         let (s0, s1) = (
             opening.at - opening.width / 2.0,
@@ -374,9 +395,32 @@ pub fn walls(walls: &[Wall], openings: &[Opening]) -> Result<Walled, WallsError>
             return Err(WallsError::Overlap(k));
         }
         taken.push((opening.wall, s0, s1));
-        let at = |s: f64, across: f64| wall.from + u * s + v * across;
-        let t = wall.thickness;
-        cut_out.push([at(s0, -t), at(s1, -t), at(s1, t), at(s0, t)]);
+        let at = |s: f64, across: f64| from + u * s + v * across;
+        let t = drawn.width;
+        // From face to face and no further: a wall beside this one is not
+        // cut, and one that meets it only where it is in it (#621).
+        let mut depth = [[t / 2.0; 2]; 2];
+        // But a wall there that lies along this one, its centreline in it
+        // and its faces out of it by no more than a rounding, is cut to its
+        // own faces: what was left of it would close the opening.
+        for o in rings.iter().map(|o| o.member) {
+            let (start, along) = along(o.centre, wall);
+            let across = |s: f64| (at(s, 0.0) - start).dot(Vec2::new(-along.y, along.x));
+            let off = [across(s0), across(s1)];
+            let its = [-1.0, 1.0].map(|side| off.map(|off| o.width / 2.0 - side * off));
+            let ends = [o.centre.start, o.centre.end].map(|q| (q - from).dot(u));
+            let there = ends[0].min(ends[1]) < s1 && ends[0].max(ends[1]) > s0;
+            if there
+                && off.iter().all(|off| off.abs() <= t / 2.0)
+                && its.iter().flatten().all(|d| *d <= t * (0.5 + ROUNDING))
+            {
+                for (depth, its) in depth.iter_mut().flatten().zip(its.iter().flatten()) {
+                    *depth = depth.max(*its);
+                }
+            }
+        }
+        let [[a, b], [d, c]] = depth;
+        cut_out.push([at(s0, -a), at(s1, -b), at(s1, c), at(s0, d)]);
         // What fills it, from the wall's two faces.
         let first = Segment::new(at(0.0, -t / 2.0), at(length, -t / 2.0));
         let second = Segment::new(at(0.0, t / 2.0), at(length, t / 2.0));
@@ -545,6 +589,283 @@ mod tests {
         assert!((w.swings[0].center.x - 550.0).abs() < 1e-6 && w.swings[0].center.y > 0.0);
         assert!(w.leaves.iter().all(|s| s.start.y >= 100.0 - 1e-6));
         assert_eq!(w.glass.len(), 2);
+    }
+
+    /// #621: an opening is in its own wall. What stands beside the wall is
+    /// drawn as it is alone, and what is in it is cut at its face; at any
+    /// angle, near the origin and far from it.
+    #[test]
+    fn an_opening_cuts_no_wall_but_its_own() {
+        // The wall is 300 thick, its faces 150 either side, its opening
+        // from 1550 to 2450. Each other wall, and the stretches of it that
+        // are out of the wall, each drawn whole.
+        type Line = ((f64, f64), (f64, f64));
+        let beside: [(Line, f64, Vec<Line>); 10] = [
+            // A lining 20 clear of the wall, on either side.
+            (
+                ((0.0, 200.0), (4000.0, 200.0)),
+                60.0,
+                vec![((0.0, 200.0), (4000.0, 200.0))],
+            ),
+            (
+                ((4000.0, -200.0), (0.0, -200.0)),
+                60.0,
+                vec![((4000.0, -200.0), (0.0, -200.0))],
+            ),
+            // One hardly thicker than a line, 1 clear of the wall.
+            (
+                ((0.0, 151.5), (4000.0, 151.5)),
+                1.0,
+                vec![((0.0, 151.5), (4000.0, 151.5))],
+            ),
+            (
+                ((4000.0, -152.0), (0.0, -152.0)),
+                2.0,
+                vec![((4000.0, -152.0), (0.0, -152.0))],
+            ),
+            // One that ends near the opening, one that ends on the wall's
+            // face, and one that ends on its centreline.
+            (
+                ((2000.0, 160.0), (2000.0, 3000.0)),
+                100.0,
+                vec![((2000.0, 160.0), (2000.0, 3000.0))],
+            ),
+            (
+                ((2000.0, 150.0), (2000.0, 3000.0)),
+                100.0,
+                vec![((2000.0, 150.0), (2000.0, 3000.0))],
+            ),
+            (
+                ((2000.0, 0.0), (2000.0, 3000.0)),
+                100.0,
+                vec![((2000.0, 150.0), (2000.0, 3000.0))],
+            ),
+            // One that runs through the opening.
+            (
+                ((2000.0, -2000.0), (2000.0, 3000.0)),
+                100.0,
+                vec![
+                    ((2000.0, -2000.0), (2000.0, -150.0)),
+                    ((2000.0, 150.0), (2000.0, 3000.0)),
+                ],
+            ),
+            // A pier near the jamb, and one further along.
+            (
+                ((1500.0, 180.0), (1700.0, 180.0)),
+                40.0,
+                vec![((1500.0, 180.0), (1700.0, 180.0))],
+            ),
+            (
+                ((3000.0, 220.0), (3400.0, 220.0)),
+                60.0,
+                vec![((3000.0, 220.0), (3400.0, 220.0))],
+            ),
+        ];
+        for degrees in (0..360).step_by(7).map(f64::from) {
+            for far in [0.0, 1.0e6] {
+                let (sin, cos) = degrees.to_radians().sin_cos();
+                let at = |(x, y): (f64, f64)| p(x * cos - y * sin + far, x * sin + y * cos - far);
+                let turned = |(a, b): Line, thickness: f64| Wall {
+                    from: at(a),
+                    to: at(b),
+                    thickness,
+                };
+                let its = turned(((0.0, 0.0), (4000.0, 0.0)), 300.0);
+                let opening = Opening {
+                    wall: 0,
+                    at: 2000.0,
+                    width: 900.0,
+                    kind: Kind::Opening,
+                    left: true,
+                    hinge_at_start: true,
+                };
+                let alone = walls(&[its], &[opening]).unwrap().faces;
+                for (other, thickness, out_of_it) in &beside {
+                    let both = walls(&[its, turned(*other, *thickness)], &[opening]).unwrap();
+                    let mut left = both.faces;
+                    let whole = out_of_it
+                        .iter()
+                        .flat_map(|l| walls(&[turned(*l, *thickness)], &[]).unwrap().faces);
+                    for face in alone.iter().copied().chain(whole) {
+                        let near = |a: Point2, b: Point2| a.distance_to(b) < 1e-3;
+                        let k = left.iter().position(|s| {
+                            near(s.start, face.start) && near(s.end, face.end)
+                                || near(s.start, face.end) && near(s.end, face.start)
+                        });
+                        let k = k.unwrap_or_else(|| {
+                            panic!("{other:?} at {degrees} from {far}: no {face:?} in {left:?}")
+                        });
+                        left.swap_remove(k);
+                    }
+                    assert!(left.is_empty(), "{other:?} at {degrees}, more: {left:?}");
+                }
+            }
+        }
+    }
+
+    /// #621: a lining on the wall's face, however thin, is not cut with it:
+    /// it closes the opening on its side, and its far face is whole.
+    #[test]
+    fn a_lining_on_the_face_is_whole_at_the_opening() {
+        let opening = Opening {
+            wall: 0,
+            at: 2000.0,
+            width: 900.0,
+            kind: Kind::Opening,
+            left: true,
+            hinge_at_start: true,
+        };
+        for thickness in [0.5, 1.0, 2.0, 3.0, 4.0, 60.0] {
+            for side in [-1.0, 1.0] {
+                for degrees in (0..360).map(f64::from) {
+                    let (sin, cos) = degrees.to_radians().sin_cos();
+                    let turned = |y: f64, t: f64| {
+                        let at = |x: f64| (x * cos - y * sin, x * sin + y * cos);
+                        wall(at(0.0), at(4000.0), t)
+                    };
+                    let lining = turned(side * (150.0 + thickness / 2.0), thickness);
+                    let faces = walls(&[turned(0.0, 300.0), lining], &[opening])
+                        .unwrap()
+                        .faces;
+                    // The two together are one ring; the opening takes 900
+                    // of the far face, and shows two jambs and the lining.
+                    let ring = 2.0 * (4000.0 + 300.0 + thickness);
+                    let expected = ring - 900.0 + 2.0 * 300.0 + 900.0;
+                    let length = total(&faces);
+                    assert!(
+                        (length - expected).abs() < 1e-3,
+                        "{thickness} on {side} at {degrees}: {length}, not {expected}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// #621: a wall given in collinear pieces is one wall, whose faces are
+    /// not quite where a piece's own are when the coordinates are rounded;
+    /// the opening is cut in the wall as drawn, whichever piece it is in
+    /// and whichever way each piece runs.
+    #[test]
+    fn an_opening_in_a_wall_of_rounded_pieces_is_cut_from_face_to_face() {
+        for decimals in [3, 6, 7, 8, 9, 12] {
+            let to = 10.0_f64.powi(decimals);
+            for degrees in (0..360).map(f64::from) {
+                let (sin, cos) = degrees.to_radians().sin_cos();
+                let at = |s: f64| ((s * cos * to).round() / to, (s * sin * to).round() / to);
+                for turned in 0..4 {
+                    let piece = |a: f64, b: f64, back: bool| {
+                        let (a, b) = if back { (b, a) } else { (a, b) };
+                        wall(at(a), at(b), 200.0)
+                    };
+                    let pieces = [
+                        piece(0.0, 2000.0, turned & 1 != 0),
+                        piece(2000.0, 6000.0, turned & 2 != 0),
+                    ];
+                    for (own, middle) in [(0, 1000.0), (1, 1000.0), (1, 2000.0)] {
+                        let opening = Opening {
+                            wall: own,
+                            at: middle,
+                            width: 900.0,
+                            kind: Kind::Opening,
+                            left: true,
+                            hinge_at_start: true,
+                        };
+                        let faces = walls(&pieces, &[opening]).unwrap().faces;
+                        let (count, length) = (faces.len(), total(&faces));
+                        let what = format!("{decimals} decimals, {degrees}, {turned}, {own}");
+                        // The ring of 6000 by 200, less 900 of either face,
+                        // and two jambs. Pieces a thousandth out of line are
+                        // two walls, and a face may be in two.
+                        assert!((length - 11_000.0).abs() < 0.01, "{what}: {length}");
+                        assert!(count == 8 || decimals == 3, "{what}: {count}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// #621: with coordinates rounded, a wall that ends on another's face
+    /// ends a little in it or short of it, and one that lies along it is a
+    /// little out of it. The opening is open all the same: across either
+    /// face there is the end of the wall that stands there, and no more.
+    #[test]
+    fn an_opening_stays_open_beside_walls_with_rounded_coordinates() {
+        type Line = ((f64, f64), (f64, f64));
+        // The other wall, how thick it is, and how much of a face it ends on.
+        let others: [(Line, f64, f64); 6] = [
+            (((2000.0, 100.0), (2000.0, 3000.0)), 100.0, 100.0),
+            (((2000.0, 0.0), (2000.0, 3000.0)), 100.0, 100.0),
+            (((2000.0, -3000.0), (2000.0, -100.0)), 100.0, 100.0),
+            (((1100.0, 0.0), (6000.0, 0.0)), 200.0, 0.0),
+            (((3500.0, 0.0), (500.0, 0.0)), 200.0, 0.0),
+            (((1000.0, 0.0), (3000.0, 0.0)), 100.0, 0.0),
+        ];
+        let opening = Opening {
+            wall: 0,
+            at: 2000.0,
+            width: 900.0,
+            kind: Kind::Opening,
+            left: true,
+            hinge_at_start: true,
+        };
+        // How much of 0 to `to` the stretches cover, however many times.
+        let covered = |mut stretches: Vec<(f64, f64)>, to: f64| {
+            stretches.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let (mut length, mut upto) = (0.0, 0.0);
+            for (a, b) in stretches {
+                length += (b.min(to) - a.max(upto)).max(0.0);
+                upto = b.max(upto);
+            }
+            length
+        };
+        for decimals in [3, 4, 5, 6, 7, 8, 9, 12] {
+            let to = 10.0_f64.powi(decimals);
+            for degrees in (0..360).map(f64::from) {
+                let (sin, cos) = degrees.to_radians().sin_cos();
+                let turned = |((x0, y0), (x1, y1)): Line, thickness: f64| {
+                    let at = |x: f64, y: f64| {
+                        let (x, y) = (x * cos - y * sin, x * sin + y * cos);
+                        ((x * to).round() / to, (y * to).round() / to)
+                    };
+                    wall(at(x0, y0), at(x1, y1), thickness)
+                };
+                let its = turned(((0.0, 0.0), (4000.0, 0.0)), 200.0);
+                for (other, thickness, ends) in others {
+                    let faces = walls(&[its, turned(other, thickness)], &[opening])
+                        .unwrap()
+                        .faces;
+                    // Each line as the wall lies, from the opening's corner.
+                    let back = |q: Point2| {
+                        let (x, y) = (q.x * cos + q.y * sin, q.y * cos - q.x * sin);
+                        (x - 1550.0, y + 100.0)
+                    };
+                    let lines: Vec<Line> =
+                        faces.iter().map(|f| (back(f.start), back(f.end))).collect();
+                    let is = |a: f64, b: f64| (a - b).abs() < 0.01;
+                    let across = |y: f64| {
+                        let on = lines.iter().filter(|(a, b)| is(a.1, y) && is(b.1, y));
+                        covered(
+                            on.map(|(a, b)| (a.0.min(b.0), a.0.max(b.0))).collect(),
+                            900.0,
+                        )
+                    };
+                    let jamb = |x: f64| {
+                        let on = lines.iter().filter(|(a, b)| is(a.0, x) && is(b.0, x));
+                        covered(
+                            on.map(|(a, b)| (a.1.min(b.1), a.1.max(b.1))).collect(),
+                            200.0,
+                        )
+                    };
+                    let what = format!("{other:?}, {decimals} decimals, {degrees}");
+                    let shut = across(0.0) + across(200.0);
+                    assert!(is(shut, ends), "{what}: {shut} across, {lines:?}");
+                    assert!(
+                        is(jamb(0.0), 200.0) && is(jamb(900.0), 200.0),
+                        "{what}: {lines:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
