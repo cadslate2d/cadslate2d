@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc c322e38a6c0eae28ae1400813a1d1af18cefe6d36ec9f23b3d57d5ff2526b3c4 # shrinks to text = " :"
+cc 293c741b4e0f2aad1b00d54bdf0ddc0197059c7463a1c8e52feef3518750308b # shrinks to text = "5:11:21:2 slope,"

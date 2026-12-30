@@ -31,9 +31,113 @@ const DRAFTING: [f64; 26] = [
 /// `2,500.5`, and Portuguese `2.500,5`.
 const SEPARATORS: [char; 2] = ['.', ','];
 
-/// Words that make a ratio a slope, in the languages the corpus asks in.
+/// Words that make a ratio after them a slope, by what they contain, in the
+/// languages the corpus asks in.
 const SLOPES: [&str; 9] = [
-    "slope", "gradient", "ramp", "pitch", "inclin", "declive", "caimento", "rampa", "pendente",
+    "slope", "gradient", "ramp", "pitch", "inclin", "decliv", "caimento", "talude", "pendente",
+];
+
+/// Whole words that make a ratio on either side of them no scale (#605): a
+/// slope, a taper, the parts of a mix. Whole, for a battery is no batter, a
+/// mixed-use building no mix, and a pitched roof is drawn at a scale.
+const RATIOS: &[&str] = &[
+    "slope",
+    "slopes",
+    "gradient",
+    "gradients",
+    "ramp",
+    "ramps",
+    "pitch",
+    "incline",
+    "inclination",
+    "taper",
+    "tapers",
+    "batter",
+    "batters",
+    "mix",
+    "mixes",
+    "inclinação",
+    "inclinações",
+    "declive",
+    "declives",
+    "declividade",
+    "declividades",
+    "caimento",
+    "caimentos",
+    "rampa",
+    "rampas",
+    "pendente",
+    "talude",
+    "taludes",
+    "conicidade",
+    "traço",
+];
+
+/// Words that make a ratio beside them a scale: the word itself, and what
+/// is drawn at one.
+const SCALES: &[&str] = &["scale", "scales", "escala", "escalas"];
+const DRAWN: &[&str] = &[
+    "plan",
+    "plans",
+    "section",
+    "sections",
+    "elevation",
+    "elevations",
+    "detail",
+    "details",
+    "drawing",
+    "view",
+    "inset",
+    "planta",
+    "plantas",
+    "corte",
+    "cortes",
+    "fachada",
+    "detalhe",
+    "desenho",
+];
+
+/// Words that end what is said of the ratio before them: a plan at 1:50 *of*
+/// a ramp is not at a slope. Not `de`, for `1:20 de inclinação` is one.
+const JOINING: &[&str] = &[
+    "of",
+    "on",
+    "in",
+    "at",
+    "with",
+    "and",
+    "or",
+    "to",
+    "for",
+    "from",
+    "by",
+    "the",
+    "a",
+    "an",
+    "is",
+    "are",
+    "showing",
+    "da",
+    "do",
+    "das",
+    "dos",
+    "com",
+    "e",
+    "ou",
+    "em",
+    "na",
+    "no",
+    "nas",
+    "nos",
+    "para",
+    "por",
+    "um",
+    "uma",
+    "o",
+    "os",
+    "as",
+    "é",
+    "mostrando",
 ];
 
 impl Stated {
@@ -97,6 +201,9 @@ pub fn stated(prompt: &str) -> Stated {
     };
     let colon = |c: Option<&char>| c == Some(&':');
     let comma = |from: usize, to: usize| (from..to).rev().find(|i| chars[*i] == ',');
+    // Where the words said of the ratio before end, which are none of the
+    // next one's.
+    let mut told = 0;
     for (i, c) in chars.iter().enumerate() {
         if *c != ':' || i == 0 {
             continue;
@@ -130,6 +237,8 @@ pub fn stated(prompt: &str) -> Stated {
         {
             to = at;
         }
+        // A slope, a taper, a mix: said of it, whatever its numbers are.
+        let is_slope = is_slope(&chars, start, to, &mut told);
         let (Some(paper), Some(real)) = (numeral(&chars[start..end]), numeral(&chars[from..to]))
         else {
             continue;
@@ -143,12 +252,7 @@ pub fn stated(prompt: &str) -> Stated {
         } else {
             continue;
         };
-        if !DRAFTING.contains(&n) {
-            continue;
-        }
-        // A slope said just before it is not a scale.
-        let lead: String = chars[start.saturating_sub(24)..start].iter().collect();
-        if SLOPES.iter().any(|s| lead.to_lowercase().contains(s)) {
+        if is_slope || !DRAFTING.contains(&n) {
             continue;
         }
         if !scales.iter().any(|s| close(*s, ratio)) {
@@ -160,6 +264,81 @@ pub fn stated(prompt: &str) -> Stated {
         portrait,
         scales,
     }
+}
+
+/// Whether the ratio at `start..end` is said to be a slope, or another
+/// proportion that is no scale (#605): in the words after it, `1:2 side
+/// slopes`, or by the nearest word before it that says what it is, `talude
+/// 1:2`. `told` is where the words said of an earlier ratio end, for a slope
+/// said of one, `a 1:20 slope at 1:50`, is not said of the next.
+fn is_slope(chars: &[char], start: usize, end: usize, told: &mut usize) -> bool {
+    let is_word = |c: &char| c.is_alphanumeric();
+    let lower = |word: &[char]| word.iter().collect::<String>().to_lowercase();
+    // The words before it, in its own sentence.
+    let near = start.saturating_sub(24).max(*told).min(start);
+    let ends_sentence = |at: &usize| {
+        let next = chars[at + 1..start].iter().find(|c| !c.is_whitespace());
+        ".!?".contains(chars[*at]) && next.is_some_and(|c| c.is_uppercase())
+    };
+    let from = (near..start)
+        .rev()
+        .find(ends_sentence)
+        .map_or(near, |at| at + 1);
+    let before: Vec<String> = chars[from..start]
+        .split(|c| !is_word(c))
+        .filter(|word| !word.is_empty())
+        .map(lower)
+        .collect();
+    // The words after it, up to what says something else.
+    let mut after: Vec<(String, usize)> = Vec::new();
+    let mut at = end;
+    while after.len() < 3 {
+        let gap = chars[at..].iter().take_while(|c| !is_word(c)).count();
+        // The colon of a mix, `1:2:4`, is its own; another is the next
+        // ratio's.
+        if chars[at..at + gap]
+            .iter()
+            .any(|c| ",;.!?()\n".contains(*c) || (*c == ':' && at != end))
+        {
+            break;
+        }
+        at += gap;
+        let length = chars[at..].iter().take_while(|c| is_word(c)).count();
+        let word = lower(&chars[at..at + length]);
+        if length == 0 || JOINING.contains(&word.as_str()) {
+            break;
+        }
+        at += length;
+        after.push((word, at));
+    }
+    let a_scale = |word: &str| SCALES.contains(&word) || DRAWN.contains(&word);
+    let named = after
+        .iter()
+        .rev()
+        .find(|(word, _)| RATIOS.contains(&word.as_str()));
+    // `Scale 1:50`, `scale of 1:50`: said outright.
+    let last = before
+        .iter()
+        .rev()
+        .find(|word| !["of", "is", "at", "de", "em", "é"].contains(&word.as_str()));
+    if last.is_some_and(|word| SCALES.contains(&word.as_str()))
+        || after.iter().any(|(word, _)| a_scale(word))
+    {
+        return false;
+    }
+    if let Some((_, end)) = named {
+        *told = *end;
+        return true;
+    }
+    before
+        .iter()
+        .rev()
+        .find_map(|word| {
+            let slope =
+                RATIOS.contains(&word.as_str()) || SLOPES.iter().any(|stem| word.contains(stem));
+            (slope || a_scale(word)).then_some(slope)
+        })
+        .unwrap_or(false)
 }
 
 /// A number as either language writes it (#604): a separator before exactly
@@ -318,6 +497,14 @@ mod tests {
         fn any_run_of_spaces_colons_and_digits_is_read_without_a_panic(text in "[ :0-9.,]{0,12}") {
             let _ = stated(&text);
         }
+
+        /// Ratios among the words that say what they are (#605).
+        #[test]
+        fn any_ratios_among_words_are_read_without_a_panic(
+            text in "((1:2|:4|5:1|slope|mix|scale|de|É|[ .,]) ?){0,10}"
+        ) {
+            let _ = stated(&text);
+        }
     }
 
     /// #604: thousands and decimals as English and Portuguese write them.
@@ -377,6 +564,50 @@ mod tests {
         assert_eq!(stated("on A3 or A2").paper, None);
         assert_eq!(stated("section A-A and B-B, room A12").paper, None);
         assert!(stated("Draw a circle of radius 25").is_empty());
+    }
+
+    /// #605: the word that says a ratio is a slope comes after it as often
+    /// as before, and what it says of one it does not say of the next.
+    #[test]
+    fn a_slope_a_taper_or_a_mix_is_not_a_scale_and_does_not_hide_one() {
+        for (text, scales) in [
+            ("a dam with 1:2 side slopes on A3", &[][..]),
+            ("a 1:20 slope to the drain", &[]),
+            ("talude 1:2", &[]),
+            ("taper 1:10 shaft", &[]),
+            ("conicidade 1:20", &[]),
+            ("a concrete mix 1:2 on A3", &[]),
+            ("a 1:2:4 mix", &[]),
+            ("side slopes (1:2)", &[]),
+            ("rampa com 1:20 de inclinação", &[]),
+            ("declividade de 1:100", &[]),
+            ("side slopes of 1:2 and 1:5", &[]),
+            ("1:2 upstream slope, 1:5 downstream slope", &[]),
+            // A scale beside a slope.
+            ("a 1:20 slope, scale 1:50", &[50.0]),
+            ("a 1:20 slope at 1:50 on A3", &[50.0]),
+            ("a 1:12 ramp at 1:50", &[50.0]),
+            ("slope 1:20 at scale 1:50", &[50.0]),
+            ("scale 1:50, 1:20 slope", &[50.0]),
+            ("escala 1:50 rampa de acesso com 1:20", &[50.0]),
+            ("drawn to scale with 1:2 side slopes", &[]),
+            ("A house with a ramp. Drawn at 1:50.", &[50.0]),
+            // What is drawn at the scale, not at the slope.
+            ("a plan at 1:50 of a house with a ramp", &[50.0]),
+            ("planta 1:50 da rampa", &[50.0]),
+            ("a 1:20 ramp detail", &[20.0]),
+            ("the ramp in plan at 1:50", &[50.0]),
+            ("1:100 roof slope plan", &[100.0]),
+            // Words with those of a proportion in them.
+            ("a battery room at 1:50", &[50.0]),
+            ("a mixed-use building at 1:100", &[100.0]),
+        ] {
+            let read = stated(text).scales;
+            assert_eq!(read.len(), scales.len(), "{text}: {read:?}");
+            for (read, n) in read.iter().zip(scales) {
+                assert!(close(*read, 1.0 / n), "{text}: {read}");
+            }
+        }
     }
 
     fn sheet(paper: &str, extra: &str) -> Intent {
