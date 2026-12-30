@@ -158,9 +158,10 @@ fn p(a: f64, b: f64) -> Point2 {
     Point2::new(a, b)
 }
 
-/// How far a centre line runs past what it marks.
-fn overrun(size: f64) -> f64 {
-    (size * 0.1).max(1.0)
+/// How far a centre line runs past what it marks: a tenth of the part's
+/// size, and a millimetre at least.
+fn overrun(size: f64, millimetre: f64) -> f64 {
+    (size * 0.1).max(millimetre)
 }
 
 /// The intervals where a closed polygon lies on a line: crossings of its
@@ -248,15 +249,17 @@ fn clip(polygon: &[Point2], keep: impl Fn(Point2) -> f64) -> Vec<Point2> {
     out
 }
 
-/// The views of `part`; with `section`, the front cut through.
-pub fn views(part: &Part, section: bool) -> Result<Views, PartError> {
+/// The views of `part`; with `section`, the front cut through. `millimetre`
+/// is how many of the part's units one is: what is sized for the eye, not
+/// by the part, is never smaller than so many of them.
+pub fn views(part: &Part, section: bool, millimetre: f64) -> Result<Views, PartError> {
     match part {
         Part::Prism {
             profile,
             depth,
             holes,
-        } => prism(profile, *depth, holes, section),
-        Part::Turned { steps, bore } => turned(steps, *bore, section),
+        } => prism(profile, *depth, holes, section, millimetre),
+        Part::Turned { steps, bore } => turned(steps, *bore, section, millimetre),
     }
 }
 
@@ -382,6 +385,7 @@ fn prism(
     depth: f64,
     holes: &[Hole],
     section: bool,
+    millimetre: f64,
 ) -> Result<Views, PartError> {
     if profile.len() < 3 || area(profile).abs() <= f64::EPSILON {
         return Err(PartError::Profile);
@@ -393,7 +397,7 @@ fn prism(
     let size = (hi.x - lo.x).max(hi.y - lo.y).max(depth);
     let tol = LinearTolerance::DEFAULT.at_magnitude(size).value();
     check_prism(profile, depth, holes, lo, hi, tol)?;
-    let o = overrun(size);
+    let o = overrun(size, millimetre);
     let mut front = View {
         min: lo,
         max: hi,
@@ -627,7 +631,12 @@ fn prism(
     })
 }
 
-fn turned(steps: &[(f64, f64)], bore: f64, section: bool) -> Result<Views, PartError> {
+fn turned(
+    steps: &[(f64, f64)],
+    bore: f64,
+    section: bool,
+    millimetre: f64,
+) -> Result<Views, PartError> {
     if steps.is_empty() {
         return Err(PartError::Profile);
     }
@@ -645,7 +654,7 @@ fn turned(steps: &[(f64, f64)], bore: f64, section: bool) -> Result<Views, PartE
     let rb = bore / 2.0;
     let length: f64 = steps.iter().map(|s| s.1).sum();
     let big = steps.iter().map(|s| s.0 / 2.0).fold(0.0, f64::max);
-    let o = overrun(length.max(2.0 * big));
+    let o = overrun(length.max(2.0 * big), millimetre);
     // The stepped outline's upper half, left to right.
     let mut upper = Vec::new();
     let mut x = 0.0;
@@ -746,6 +755,11 @@ fn turned(steps: &[(f64, f64)], bore: f64, section: bool) -> Result<Views, PartE
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The views of a part in millimetres.
+    fn views(part: &Part, section: bool) -> Result<Views, PartError> {
+        super::views(part, section, 1.0)
+    }
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-9

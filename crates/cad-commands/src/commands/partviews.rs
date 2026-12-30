@@ -7,7 +7,7 @@
 //! still has the default — one undo, in a group `PART-n` holding the part
 //! (`crate::partviews`).
 
-use cad_core::{EntityId, Point2};
+use cad_core::{EntityId, LengthUnit, Point2};
 use cad_document::{DrawingSettings, Entity};
 use cad_geometry::views::{Axis, Hole, Part, PartError, views};
 use cad_input::{ExpectedInput, InputKind, Keyword};
@@ -51,6 +51,8 @@ pub(crate) struct PartViewsCommand {
     drawn: Option<DrawnFront>,
     projection: Projection,
     section: bool,
+    /// Drawing units to a millimetre.
+    millimetre: f64,
 }
 
 impl PartViewsCommand {
@@ -61,6 +63,7 @@ impl PartViewsCommand {
             drawn: None,
             projection: Projection::First,
             section: false,
+            millimetre: 1.0,
         }
     }
 
@@ -124,18 +127,18 @@ impl PartViewsCommand {
         let Some(part) = &self.part else {
             return Step::Finished;
         };
-        let views = match views(part, self.section) {
+        let views = match views(part, self.section, self.millimetre) {
             Ok(views) => views,
             Err(error) => {
                 ctx.message(Self::explain(error));
                 return Step::Finished;
             }
         };
-        let made = entities(&views, self.projection, at);
+        let made = entities(&views, self.projection, at, self.millimetre);
         // Dashes the part's size can show, unless LTSCALE was set already.
         let default = DrawingSettings::DEFAULT_LTSCALE.to_bits();
         let ltscale = (ctx.drawing.ltscale().to_bits() == default)
-            .then(|| ltscale_for(size(&views)))
+            .then(|| ltscale_for(size(&views), self.millimetre))
             .filter(|scale| scale.to_bits() != default);
         let space = ctx.space;
         match draw_group_styled(
@@ -172,7 +175,7 @@ impl PartViewsCommand {
     /// The part checked: refused now, with the reason, rather than after
     /// the questions.
     fn checked(&mut self, part: Part, ctx: &mut CommandContext<'_>, again: State) -> State {
-        match views(&part, false) {
+        match views(&part, false, self.millimetre) {
             Ok(_) => {
                 self.part = Some(part);
                 State::Projection
@@ -186,6 +189,14 @@ impl PartViewsCommand {
 }
 
 impl Command for PartViewsCommand {
+    fn start(&mut self, ctx: &mut CommandContext<'_>) -> Step {
+        // A unitless drawing is taken in millimetres.
+        self.millimetre = ctx
+            .unit()
+            .map_or(1.0, |unit| LengthUnit::Millimetres.convert(1.0, unit));
+        Step::Continue
+    }
+
     fn prompt(&self) -> Prompt {
         match self.state {
             State::How => Prompt::new("Describe the part").with_default("Json"),
@@ -216,9 +227,9 @@ impl Command for PartViewsCommand {
 
     fn preview(&self, cursor: Point2, out: &mut Vec<OverlayItem>) {
         if let (State::Place, Some(part)) = (self.state, &self.part)
-            && let Ok(views) = views(part, self.section)
+            && let Ok(views) = views(part, self.section, self.millimetre)
         {
-            for (_, entity) in entities(&views, self.projection, cursor) {
+            for (_, entity) in entities(&views, self.projection, cursor, self.millimetre) {
                 out.push(OverlayItem::PreviewEntity(entity));
             }
         }

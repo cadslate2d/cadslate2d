@@ -2,8 +2,8 @@
 //! in either projection, sectioned or not, agreeing with each other, as
 //! one undo; what cannot be a part refused with the reason.
 
-use cad_core::Point2;
-use cad_document::Entity;
+use cad_core::{LengthUnit, Point2};
+use cad_document::{Drawing, Entity};
 
 use crate::testing::Harness;
 
@@ -221,4 +221,66 @@ fn what_cannot_be_a_part_is_refused_and_asked_again() {
         h.log().last().unwrap(),
         "The bore must be narrower than every step."
     );
+}
+
+/// #609: the least gap, title, overrun, and dash are millimetres, whatever
+/// the drawing is in: the same part is the same drawing, up to scale.
+#[test]
+fn a_small_part_is_the_same_drawing_in_every_unit() {
+    // Small enough for the least of each: 20 × 12 × 10 mm, and a shaft.
+    let prism = r#"{"units": "mm", "profile": [[0, 0], [20, 0], [20, 12], [0, 12]], "depth": 10, "holes": [{"axis": "y", "at": [12, 6], "diameter": 4}]}"#;
+    let shaft = r#"{"units": "mm", "steps": [[6, 5], [4, 3]], "bore": 2}"#;
+    for part in [prism, shaft] {
+        for section in ["No", "Yes"] {
+            let drawn = |unit: Option<LengthUnit>| {
+                let mut h = Harness::with_drawing(Drawing::new().with_unit(unit));
+                h.enter_all(&["PARTVIEWS", "", part, "", section, "0,0"]);
+                assert!(!h.entities().is_empty(), "{:?}", h.log());
+                h
+            };
+            let in_mm = drawn(Some(LengthUnit::Millimetres));
+            assert_eq!(drawn(None).entities(), in_mm.entities());
+            for unit in LengthUnit::ALL {
+                let h = drawn(Some(unit));
+                let millimetre = LengthUnit::Millimetres.convert(1.0, unit);
+                assert_eq!(h.entities().len(), in_mm.entities().len());
+                let tables = |h: &Harness| h.session.drawing().clone();
+                let (here, there) = (tables(&h), tables(&in_mm));
+                for (a, b) in h.entities().iter().zip(in_mm.entities()) {
+                    let (a, b) = (a.bounds(here.tables()), b.bounds(there.tables()));
+                    for (a, b) in [(a.min(), b.min()), (a.max(), b.max())] {
+                        let off = (a.x / millimetre - b.x)
+                            .abs()
+                            .max((a.y / millimetre - b.y).abs());
+                        assert!(off < 1e-6, "{unit:?}: {a:?} is not {b:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The dashes too, to the 1, 2, or 5 they are rounded to: a part of 100 mm
+/// drawn in metres had them a quarter of a metre long.
+#[test]
+fn the_linetype_scale_is_the_parts_in_every_unit() {
+    for (unit, size, ltscale) in [
+        (LengthUnit::Millimetres, 100.0, 10.0),
+        (LengthUnit::Millimetres, 5.0, 1.0),
+        (LengthUnit::Centimetres, 10.0, 1.0),
+        (LengthUnit::Metres, 0.1, 0.01),
+        (LengthUnit::Metres, 0.005, 0.001),
+        (LengthUnit::Inches, 3.0, 0.5),
+    ] {
+        let mut h = Harness::with_drawing(Drawing::new().with_unit(Some(unit)));
+        let part = format!(
+            r#"{{"profile": [[0, 0], [{size}, 0], [{size}, {size}], [0, {size}]], "depth": {size}}}"#
+        );
+        h.enter_all(&["PARTVIEWS", "", &part, "", "", "0,0"]);
+        let read = h.session.drawing().ltscale();
+        assert!(
+            (read / ltscale - 1.0).abs() < 1e-9,
+            "{size} {unit:?}: {read}"
+        );
+    }
 }
