@@ -246,8 +246,10 @@ pub fn mark(
     out
 }
 
-/// The letter of the section `group` holds, as [`description`] keeps it;
-/// `None` for a group that is no section's.
+/// The letter of the building section `group` holds, as [`description`]
+/// keeps it; `None` for any other group. The mark of a section on a sheet
+/// is another: it keeps no `cut`, and each sheet letters its own sections
+/// from A ([`crate::compose::section_group`]).
 fn letter_of(group: &Group) -> Option<String> {
     if !group.description.contains("\"letter\"") {
         return None;
@@ -257,8 +259,8 @@ fn letter_of(group: &Group) -> Option<String> {
     Some(kept.get("letter")?.as_str()?.to_owned())
 }
 
-/// The first letter no section of `drawing` has (#616): A, B, … Z, and
-/// then AA, AB, …
+/// The first letter no building section of `drawing` has (#616), those on
+/// its sheets apart: A, B, … Z, and then AA, AB, …
 pub fn free_letter(drawing: &Drawing) -> String {
     let taken: HashSet<String> = drawing
         .groups()
