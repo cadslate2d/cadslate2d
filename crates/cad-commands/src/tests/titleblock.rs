@@ -2,8 +2,8 @@
 //! scale, in the drawing's unit, and on a layout in paper millimetres, one
 //! undo, its fields kept in its group.
 
-use cad_core::Point2;
-use cad_document::Entity;
+use cad_core::{LengthUnit, Point2};
+use cad_document::{Drawing, Entity};
 
 use crate::testing::Harness;
 
@@ -93,4 +93,77 @@ fn a_sheet_on_a_layout_is_in_paper_millimetres_and_asks_no_scale() {
     };
     assert!(edge.vertices[2].distance_to(Point2::new(210.0, 297.0)) < 1e-9);
     assert!(texts(&h).contains(&"3RD ANGLE".to_owned()));
+}
+
+/// #603: SHEETLAYOUT says the scale the title block does, whatever the
+/// drawing's unit: the viewport's number is of paper to a drawing unit.
+#[test]
+fn the_layout_of_a_sheet_is_said_at_the_sheets_scale_in_any_unit() {
+    let units = std::iter::once((None, 1.0)).chain(LengthUnit::ALL.map(|unit| {
+        // Drawing units to a real millimetre.
+        (Some(unit), LengthUnit::Millimetres.convert(1.0, unit))
+    }));
+    for (unit, per_mm) in units {
+        for (ratio, said) in [
+            ("50", "1:50"),
+            ("1", "1:1"),
+            ("2.5", "1:2.5"),
+            ("0.5", "2:1"),
+        ] {
+            let mut h = Harness::with_drawing(Drawing::new().with_unit(unit));
+            h.enter_all(&["TITLEBLOCK", "A3", "L", ratio, "House", "H02"]);
+            h.enter_all(&["", "", "", "", "", "SHEETLAYOUT"]);
+            assert_eq!(
+                h.log().last().unwrap(),
+                &format!("Layout H02: A3 landscape, the sheet through one viewport at {said}."),
+                "{unit:?}"
+            );
+            // The viewport shows the sheet at that scale: a paper millimetre
+            // to so many drawing units.
+            let scale = h
+                .entities()
+                .iter()
+                .find_map(|e| match e {
+                    Entity::Viewport(v) => Some(v.scale),
+                    _ => None,
+                })
+                .unwrap();
+            let n: f64 = ratio.parse().unwrap();
+            assert!((scale * n * per_mm - 1.0).abs() < 1e-9, "{unit:?}: {scale}");
+        }
+    }
+}
+
+/// #603: a sheet drawn before a title block recorded its unit is said at
+/// its scale too.
+#[test]
+fn an_older_sheets_layout_is_said_at_its_scale() {
+    let mut h = Harness::with_drawing(Drawing::new().with_unit(Some(LengthUnit::Metres)));
+    h.enter_all(&["TITLEBLOCK", "A3", "L", "50", "House", "H02"]);
+    h.enter_all(&["", "", "", "", ""]);
+    let mut drawing = h.session.drawing().clone();
+    let (id, group) = drawing
+        .groups()
+        .iter()
+        .find(|(_, g)| g.name == "TITLE-1")
+        .map(|(id, g)| (id, g.clone()))
+        .unwrap();
+    let mut record: serde_json::Value = serde_json::from_str(&group.description).unwrap();
+    record.as_object_mut().unwrap().remove("units_per_real_mm");
+    let mut tx = drawing.transaction();
+    tx.replace_group(
+        id,
+        cad_document::Group {
+            description: record.to_string(),
+            ..group
+        },
+    )
+    .unwrap();
+    tx.commit();
+    let mut h = Harness::with_drawing(drawing);
+    h.enter("SHEETLAYOUT");
+    assert_eq!(
+        h.log().last().unwrap(),
+        "Layout H02: A3 landscape, the sheet through one viewport at 1:50."
+    );
 }

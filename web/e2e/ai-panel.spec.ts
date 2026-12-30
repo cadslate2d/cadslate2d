@@ -8,6 +8,7 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 import {
+  AI_SERVICE,
   answerKey,
   fakeAiService,
   pictureDigest,
@@ -26,6 +27,7 @@ import {
   openApp,
   pixelsAround,
   rendererStats,
+  settle,
 } from "./support";
 
 /** After a page load: the canvas, then its first frame. */
@@ -441,6 +443,32 @@ test("the allowance shows what remains, and at the limit what to do", async ({ p
   );
 });
 
+test("coming back to the window with the network away does not end a request out", async ({
+  page,
+}) => {
+  const service = await fakeAiService(page);
+  await openApp(page);
+  await signIn(page, service);
+  const account = `${AI_SERVICE}/v1/account`;
+  service.latency = 2500;
+  await ask(page, CIRCLE);
+  const thinking = panel(page).getByTestId("ai-thinking");
+  await expect(thinking).toBeVisible();
+
+  await page.route(account, (route) => route.abort("connectionrefused"));
+  const failed = page.waitForEvent("requestfailed", (request) => request.url() === account);
+  await page.evaluate(() => void window.dispatchEvent(new Event("focus")));
+  await failed;
+  await settle(page);
+  await expect(thinking).toBeVisible();
+  await expect(panel(page).getByTestId("ai-error")).toHaveCount(0);
+  await expect(panel(page).getByRole("button", { name: "Ask" })).toBeDisabled();
+
+  await expect(panel(page).getByTestId("ai-proposal")).toContainText("Adds 1 object");
+  await expect(thinking).toHaveCount(0);
+  expect(service.interpreted).toHaveLength(1);
+});
+
 test("a session that expires takes its proposal off the canvas", async ({ page }) => {
   const service = await fakeAiService(page);
   const canvas = await openApp(page);
@@ -503,6 +531,41 @@ test("a service away when the page opens signs no one out", async ({ page }) => 
   await loaded(page);
   await unreached.getByRole("button", { name: "Sign out" }).click();
   await expect(panel(page).getByTestId("ai-sign-in")).toBeVisible();
+});
+
+test("a spent sign-in link leaves the session kept from before", async ({ page }) => {
+  const service = await fakeAiService(page);
+  await openApp(page);
+  await signIn(page, service);
+
+  // The email's link opened a second time: refused, and still signed in.
+  const spent = `./?debug#ai-sign-in=${service.tokenFor("drafter@example.com")}`;
+  await page.goto("about:blank");
+  await page.goto(spent);
+  await loaded(page);
+  const error = panel(page).getByTestId("ai-error");
+  await expect(error).toContainText("That sign-in link has expired or was already used.");
+  await expect(error).toContainText("You are still signed in as drafter@example.com.");
+  await expect(page.getByTestId("ai-email")).toHaveText("drafter@example.com");
+  await expect(panel(page).getByTestId("ai-sign-in")).toHaveCount(0);
+  expect(page.url()).not.toContain("ai-sign-in");
+  await ask(page, CIRCLE);
+  await expect(panel(page).getByTestId("ai-proposal")).toContainText("Adds 1 object");
+  await expect(error).toHaveCount(0);
+
+  // And the next visit, without a link, finds it.
+  await page.reload();
+  await loaded(page);
+  await expect(page.getByTestId("ai-email")).toHaveText("drafter@example.com");
+
+  // With nothing kept, the link's refusal is over the form.
+  await page.evaluate(() => localStorage.removeItem("cadslate2d.ai.session"));
+  await page.goto("about:blank");
+  await page.goto(spent);
+  await loaded(page);
+  await expect(panel(page).getByTestId("ai-sign-in")).toBeVisible();
+  await expect(error).toContainText("That sign-in link has expired or was already used.");
+  await expect(error).not.toContainText("still signed in");
 });
 
 test("signing out and deleting the account; everything else works signed out", async ({ page }) => {

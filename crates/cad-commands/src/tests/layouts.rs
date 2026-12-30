@@ -553,6 +553,57 @@ fn a_title_block_on_a_sheet_in_inches_is_its_size_in_inches() {
     assert!((frame.scale() - 1.0).abs() < 1e-12);
 }
 
+/// #600: a title block by intent is put where it is asked for on a layout,
+/// the paper's corner. In the model it goes beside what is drawn there;
+/// a layout holds none of that, and has no room beside its paper.
+#[test]
+fn a_title_block_by_intent_on_a_layout_is_at_the_papers_corner() {
+    let sheet = cad_intent::parse(&format!(
+        r#"{{"version": {}, "operations": [
+            {{"op": "title_block", "paper": "A3", "title": "X", "at": [0, 0]}},
+            {{"op": "view", "id": "front", "placed": "principal", "operations": [
+                {{"op": "rectangle", "corner": [0, 0], "opposite": [100, 60]}}]}}]}}"#,
+        cad_intent::VERSION
+    ))
+    .unwrap();
+    let run = |h: &mut Harness| {
+        let ran = h.session.run_intent(&sheet);
+        let ran = ran.unwrap_or_else(|e| panic!("{e:?}: {:?}", h.log()));
+        let moved = ran[0].log.iter().any(|line| line.contains("clear of it"));
+        let drawing = h.session.drawing();
+        let border = crate::compose::sheet_of(drawing).unwrap().frame.border;
+        (border, moved)
+    };
+    let mut alone = Harness::new();
+    let (at_the_corner, moved) = run(&mut alone);
+    assert!(!moved);
+
+    let mut h = Harness::new();
+    h.enter_all(&["L", "0,0", "1000,500", ""]);
+    h.enter_all(&["LAYOUT", "New", "P1", "LAYOUT", "Set", "P1"]);
+    let space = h.session.space();
+    assert_ne!(space, LayoutId::MODEL);
+    assert_eq!(run(&mut h), (at_the_corner, false));
+    // All of it on the paper, the view too.
+    let extents = h.session.drawing().extents_in(space).unwrap();
+    assert!(
+        extents.min().distance_to(p(0.0, 0.0)) < 1e-9 && extents.max().x < 421.0,
+        "{extents:?}"
+    );
+
+    // Something on the layout already does not send it off the paper.
+    let mut h = Harness::new();
+    h.enter_all(&["LAYOUT", "New", "P1", "LAYOUT", "Set", "P1"]);
+    h.enter_all(&["L", "10,10", "50,10", ""]);
+    assert_eq!(run(&mut h), (at_the_corner, false));
+
+    // In the model, it is still drawn clear of the line.
+    let mut h = Harness::new();
+    h.enter_all(&["L", "0,0", "1000,500", ""]);
+    let (border, moved) = run(&mut h);
+    assert!(moved && border.min().x > 1000.0, "{border:?}");
+}
+
 /// A part that says its units (#594) is drawn in the paper's.
 #[test]
 fn a_part_in_millimetres_on_a_sheet_in_inches_is_its_size_in_inches() {

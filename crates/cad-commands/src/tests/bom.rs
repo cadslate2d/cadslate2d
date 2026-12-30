@@ -6,7 +6,7 @@ use cad_core::Point2;
 use cad_document::Entity;
 
 use crate::bom::BALLOON_GROUP;
-use crate::compose::{parts_on, views_on};
+use crate::compose::{parts_on, sheet_of, views_on};
 use crate::testing::Harness;
 
 fn sheet() -> Harness {
@@ -93,13 +93,10 @@ fn a_balloon_names_a_part_of_the_bill_and_stays_clear_of_another() {
         .map(|(_, g)| g.clone())
         .collect();
     assert_eq!(balloons.len(), 2);
-    let centre = |g: &cad_document::Group| {
-        let v: serde_json::Value = serde_json::from_str(&g.description).unwrap();
-        Point2::new(v["at"][0].as_f64().unwrap(), v["at"][1].as_f64().unwrap())
-    };
-    assert_eq!(centre(&balloons[0]), Point2::new(130.0, 130.0));
+    let circles = crate::bom::balloon_circles(drawing);
+    assert_eq!(circles[0].center, Point2::new(130.0, 130.0));
     assert!(
-        centre(&balloons[0]).distance_to(centre(&balloons[1])) >= 11.0 - 1e-9,
+        circles[0].center.distance_to(circles[1].center) >= 11.0 - 1e-9,
         "moved clear"
     );
     // A leader, a dot, the circle, the number.
@@ -113,6 +110,74 @@ fn a_balloon_names_a_part_of_the_bill_and_stays_clear_of_another() {
         first
             .iter()
             .any(|e| matches!(e, Entity::Text(t) if t.content == "1"))
+    );
+}
+
+/// #598: a drawing of two sheets, each with a balloon of its own. The
+/// second is laid out as the first is, whose balloon is not among what it
+/// centres — the box round both sheets fits on neither — and stays where it
+/// is; nor is it held against the second's bill, which has other parts.
+#[test]
+fn a_second_sheet_is_centred_and_reviewed_without_the_firsts_balloons() {
+    let mut h = Harness::new();
+    h.enter_all(&["UNITS", "mm"]);
+    let mut run = |part: u32| {
+        let intent = cad_intent::parse(&format!(
+            r#"{{"version": {}, "operations": [
+                {{"op": "title_block", "paper": "A3", "scale": 1, "title": "BLOCK", "projection": "third", "at": [0, 0]}},
+                {{"op": "view", "id": "front", "placed": "principal", "operations": [
+                    {{"op": "rectangle", "corner": [0, 0], "opposite": [100, 60]}}]}},
+                {{"op": "bill_of_materials", "parts": [{{"number": {part}, "name": "Block", "quantity": 1}}]}},
+                {{"op": "balloon", "part": {part}, "view": "front", "at": [100, 60], "to": [130, 80]}}]}}"#,
+            cad_intent::VERSION
+        ))
+        .unwrap();
+        h.session
+            .run_intent(&intent)
+            .unwrap_or_else(|e| panic!("{e:?}: {:?}", h.log()));
+        let drawing = h.session.drawing();
+        let sheet = sheet_of(drawing).unwrap();
+        // Where the front view is and the balloon's circle, from the
+        // border's corner; and every balloon's circle as it is.
+        let corner = sheet.frame.border.min();
+        let front = views_on(drawing, &sheet.group)
+            .into_iter()
+            .find(|v| v.id == "front")
+            .unwrap();
+        let circles: Vec<Point2> = drawing
+            .groups()
+            .iter()
+            .filter(|(_, g)| g.name.starts_with(BALLOON_GROUP))
+            .flat_map(|(_, g)| g.members.iter().filter_map(|id| drawing.entity(*id)))
+            .filter_map(|e| match e {
+                Entity::Circle(c) if c.radius > 4.0 => Some(c.center),
+                _ => None,
+            })
+            .collect();
+        (
+            sheet.group,
+            front.origin - corner,
+            *circles.last().unwrap() - corner,
+            circles,
+            crate::review::review(drawing),
+        )
+    };
+    let (first, view, balloon, before, _) = run(1);
+    let (second, view_again, balloon_again, after, findings) = run(7);
+    assert_ne!(first, second);
+    assert!(
+        (view_again - view).length() < 1e-9,
+        "{view:?} and {view_again:?}"
+    );
+    assert!(
+        (balloon_again - balloon).length() < 1e-9,
+        "{balloon:?} and {balloon_again:?}"
+    );
+    assert_eq!((before.len(), after.len()), (1, 2));
+    assert_eq!(after[0], before[0], "the first sheet's stays");
+    assert!(
+        findings.iter().all(|f| !f.contains("A balloon names part")),
+        "{findings:?}"
     );
 }
 
@@ -164,5 +229,64 @@ fn notes_are_a_wrapped_block_placed_as_a_view() {
         h.entities()
             .iter()
             .any(|e| matches!(e, Entity::Text(t) if t.content == "NOTES"))
+    );
+}
+
+/// #599: a balloon stays clear of those there where they are now, not
+/// where they were put: moved with the sheet's views, or by hand.
+#[test]
+fn a_balloon_stays_clear_of_one_that_was_moved() {
+    let centres = |h: &Harness| -> Vec<Point2> {
+        crate::bom::balloon_circles(h.session.drawing())
+            .iter()
+            .map(|c| c.center)
+            .collect()
+    };
+    let typed = |p: Point2| format!("{},{}", p.x, p.y);
+    let on = |at: Point2| typed(at - cad_core::Vec2::new(30.0, 30.0));
+
+    let mut h = sheet();
+    h.enter_all(&["BOMTABLE", "1, Shell, 2", "2, Frame, 1", "", ""]);
+    h.enter_all(&["BALLOON", "1", "100,100", "130,130", ""]);
+    let put = centres(&h)[0];
+    h.enter("CENTERVIEWS");
+    let moved = centres(&h)[0];
+    assert!(put.distance_to(moved) > 11.0, "{put:?} to {moved:?}");
+    // On it, as it is now: out along the leader.
+    h.enter_all(&["BALLOON", "2", &on(moved), &typed(moved), ""]);
+    let [first, second] = centres(&h)[..] else {
+        panic!("{:?}", h.log())
+    };
+    assert_eq!(first, moved);
+    assert!(
+        first.distance_to(second) >= 11.0 - 1e-9,
+        "{first:?} and {second:?}"
+    );
+    // Where it was is free.
+    h.enter_all(&["BALLOON", "2", &on(put), &typed(put), ""]);
+    assert!(centres(&h)[2].distance_to(put) < 1e-9, "{:?}", centres(&h));
+
+    // Moved by hand.
+    let mut h = sheet();
+    h.enter_all(&["BOMTABLE", "1, Shell, 2", "", ""]);
+    h.enter_all(&["BALLOON", "1", "100,100", "130,130", ""]);
+    let members = h
+        .session
+        .drawing()
+        .groups()
+        .iter()
+        .find(|(_, g)| g.name.starts_with(BALLOON_GROUP))
+        .map(|(_, g)| g.members.clone())
+        .unwrap();
+    h.session.select_only(&members);
+    h.enter_all(&["MOVE", "0,0", "50,0"]);
+    h.enter_all(&["BALLOON", "1", "150,100", "180,130", ""]);
+    let [first, second] = centres(&h)[..] else {
+        panic!("{:?}", h.log())
+    };
+    assert_eq!(first, Point2::new(180.0, 130.0));
+    assert!(
+        first.distance_to(second) >= 11.0 - 1e-9,
+        "{first:?} and {second:?}"
     );
 }

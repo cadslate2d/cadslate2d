@@ -636,6 +636,13 @@ impl Session {
         prompt.render(&self.expected())
     }
 
+    /// What the active command asks for, without its options or its
+    /// default, which an answer may have changed: which of its prompts it
+    /// is at.
+    pub(crate) fn asked(&self) -> Option<String> {
+        Some(self.active.as_ref()?.command.prompt().message)
+    }
+
     pub fn ui_state(&self) -> UiState {
         let aim = self.aim();
         UiState {
@@ -772,6 +779,12 @@ impl Session {
     /// Log lines numbered `since` and later, oldest first.
     pub fn log_since(&self, since: u64) -> Vec<String> {
         self.log.since(since).map(str::to_owned).collect()
+    }
+
+    /// The last sentence the program said since, not counting the echoes of
+    /// what was answered.
+    pub(crate) fn said_since(&self, since: u64) -> Option<String> {
+        self.log.said_since(since).map(str::to_owned)
     }
 
     /// The constraints' display (#269): the dimensions of dimensional
@@ -1177,7 +1190,7 @@ impl Session {
     pub fn submit_text(&mut self, text: &str) -> Dirty {
         // A paragraph from the editor is echoed on one line.
         let echo = format!("{} {}", self.prompt(), text.trim().replace('\n', " ⏎ "));
-        self.log.push(echo.trim_end().to_owned());
+        self.log.echo(echo.trim_end().to_owned());
         self.history.record(text);
 
         let resolved = cad_input::resolve(
@@ -1443,7 +1456,7 @@ impl Session {
     /// Starts a command from the UI — a toolbar button or a menu item — and
     /// echoes it in the command line as if it had been typed (DESIGN §5, §15).
     pub fn invoke_from_ui(&mut self, name: &str) -> Dirty {
-        self.log.push(format!("{IDLE_PROMPT} {}", name.trim()));
+        self.log.echo(format!("{IDLE_PROMPT} {}", name.trim()));
         self.invoke(name)
     }
 

@@ -258,9 +258,8 @@ fn what_cannot_run_is_refused_typed_and_leaves_the_session_idle() {
         Err(RunError::NothingSelected { operation: 0 })
     );
     // A linetype that is not loaded is refused by CHPROP, which asks for
-    // it again; the Enter meant to finish goes back to its options, the
-    // answers are spent, and the operation is incomplete: the command is
-    // cancelled, and the log says what was refused.
+    // it again: the run stops there, the command is cancelled, and the log
+    // says what was refused.
     let refused = document(r#"{"op": "set_properties", "targets": [1], "linetype": "Hidden"}"#);
     match h.session.run_intent(&refused) {
         Err(RunError::Refused {
@@ -662,6 +661,125 @@ fn an_edit_that_changes_nothing_is_refused_with_the_reason() {
     );
     assert_eq!(h.session.drawing().revision(), before);
     assert_eq!(h.prompt(), "Command:");
+}
+
+/// The reason a document of one operation is refused with, on a drawing in
+/// metres of a line and a circle.
+fn refusal(operation: &str) -> String {
+    let mut h = Harness::with_entities([
+        LineEntity::new(Point2::new(0.0, 0.0), Point2::new(100.0, 0.0)).into(),
+        CircleEntity::new(Point2::new(0.0, 80.0), 10.0).into(),
+    ])
+    .in_unit(LengthUnit::Metres);
+    let revision = h.session.drawing().revision();
+    let outcome = h.session.run_intent(&document(operation));
+    assert_eq!(h.prompt(), "Command:", "{operation}");
+    assert_eq!(h.session.drawing().revision(), revision, "{operation}");
+    match outcome {
+        Err(RunError::Refused { reason, .. }) => reason,
+        other => panic!("{operation}: {other:?}"),
+    }
+}
+
+/// #597: the reason is what the command said of the answer it did not take,
+/// not of the answers after it, typed where they answer nothing: a brief
+/// refused was asked for again, and given the plan's corner to read.
+#[test]
+fn a_refusal_gives_the_reason_of_the_answer_that_was_refused() {
+    let plan = |more: &str, room: &str| {
+        refusal(&format!(
+            r#"{{"op": "floor_plan", "at": [0, 0], "brief": {{"terrain": {{"width": 12, "depth": 12}}, {more}
+                "rooms": [{{"name": "living", "area": 20, "entrance": true}}, {{"name": "bedroom", "area": 12{room}}}]}}}}"#
+        ))
+    };
+    for (more, room, reason) in [
+        (
+            r#""building": {"roof_pitch": 80},"#,
+            "",
+            "The roof's pitch must be between 0 and 75 degrees.",
+        ),
+        (
+            r#""building": {"sill": 2.5},"#,
+            "",
+            "A window's sill must be below its head.",
+        ),
+        (
+            r#""max_circulation": 1.5,"#,
+            "",
+            "The circulation's share must be between 0 and 1.",
+        ),
+        (
+            "",
+            r#", "max_aspect": 0.8"#,
+            "The bedroom's aspect ratio must be 1 or more.",
+        ),
+        (
+            "",
+            r#", "entrance": true"#,
+            "Only one room can be the entrance.",
+        ),
+    ] {
+        assert_eq!(plan(more, room), reason);
+    }
+
+    // STAIR asks for the height again, or for a helix the width: not the
+    // prompt it was at.
+    let stair = |sizes: &str| refusal(&format!(r#"{{"op": "stair", "at": [0, 0], {sizes}}}"#));
+    // Millimetres in a drawing of metres.
+    assert_eq!(
+        stair(r#""height": 2800, "width": 1000"#),
+        "No riser and tread keep Blondel's rule with these limits."
+    );
+    let reason = stair(r#""height": 2.8, "width": 0.6, "kind": "helical", "newel": 0.1"#);
+    assert!(
+        reason.starts_with("A full turn climbs only") && reason.ends_with("Make the stair wider."),
+        "{reason}"
+    );
+
+    // An object not taken, and then the side to put it on.
+    let reason = refusal(r#"{"op": "dim_radius", "target": {"id": 1}, "at": [50, 20]}"#);
+    assert_eq!(
+        reason,
+        "A line has no radius to dimension: pick an arc or a circle."
+    );
+    // Said as the command began, of the selection it was given.
+    let reason = refusal(r#"{"op": "members", "groups": [{"targets": [2], "width": 5}]}"#);
+    assert_eq!(
+        reason,
+        "Only lines are made members: 1 other object left out."
+    );
+    // A second group with nothing for the command in it: its width went to
+    // a prompt for objects, and the members were made without it.
+    let reason = refusal(
+        r#"{"op": "members", "groups": [{"targets": [1], "width": 5}, {"targets": [2], "width": 8}]}"#,
+    );
+    assert_eq!(
+        reason,
+        "Only lines are made members: 1 other object left out."
+    );
+}
+
+/// #597: a command that says something and comes back to a prompt it has
+/// been at has not refused what it goes on from.
+#[test]
+fn a_command_that_speaks_and_goes_on_is_not_refused() {
+    // A second group with a circle among its lines, left out, and a width.
+    let h = run(r#"{"op": "line", "points": [[0, 0], [100, 0]]},
+        {"op": "line", "points": [[0, 50], [100, 50]]},
+        {"op": "circle", "center": [0, 90], "radius": 5},
+        {"op": "members", "groups": [{"targets": [1], "width": 5}, {"targets": [2, 3], "width": 8}]}"#);
+    assert!(
+        h.log()
+            .iter()
+            .any(|l| l == "Only lines are made members: 1 other object left out.")
+    );
+    assert_eq!(h.log().last().unwrap(), "2 members made from 2 lines.");
+    // The third plan of a brief with one or two: round past the last.
+    let h = run(
+        r#"{"op": "floor_plan", "at": [0, 0], "alternative": 3, "brief": {"terrain": {"width": 23, "depth": 37}, "rooms": [{"name": "room", "area": 9}]}}"#,
+    );
+    let said = h.log().last().unwrap().clone();
+    assert!(said.contains(" drawn: 1 rooms"), "{said}");
 }
 
 fn parameters(h: &Harness) -> Vec<String> {
@@ -1472,6 +1590,163 @@ fn a_detail_view_by_intent_is_drawn_at_its_ratio() {
     assert!(shown.unwrap().starts_with("10.00"));
 }
 
+/// A sheet at 1:1 with a view of `operations` placed as `how` says.
+fn sheet_with_a_part(how: &str, operations: &str) -> Harness {
+    let mut h = Harness::new();
+    h.enter_all(&["UNITS", "mm"]);
+    h.session
+        .run_intent(&document(&format!(
+            r#"
+        {{"op": "title_block", "paper": "A2", "scale": 1, "title": "PART", "at": [0, 0]}},
+        {{"op": "view", "id": "part", {how}, "operations": [{operations}]}}
+    "#
+        )))
+        .unwrap_or_else(|e| panic!("{operations}: {e:?}: {:?}", h.log()));
+    h
+}
+
+/// The drawing's constraints: how many are geometric, and the names and
+/// values of the dimensional ones.
+fn constraints_of(h: &Harness) -> (usize, Vec<(String, f64)>) {
+    let rows = h.session.drawing().constraints();
+    let dimensional: Vec<(String, f64)> = rows
+        .iter()
+        .filter_map(|(_, c)| Some((c.name.clone(), c.kind.value()?)))
+        .collect();
+    (rows.iter().count() - dimensional.len(), dimensional)
+}
+
+/// The box of what the view draws but its text and dimensions, its size.
+fn drawn_size(h: &Harness) -> Vec2 {
+    let drawing = h.session.drawing();
+    let (_, group) = drawing
+        .groups()
+        .iter()
+        .find(|(_, g)| g.name == "VIEW-part")
+        .unwrap();
+    let b = group
+        .members
+        .iter()
+        .filter_map(|id| drawing.entity(*id))
+        .filter(|e| !matches!(e, Entity::Text(_) | Entity::Dimension(_)))
+        .map(|e| e.bounds(drawing.tables()))
+        .reduce(|a, b| a.union(&b))
+        .unwrap();
+    b.max() - b.min()
+}
+
+/// #596: a view at its own scale holds any part the generators make. It is
+/// a picture of the part, so its lengths and radii are no longer held to
+/// the true ones, which refused it; what shapes the part still holds.
+#[test]
+fn a_view_at_its_own_scale_holds_every_generated_part() {
+    let free = r#""placed": "free""#;
+    for part in [
+        r#"{"op": "plate", "corner": [0, 0], "width": 40, "height": 30}"#,
+        r#"{"op": "plate", "corner": [0, 0], "width": 40, "height": 30, "fillet": 5, "hole_diameter": 4, "hole_offset": 6}"#,
+        r#"{"op": "plate", "corner": [0, 0], "width": 40, "height": 30, "chamfer": 3}"#,
+        r#"{"op": "slot", "center": [0, 0], "length": 30, "width": 10, "angle": 20}"#,
+        r#"{"op": "hole_pattern", "first": [0, 0], "diameter": 5, "rows": 2, "columns": 3, "row_spacing": 12, "column_spacing": 15}"#,
+        r#"{"op": "bolt_circle", "center": [0, 0], "pitch_diameter": 50, "count": 6, "hole_diameter": 6, "start_angle": 15}"#,
+        r#"{"op": "round_flange", "center": [0, 0], "outer_diameter": 80, "bore_diameter": 25, "pitch_diameter": 55, "count": 6, "hole_diameter": 8}"#,
+        r#"{"op": "rectangular_flange", "center": [0, 0], "width": 60, "height": 50, "bore_diameter": 20, "hole_diameter": 6, "hole_offset": 8}"#,
+    ] {
+        let at_sheet = sheet_with_a_part(free, part);
+        let (relations, sizes) = constraints_of(&at_sheet);
+        assert!(!sizes.is_empty(), "{part}");
+        for (scale, k) in [("2:1", 2.0), ("1:2", 0.5)] {
+            let scaled = sheet_with_a_part(&format!(r#"{free}, "scale": "{scale}""#), part);
+            let (kept, left) = constraints_of(&scaled);
+            assert_eq!(kept, relations, "{scale} {part}");
+            // A pattern's angle may stay: it is one at any scale.
+            assert!(
+                left.iter().all(|(name, _)| name.starts_with("ang")),
+                "{scale} {part}: {left:?}"
+            );
+            let (was, is) = (drawn_size(&at_sheet), drawn_size(&scaled));
+            assert!(
+                (is.x - k * was.x).abs() < 1e-6 && (is.y - k * was.y).abs() < 1e-6,
+                "{scale} {part}: {was:?} became {is:?}"
+            );
+        }
+    }
+}
+
+/// #596: only what the scale makes untrue is taken out — of the view that
+/// is scaled. An angle holds at any scale, and its dimension line goes with
+/// it; the lengths of a view at the sheet's scale stay, said or not.
+#[test]
+fn a_scaled_view_keeps_its_angles_and_other_views_their_lengths() {
+    let framed = |scale: &str| {
+        let mut h = run(r#"{"op": "line", "points": [[0, 0], [40, 0]]},
+            {"op": "line", "points": [[0, 0], [30, 30]]},
+            {"op": "constrain_dimension", "measure": "angular", "of": {"id": 1, "near": [35, 0]}, "and": {"id": 2, "near": [25, 25]}, "at": [20, 8]},
+            {"op": "constrain_dimension", "measure": "aligned", "of": {"id": 1}, "at": [20, -8]},
+            {"op": "dim_linear", "from": [0, 0], "to": [40, 0], "at": [20, -20]}"#);
+        let wedge = h.ids();
+        h.session
+            .run_intent(&document(
+                r#"{"op": "title_block", "paper": "A2", "scale": 1, "title": "PART", "at": [0, 0]}"#,
+            ))
+            .unwrap();
+        h.session.select_only(&wedge);
+        h.enter_all(&["VIEWFRAME", "0,0", "part", "", "Free", scale, "No"]);
+        assert!(
+            h.log().last().unwrap().starts_with("1 view placed"),
+            "{scale}: {:?}",
+            h.log()
+        );
+        h
+    };
+    for scale in ["", "1:1"] {
+        let (_, sizes) = constraints_of(&framed(scale));
+        let names: Vec<&str> = sizes.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["ang1", "d1"], "{scale:?}");
+    }
+    let mut h = framed("2:1");
+    // One undo brings the length back with the lines it is of.
+    h.undo();
+    assert_eq!(constraints_of(&h).1.len(), 2);
+    h.redo();
+    let (_, sizes) = constraints_of(&h);
+    assert_eq!(sizes.len(), 1, "{sizes:?}");
+    assert!(sizes[0].0 == "ang1" && (sizes[0].1 - 45f64.to_radians()).abs() < 1e-9);
+    let drawing = h.session.drawing();
+    let sheet = crate::compose::sheet_of(drawing).unwrap();
+    let origin = crate::compose::views_on(drawing, &sheet.group)[0].origin;
+    let (_, angle) = drawing.constraints().iter().next().unwrap();
+    let place = angle.place.unwrap();
+    assert!(
+        place.distance_to(origin + Vec2::new(40.0, 16.0)) < 1e-6,
+        "{place:?} from {origin:?}"
+    );
+    // The dimension drawn still reads the true length.
+    let shown = drawing.entities().find_map(|(_, e)| match e {
+        Entity::Dimension(d) => d
+            .layout(drawing.tables().dim_style(d.style))
+            .text
+            .map(|text| text.content),
+        _ => None,
+    });
+    assert!(shown.unwrap().starts_with("40.00"));
+    // A part beside it, at the sheet's scale, keeps its own.
+    h.session
+        .run_intent(&document(
+            r#"{"op": "view", "id": "whole", "placed": "free", "operations": [
+                {"op": "slot", "center": [0, 0], "length": 30, "width": 10}]}"#,
+        ))
+        .unwrap_or_else(|e| panic!("{e:?}: {:?}", h.log()));
+    let (_, sizes) = constraints_of(&h);
+    assert!(
+        sizes
+            .iter()
+            .filter(|(name, _)| !name.starts_with("ang"))
+            .count()
+            >= 2,
+        "{sizes:?}"
+    );
+}
+
 /// A detail at its own scale is that scale in any unit: a 2:1 detail on
 /// a 1:3 sheet is drawn six times true size in centimetres and inches as
 /// in millimetres. It was enlarged by the drawing units to the paper
@@ -2013,6 +2288,286 @@ fn a_second_sheet_is_drawn_beside_the_first_with_views_named_as_its_own() {
         );
     }
     assert_eq!(crate::compose::view_group("TITLE-2", "plan"), "VIEW-plan$2");
+}
+
+/// A drawing holding one line, from the origin to (100, 100).
+fn holding_a_line() -> Harness {
+    Harness::with_entities([cad_document::LineEntity::new(
+        Point2::ORIGIN,
+        Point2::new(100.0, 100.0),
+    )
+    .into()])
+}
+
+/// Every object's kind and box in the model, but the first `held`: the
+/// viewport that shows a sheet on its layout is on the paper.
+fn boxes(h: &Harness, held: usize) -> Vec<(&'static str, cad_core::Aabb)> {
+    let drawing = h.session.drawing();
+    kinds(h)
+        .into_iter()
+        .zip(drawing.entities())
+        .filter(|(_, (id, _))| drawing.is_shown_in(*id, cad_document::LayoutId::MODEL))
+        .map(|(kind, (_, e))| (kind, e.bounds(drawing.tables())))
+        .skip(held)
+        .collect()
+}
+
+/// #602: a sheet drawn beside what the drawing held takes with it what the
+/// document draws on it outside its views. In an empty drawing and in one
+/// that is not, the same document differs by a translation only.
+#[test]
+fn a_sheet_drawn_aside_takes_what_is_drawn_on_it_along() {
+    let sheet = r#"{"op": "title_block", "paper": "A3", "scale": 1, "title": "P", "number": "7", "at": [0, 0]}"#;
+    for on_it in [
+        r#"{"op": "rectangle", "corner": [50, 120], "opposite": [150, 220]},
+           {"op": "text", "at": [50, 230], "height": 5, "text": "PLATE"}"#,
+        // What acts on what was made: about a point, and by a displacement.
+        r#"{"op": "rectangle", "corner": [50, 120], "opposite": [70, 140]},
+           {"op": "hatch", "inside": [60, 130], "pattern": "ANSI31"},
+           {"op": "circle", "center": [100, 100], "radius": 10},
+           {"op": "rotate", "targets": "selection", "base": [120, 100], "angle": 90},
+           {"op": "rectangle", "corner": [200, 200], "opposite": [220, 210]},
+           {"op": "move", "targets": "selection", "displacement": [5, 10]},
+           {"op": "circle", "center": [170, 150], "radius": 5},
+           {"op": "polar_array", "targets": "selection", "center": [150, 150], "count": 4}"#,
+        r#"{"op": "walls", "walls": [{"from": [50, 60], "to": [150, 60], "thickness": 6}], "openings": []},
+           {"op": "dim_chain", "points": [[50, 60], [90, 60], [150, 60]], "side": "below"}"#,
+        // A place left out is the origin, which is the sheet's too.
+        r#"{"op": "part_views", "part": {"profile": [[0, 0], [40, 0], [40, 30], [0, 30]], "depth": 20}}"#,
+        // Views, one a section whose cut is in its parent's coordinates,
+        // and what is drawn after them.
+        r#"{"op": "view", "id": "front", "placed": "principal", "operations": [
+               {"op": "rectangle", "corner": [0, 0], "opposite": [60, 40]}]},
+           {"op": "view", "id": "aa", "placed": "section", "cut": {"of": "front", "from": [30, -5], "to": [30, 45], "toward": [40, 20]}, "operations": [
+               {"op": "rectangle", "corner": [0, 0], "opposite": [20, 40]}]},
+           {"op": "circle", "center": [300, 100], "radius": 10}"#,
+    ] {
+        // The sheet first or last: the document is one.
+        for operations in [format!("{sheet}, {on_it}"), format!("{on_it}, {sheet}")] {
+            let mut beside = holding_a_line();
+            let ran = beside.session.run_intent(&document(&operations));
+            let ran = match (ran, operations.starts_with(sheet)) {
+                (Ok(ran), _) => ran,
+                // Views are placed on a sheet already there.
+                (Err(_), false) if on_it.contains("view") => continue,
+                (Err(e), _) => panic!("{e:?}: {operations}"),
+            };
+            let moved = |ran: &crate::intent::Ran| {
+                ran.log.iter().any(|l| {
+                    l == "The sheet is drawn to the right of what the drawing held, clear of it."
+                })
+            };
+            assert_eq!(ran.iter().filter(|r| moved(r)).count(), 1, "{ran:?}");
+            let alone = run(&operations);
+            let (now, then) = (boxes(&beside, 1), boxes(&alone, 0));
+            assert_eq!(now.len(), then.len(), "{operations}");
+            // The line's right end, and 50 mm of paper.
+            let by = Vec2::new(150.0, 0.0);
+            for ((kind, now), (was, then)) in now.iter().zip(&then) {
+                assert_eq!(kind, was);
+                assert!(
+                    now.min().distance_to(then.min() + by) < 1e-6
+                        && now.max().distance_to(then.max() + by) < 1e-6,
+                    "{kind}: {now:?}, and {then:?} alone: {operations}"
+                );
+            }
+        }
+    }
+}
+
+/// #602: what a document does to an object the drawing held, or to what it
+/// made of one, is in the drawing's coordinates, where that object is: a
+/// sheet moved aside does not take it along.
+#[test]
+fn a_sheet_drawn_aside_leaves_what_is_about_the_drawing_where_it_is() {
+    let edits = r#"
+        {"op": "rotate", "targets": [1], "base": [100, 0], "angle": 90},
+        {"op": "copy", "targets": [1], "displacement": [0, 200]},
+        {"op": "mirror", "targets": "selection", "axis": [[0, 0], [0, 10]]}
+    "#;
+    let mut alone = holding_a_line();
+    alone.session.run_intent(&document(edits)).unwrap();
+    let mut with_sheet = holding_a_line();
+    with_sheet
+        .session
+        .run_intent(&document(&format!(
+            r#"{edits}, {{"op": "title_block", "paper": "A3", "title": "P", "at": [0, 0]}},
+               {{"op": "circle", "center": [100, 100], "radius": 10}}"#
+        )))
+        .unwrap();
+    let edited = boxes(&alone, 0);
+    assert_eq!(boxes(&with_sheet, 0)[..edited.len()], edited[..]);
+    // And the circle is on the sheet.
+    let (kind, circle) = boxes(&with_sheet, 0).pop().unwrap();
+    assert_eq!(kind, "circle");
+    assert!((circle.min().x - 240.0).abs() < 1e-9, "{circle:?}");
+}
+
+/// #602: a section cuts a plan drawn before where the plan is, and goes on
+/// the sheet where the document puts it, as an elevation of it does.
+#[test]
+fn a_section_of_a_plan_drawn_before_goes_on_the_sheet_drawn_aside() {
+    let brief = r#"{"terrain": {"width": 15, "depth": 20}, "rooms": [{"name": "living", "area": 24, "entrance": true}, {"name": "kitchen", "area": 10}], "windows": 1.2}"#;
+    let mut h = Harness::new();
+    h.enter_all(&["UNITS", "M"]);
+    h.session
+        .run_intent(&document(&format!(
+            r#"{{"op": "floor_plan", "brief": {brief}}}"#
+        )))
+        .unwrap();
+    let views = |at: &str| {
+        document(&format!(
+            r#"{at}
+               {{"op": "elevation", "plan": "PLAN-1", "side": "front", "at": [20, 15]}},
+               {{"op": "building_section", "plan": "PLAN-1", "from": [7, 0], "to": [7, 20], "at": [20, 5]}}"#
+        ))
+    };
+    let of = |h: &Harness, name: &str| {
+        let drawing = h.session.drawing();
+        let (_, group) = drawing
+            .groups()
+            .iter()
+            .find(|(_, g)| g.name == name)
+            .unwrap_or_else(|| panic!("no {name}: {:?}", h.log()));
+        group
+            .members
+            .iter()
+            .map(|id| drawing.entity(*id).unwrap().bounds(drawing.tables()))
+            .reduce(|a, b| a.union(&b))
+            .unwrap()
+    };
+    let mut alone = Harness::with_drawing(h.session.drawing().clone());
+    alone.session.run_intent(&views("")).unwrap();
+    let held = h.session.drawing().extents().unwrap().max().x;
+    h.session
+        .run_intent(&views(
+            r#"{"op": "title_block", "paper": "A3", "scale": 100, "title": "P", "at": [0, 0]},"#,
+        ))
+        .unwrap_or_else(|e| panic!("{e:?}: {:?}", h.log()));
+    // Past the plan, and 50 mm of paper at 1:100.
+    let by = held + 5.0;
+    assert!((of(&h, "TITLE-1").min().x - by).abs() < 1e-6);
+    let drawn = |h: &Harness, layer: &str| {
+        let drawing = h.session.drawing();
+        let layer = drawing.layers().find(layer).unwrap();
+        drawing
+            .entities()
+            .filter(|(id, _)| drawing.properties(*id).unwrap().layer == layer)
+            .map(|(_, e)| e.bounds(drawing.tables()))
+            .reduce(|a, b| a.union(&b))
+            .unwrap()
+    };
+    for layer in ["ELEV-WALL", "SECT-CUT"] {
+        let (now, then) = (drawn(&h, layer), drawn(&alone, layer));
+        assert!((now.min().x - then.min().x - by).abs() < 1e-6, "{layer}");
+        assert!((now.min().y - then.min().y).abs() < 1e-6, "{layer}");
+    }
+    // The cut is marked on the plan, where it was.
+    assert_eq!(drawn(&h, "SECT-MARK"), drawn(&alone, "SECT-MARK"));
+}
+
+/// #602: what is given by points alone is about what they are on: a region
+/// or ends the drawing held, where the document draws none of its own.
+#[test]
+fn what_is_attached_by_points_to_what_the_drawing_held_stays_on_it() {
+    let sheet = r#"{"op": "title_block", "paper": "A3", "title": "P", "at": [0, 0]}"#;
+    let holding = || {
+        run(
+            r#"{"op": "rectangle", "corner": [0, 0], "opposite": [100, 100]},
+               {"op": "line", "points": [[0, 120], [100, 120]]}"#,
+        )
+    };
+    let held = holding().entities().len();
+    for (what, made) in [
+        (
+            r#"{"op": "hatch", "inside": [50, 50], "pattern": "ANSI31"}"#,
+            1,
+        ),
+        (
+            r#"{"op": "dim_linear", "from": [0, 0], "to": [100, 0], "at": [50, -10]}"#,
+            1,
+        ),
+        (
+            r#"{"op": "dim_aligned", "from": [0, 0], "to": [100, 100], "at": [40, 60]}"#,
+            1,
+        ),
+        (
+            r#"{"op": "dim_angular", "vertex": [0, 0], "first": [100, 0], "second": [0, 100], "at": [20, 20]}"#,
+            1,
+        ),
+        // Along two sides of it, the middle of one.
+        (
+            r#"{"op": "dim_chain", "points": [[0, 0], [50, 0], [100, 0]], "side": "below"}"#,
+            2,
+        ),
+        (
+            r#"{"op": "constrain_dimension", "measure": "horizontal", "points": [[0, 120], [100, 120]], "at": [50, 130]}"#,
+            0,
+        ),
+    ] {
+        let mut alone = holding();
+        alone.session.run_intent(&document(what)).unwrap();
+        for operations in [format!("{sheet}, {what}"), format!("{what}, {sheet}")] {
+            let mut h = holding();
+            h.session
+                .run_intent(&document(&operations))
+                .unwrap_or_else(|e| panic!("{e:?}: {operations}: {:?}", h.log()));
+            let now = h.entities();
+            let there = alone.entities();
+            assert_eq!(there.len(), held + made, "{what}");
+            for entity in &there[held..] {
+                assert!(
+                    now.contains(entity),
+                    "{operations}: {entity:?} is not there"
+                );
+            }
+            assert_eq!(
+                h.session.drawing().constraints().len(),
+                alone.session.drawing().constraints().len()
+            );
+        }
+        // The same over the document's own at the same place is the
+        // document's, and goes with it.
+        let own = format!(
+            r#"{sheet}, {{"op": "rectangle", "corner": [0, 0], "opposite": [100, 100]}},
+               {{"op": "line", "points": [[0, 120], [100, 120]]}}, {what}"#
+        );
+        let mut h = holding();
+        h.session.run_intent(&document(&own)).unwrap();
+        for entity in &alone.entities()[held..] {
+            assert!(!h.entities().contains(entity), "{own}");
+        }
+    }
+    // Copies of what the document drew, inside what the drawing held.
+    let desk = r#"{"op": "rectangle", "corner": [20, 20], "opposite": [30, 30]},
+                  {"op": "grid_array", "targets": "selection", "inside": [25, 25], "column_spacing": 30}"#;
+    let mut h = holding();
+    let ran = h
+        .session
+        .run_intent(&document(&format!("{desk}, {sheet}")))
+        .unwrap_or_else(|e| panic!("{e:?}: {:?}", h.log()));
+    assert!(!ran[1].made.is_empty());
+}
+
+/// #602: the sheets of one document lie to each other as it says, whichever
+/// of them would have been drawn on what was there.
+#[test]
+fn the_sheets_of_a_document_are_moved_together() {
+    let sheets = r#"
+        {"op": "title_block", "paper": "A4", "title": "One", "at": [0, 0]},
+        {"op": "title_block", "paper": "A4", "title": "Two", "at": [-400, 0]}
+    "#;
+    let mut beside = holding_a_line();
+    beside.session.run_intent(&document(sheets)).unwrap();
+    let alone = run(sheets);
+    let by = Vec2::new(550.0, 0.0);
+    for ((_, now), (_, then)) in boxes(&beside, 1).iter().zip(&boxes(&alone, 0)) {
+        assert!(
+            now.min().distance_to(then.min() + by) < 1e-6,
+            "{now:?} {then:?}"
+        );
+        assert!(now.min().x > 100.0, "{now:?} is on what was there");
+    }
 }
 
 /// One stair in every view (#358): the house's plans and sections drew

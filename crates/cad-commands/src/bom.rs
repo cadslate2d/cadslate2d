@@ -5,7 +5,9 @@
 //! have.
 
 use cad_core::{Point2, Vec2};
-use cad_document::{CircleEntity, Entity, Justification, LineEntity, PolylineEntity, TextEntity};
+use cad_document::{
+    CircleEntity, Drawing, Entity, Group, Justification, LineEntity, PolylineEntity, TextEntity,
+};
 use serde_json::{Value, json};
 
 /// The layer the table is drawn on.
@@ -20,6 +22,22 @@ const TEXT: f64 = 3.5;
 const MARGIN: f64 = 2.0;
 /// A balloon's radius and its number's height, in paper millimetres.
 pub const BALLOON: f64 = 5.0;
+
+/// The balloons of `sheet`, each the part it names and its group: another
+/// sheet's in the drawing are not among them (#598).
+pub fn balloons_on<'a>(
+    drawing: &'a Drawing,
+    sheet: &'a str,
+) -> impl Iterator<Item = (u32, &'a Group)> {
+    drawing.groups().iter().filter_map(move |(_, group)| {
+        if !group.name.starts_with(BALLOON_GROUP) {
+            return None;
+        }
+        let record: Value = serde_json::from_str(&group.description).ok()?;
+        let part = u32::try_from(record["part"].as_u64()?).ok()?;
+        (record["sheet"].as_str() == Some(sheet)).then_some((part, group))
+    })
+}
 
 /// One part of the bill of materials.
 #[derive(Clone, Debug, PartialEq)]
@@ -183,6 +201,28 @@ pub fn balloon(number: u32, on: Point2, at: Point2, unit: f64) -> Vec<Entity> {
         .into(),
     );
     out
+}
+
+/// The circles of the balloons in the drawing, each where it is now: moved
+/// with its sheet's views (CENTERVIEWS) or by hand, it is not where it was
+/// put (#599). A balloon's circle is the largest of its group; the other is
+/// the dot on the part.
+pub fn balloon_circles(drawing: &cad_document::Drawing) -> Vec<CircleEntity> {
+    drawing
+        .groups()
+        .iter()
+        .filter(|(_, group)| group.name.starts_with(BALLOON_GROUP))
+        .filter_map(|(_, group)| {
+            group
+                .members
+                .iter()
+                .filter_map(|id| match drawing.entity(*id) {
+                    Some(Entity::Circle(circle)) => Some(*circle),
+                    _ => None,
+                })
+                .max_by(|a, b| a.radius.total_cmp(&b.radius))
+        })
+        .collect()
 }
 
 #[cfg(test)]

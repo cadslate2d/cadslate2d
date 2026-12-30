@@ -28,7 +28,7 @@ fn answers(steps: &[Step]) -> Vec<String> {
             }
             Step::Answer { answer, when } => {
                 let text = match answer {
-                    Answer::Point(p) => format!("{},{}", p.x, p.y),
+                    Answer::Point(p) | Answer::OnPlan(p) => format!("{},{}", p.x, p.y),
                     Answer::Length(v) | Answer::Number(v) | Answer::Angle(v) => v.to_string(),
                     Answer::Keyword(k) => (*k).to_string(),
                     Answer::Text(t) => t.clone(),
@@ -208,7 +208,7 @@ fn a_document_is_read_and_each_operation_compiles_to_its_command_and_answers() {
                 r#"{"steps":[[40.0,30.0],[20.0,10.0]],"bore":8.0,"units":"mm"}"#,
                 "Third",
                 "Yes",
-                "",
+                "0,0",
             ],
         ),
         (
