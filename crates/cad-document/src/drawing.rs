@@ -1,8 +1,10 @@
 //! The drawing: the authoritative CAD state.
 
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
+mod constraint_index;
 mod merge;
 mod settle;
 use std::fmt;
@@ -10,6 +12,7 @@ use std::sync::Arc;
 
 use cad_core::{Aabb, EntityId, LengthUnit, Point2, Vec2};
 
+use self::constraint_index::ConstraintIndex;
 use crate::block::{Block, BlockId, BlockTable, initial_blocks};
 use crate::constraint::{
     Constraint, ConstraintError, ConstraintId, ConstraintTable, Kind, Part, Reference, Shape,
@@ -1769,8 +1772,10 @@ impl Drawing {
         TransactionBuilder {
             drawing: self,
             changes: Vec::new(),
-            touched: HashSet::new(),
+            touched: HashMap::new(),
             others: Vec::new(),
+            constraint_changes: HashMap::new(),
+            constraint_index: OnceCell::new(),
             space: LayoutId::MODEL,
             held: BTreeSet::new(),
             restated: BTreeSet::new(),
@@ -2069,12 +2074,18 @@ impl Drawing {
 pub struct TransactionBuilder<'d> {
     drawing: &'d mut Drawing,
     changes: Vec<Change>,
-    /// The entities `changes` already touch, so that a transaction over
-    /// many entities checks each in constant time rather than by scanning.
-    touched: HashSet<EntityId>,
+    /// The entities `changes` already touch, and where in it the last
+    /// change of each is, so that a transaction over many entities checks
+    /// and reads each in constant time rather than by scanning.
+    touched: HashMap<EntityId, usize>,
     /// Where in `changes` the table and settings changes are: the few a
     /// transaction over many entities has to look at for each of them.
     others: Vec<usize>,
+    /// Where in `changes` the last change of each constraint is.
+    constraint_changes: HashMap<ConstraintId, usize>,
+    /// The constraints as they will be, by entity and by name: made when
+    /// first asked, and kept as they change.
+    constraint_index: OnceCell<ConstraintIndex>,
     /// The space new entities go into (#191): the model, unless the
     /// transaction was made [`in_space`](Self::in_space).
     space: LayoutId,
@@ -2234,14 +2245,13 @@ impl TransactionBuilder<'_> {
         let after = before.in_space(space);
         // A constraint relates entities of one space (ADR-0038): one that
         // relates this entity to another left behind goes.
-        for (constraint_id, constraint) in self.constraints_now() {
-            let parted = constraint.refers_to(id)
-                && constraint.references.iter().any(|r| {
-                    r.entity != id
-                        && self
-                            .record_now(r.entity)
-                            .is_some_and(|record| record.space != space)
-                });
+        for (constraint_id, constraint) in self.constraints_on(id) {
+            let parted = constraint.references.iter().any(|r| {
+                r.entity != id
+                    && self
+                        .record_now(r.entity)
+                        .is_some_and(|record| record.space != space)
+            });
             if parted {
                 self.push_other(Change::Constraint(TableChange::Remove {
                     id: constraint_id,
@@ -2353,7 +2363,7 @@ impl TransactionBuilder<'_> {
             Change::Entity(EntityChange::Replace { after, .. }) => after.space == id,
             _ => false,
         });
-        if pending || on_it.iter().any(|entity| self.touched.contains(entity)) {
+        if pending || on_it.iter().any(|entity| self.touched.contains_key(entity)) {
             return Err(TransactionError::LayoutInUse(id));
         }
         for entity in on_it {
@@ -2380,13 +2390,11 @@ impl TransactionBuilder<'_> {
     pub fn remove(&mut self, id: EntityId) -> Result<(), TransactionError> {
         let record = self.existing(id)?;
         self.push(EntityChange::Remove { id, record });
-        for (constraint_id, constraint) in self.constraints_now() {
-            if constraint.refers_to(id) {
-                self.push_other(Change::Constraint(TableChange::Remove {
-                    id: constraint_id,
-                    row: constraint,
-                }));
-            }
+        for (constraint_id, constraint) in self.constraints_on(id) {
+            self.push_other(Change::Constraint(TableChange::Remove {
+                id: constraint_id,
+                row: constraint,
+            }));
         }
         for (group_id, group) in self.groups_now() {
             if group.contains(id) {
@@ -2872,10 +2880,7 @@ impl TransactionBuilder<'_> {
         // A constraint the new geometry no longer fits — a vertex taken
         // away, a circle become a line under a concentric — goes
         // (ADR-0038).
-        for (constraint_id, constraint) in self.constraints_now() {
-            if !constraint.refers_to(id) {
-                continue;
-            }
+        for (constraint_id, constraint) in self.constraints_on(id) {
             let lost = constraint
                 .check(|r| {
                     if r.entity == id {
@@ -4132,6 +4137,13 @@ impl TransactionBuilder<'_> {
             };
         }
         self.drawing.commits += 1;
+        debug_assert!(
+            self.constraint_index.get().is_none_or(|index| {
+                let rows = self.constraints_now();
+                *index == ConstraintIndex::of(rows.iter().map(|(id, row)| (*id, row)))
+            }),
+            "the index of the constraints is of the rows as they are"
+        );
         // A change whose after is its before changes nothing — a setting
         // set to what it is, a layer switched off that is off — and a
         // transaction of nothing else is no transaction: no history entry,
@@ -4205,7 +4217,7 @@ impl TransactionBuilder<'_> {
             }
         }
         for id in self.drawing.dependents_through(&blocks, changed) {
-            if !self.touched.contains(&id)
+            if !self.touched.contains_key(&id)
                 && let Some(entity) = self.drawing.entity(id)
             {
                 entity.check_writable(tables)?;
@@ -4221,13 +4233,20 @@ impl TransactionBuilder<'_> {
     }
 
     fn push(&mut self, change: EntityChange) {
-        self.touched.insert(change.id());
+        self.touched.insert(change.id(), self.changes.len());
         self.changes.push(Change::Entity(change));
     }
 
     /// Records a table or settings change.
     fn push_other(&mut self, change: Change) {
         debug_assert!(!matches!(change, Change::Entity(_)));
+        if let Change::Constraint(change) = &change {
+            self.constraint_changes
+                .insert(change.id(), self.changes.len());
+            if let Some(index) = self.constraint_index.get_mut() {
+                index.apply(change);
+            }
+        }
         self.others.push(self.changes.len());
         self.changes.push(change);
     }
@@ -4238,7 +4257,7 @@ impl TransactionBuilder<'_> {
     }
 
     fn existing(&self, id: EntityId) -> Result<EntityRecord, TransactionError> {
-        if self.touched.contains(&id) {
+        if self.touched.contains_key(&id) {
             return Err(TransactionError::AlreadyChanged(id));
         }
         self.drawing
@@ -4378,15 +4397,14 @@ impl TransactionBuilder<'_> {
 
     /// The constraint `id` as it will be once this transaction commits.
     fn constraint_now(&self, id: ConstraintId) -> Option<&Constraint> {
-        let change = self.others().rev().find_map(|change| match change {
-            Change::Constraint(change) if change.id() == id => Some(change),
+        let Some(&last) = self.constraint_changes.get(&id) else {
+            return self.drawing.constraints.get(id);
+        };
+        match &self.changes[last] {
+            Change::Constraint(
+                TableChange::Insert { row, .. } | TableChange::Replace { after: row, .. },
+            ) => Some(row),
             _ => None,
-        });
-        match change {
-            Some(TableChange::Remove { .. }) => None,
-            Some(TableChange::Insert { row, .. }) => Some(row),
-            Some(TableChange::Replace { after, .. }) => Some(after),
-            None => self.drawing.constraints.get(id),
         }
     }
 
@@ -4394,30 +4412,40 @@ impl TransactionBuilder<'_> {
     fn constraints_now(&self) -> Vec<(ConstraintId, Constraint)> {
         let mut ids: BTreeSet<ConstraintId> =
             self.drawing.constraints.iter().map(|(id, _)| id).collect();
-        ids.extend(self.others().filter_map(|change| match change {
-            Change::Constraint(change) => Some(change.id()),
-            _ => None,
-        }));
+        ids.extend(self.constraint_changes.keys());
         ids.into_iter()
+            .filter_map(|id| self.constraint_now(id).map(|c| (id, c.clone())))
+            .collect()
+    }
+
+    /// The constraints as this transaction leaves them, by entity and name.
+    fn constraint_index(&self) -> &ConstraintIndex {
+        self.constraint_index.get_or_init(|| {
+            let rows = self.constraints_now();
+            ConstraintIndex::of(rows.iter().map(|(id, row)| (*id, row)))
+        })
+    }
+
+    /// The constraints that refer to `id`, as they will be once this
+    /// transaction commits, in ID order.
+    fn constraints_on(&self, id: EntityId) -> Vec<(ConstraintId, Constraint)> {
+        self.constraint_index()
+            .on(id)
             .filter_map(|id| self.constraint_now(id).map(|c| (id, c.clone())))
             .collect()
     }
 
     /// The record of `id` as it will be once this transaction commits.
     fn record_now(&self, id: EntityId) -> Option<EntityRecord> {
-        if !self.touched.contains(&id) {
+        let Some(&last) = self.touched.get(&id) else {
             return self.drawing.entities.record(id).cloned();
-        }
-        self.changes.iter().rev().find_map(|change| match change {
-            Change::Entity(EntityChange::Insert { id: at, record })
-            | Change::Entity(EntityChange::Replace {
-                id: at,
-                after: record,
-                ..
-            }) if *at == id => Some(Some(record.clone())),
-            Change::Entity(EntityChange::Remove { id: at, .. }) if *at == id => Some(None),
+        };
+        match &self.changes[last] {
+            Change::Entity(
+                EntityChange::Insert { record, .. } | EntityChange::Replace { after: record, .. },
+            ) => Some(record.clone()),
             _ => None,
-        })?
+        }
     }
 
     /// Refuses a constraint that cannot be a row: parts its entities do not
@@ -4449,10 +4477,8 @@ impl TransactionBuilder<'_> {
             .check(shape)
             .map_err(TransactionError::BadConstraint)?;
         if constraint.kind.is_dimensional() {
-            let taken = self.constraints_now().into_iter().find(|(id, other)| {
-                Some(*id) != except && same_name(&other.name, &constraint.name)
-            });
-            if let Some((id, _)) = taken {
+            let mut named = self.constraint_index().named(&constraint.name);
+            if let Some(id) = named.find(|id| Some(*id) != except) {
                 return Err(TransactionError::DuplicateConstraintName(id));
             }
         }
@@ -4692,7 +4718,7 @@ impl TransactionBuilder<'_> {
         for member in members {
             // What this transaction touched is looked up in it; the rest
             // in the drawing.
-            let there = if self.touched.contains(member) {
+            let there = if self.touched.contains_key(member) {
                 !removed.contains(member)
             } else {
                 self.drawing.entities.record(*member).is_some()
@@ -6337,6 +6363,62 @@ mod tests {
         tx.commit();
         assert_eq!(drawing.constraints().get(joined), None);
         assert!(drawing.constraints().get(measured).is_some());
+    }
+
+    /// #622: the names free in a transaction are those its rows leave free
+    /// as they are at that moment: one added takes its name, one renamed
+    /// gives its old one back, and one that goes, by itself or with its
+    /// entity, gives its own.
+    #[test]
+    fn free_constraint_names_follow_the_transaction() {
+        use crate::constraint::{Axis, Kind, Part, Reference};
+        let mut drawing = Drawing::new();
+        let (a, b) = (
+            create(&mut drawing, line(0.0, 0.0, 100.0, 0.0)),
+            create(&mut drawing, line(0.0, 50.0, 100.0, 50.0)),
+        );
+        let named = |name: &str, on: EntityId, axis, value| {
+            Constraint::dimensional(
+                name,
+                Kind::Distance { axis, value },
+                vec![
+                    Reference::new(on, Part::Start),
+                    Reference::new(on, Part::End),
+                ],
+            )
+        };
+        let mut tx = drawing.transaction();
+        assert_eq!(tx.free_constraint_name("d"), "d1");
+        let first = tx
+            .add_constraint(named("D1", a, Axis::Horizontal, 100.0))
+            .unwrap();
+        tx.add_constraint(named("d3", b, Axis::Horizontal, 100.0))
+            .unwrap();
+        let free: Vec<String> = tx.free_constraint_names("d").take(3).collect();
+        assert_eq!(free, ["d2", "d4", "d5"]);
+        assert_eq!(tx.free_constraint_name("dia"), "dia1");
+        tx.commit();
+
+        // The drawing's own rows, renamed and removed.
+        let mut tx = drawing.transaction();
+        assert_eq!(tx.free_constraint_name("d"), "d2");
+        tx.replace_constraint(first, named("width", a, Axis::Horizontal, 100.0))
+            .unwrap();
+        assert_eq!(tx.free_constraint_name("d"), "d1");
+        assert_eq!(
+            tx.add_constraint(named("WIDTH", b, Axis::Vertical, 0.0)),
+            Err(TransactionError::DuplicateConstraintName(first))
+        );
+        tx.remove_constraint(first).unwrap();
+        tx.add_constraint(named("Width", b, Axis::Vertical, 0.0))
+            .unwrap();
+        tx.remove(b).unwrap();
+        let free: Vec<String> = tx.free_constraint_names("d").take(3).collect();
+        assert_eq!(free, ["d1", "d2", "d3"]);
+        tx.add_constraint(named("width", a, Axis::Horizontal, 100.0))
+            .unwrap();
+        tx.commit();
+        assert_eq!(drawing.constraints().len(), 1);
     }
 
     /// Dimensional constraints' names that differ only by case are one name,

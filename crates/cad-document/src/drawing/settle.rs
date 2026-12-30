@@ -14,7 +14,7 @@
 //! radius, and two ends kept on its circle, a polyline its vertices, a
 //! point its position.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use cad_core::{EntityId, Point2};
 use cad_geometry::constraint::{
@@ -426,31 +426,32 @@ impl<'a> Prospect<'a> {
 
     /// The constraints `entities` reach, and their entities.
     fn reach(&self, mut entities: BTreeSet<EntityId>) -> Reach {
-        let mut taken: BTreeSet<ConstraintId> = BTreeSet::new();
-        loop {
-            let mut grew = false;
-            for (id, constraint) in &self.constraints {
-                if !taken.contains(id)
-                    && constraint
-                        .references
-                        .iter()
-                        .any(|r| entities.contains(&r.entity))
-                {
-                    taken.insert(*id);
-                    for r in &constraint.references {
-                        grew |= entities.insert(r.entity);
+        // From each entity to the constraints on it, and from those to the
+        // entities they relate, each looked at once: a chain of holes is as
+        // long as it has holes.
+        let mut on: HashMap<EntityId, Vec<usize>> = HashMap::new();
+        for (i, (_, constraint)) in self.constraints.iter().enumerate() {
+            for r in &constraint.references {
+                on.entry(r.entity).or_default().push(i);
+            }
+        }
+        let mut taken: BTreeSet<usize> = BTreeSet::new();
+        let mut from: Vec<EntityId> = entities.iter().copied().collect();
+        while let Some(entity) = from.pop() {
+            for &i in on.get(&entity).into_iter().flatten() {
+                if taken.insert(i) {
+                    for r in &self.constraints[i].1.references {
+                        if entities.insert(r.entity) {
+                            from.push(r.entity);
+                        }
                     }
                 }
             }
-            if !grew {
-                break;
-            }
         }
-        let constraints = self
-            .constraints
-            .iter()
-            .filter(|(id, _)| taken.contains(id))
-            .cloned()
+        // In the table's order.
+        let constraints = taken
+            .into_iter()
+            .map(|i| self.constraints[i].clone())
             .collect();
         (entities, constraints)
     }
@@ -721,7 +722,7 @@ impl TransactionBuilder<'_> {
     fn prospect(&self) -> Prospect<'_> {
         let entities = self
             .touched
-            .iter()
+            .keys()
             .map(|&id| {
                 (
                     id,
@@ -767,15 +768,18 @@ impl TransactionBuilder<'_> {
     /// The first `prefix` and number no constraint is called, counting
     /// those this transaction adds: `d3`, `dia1`.
     pub fn free_constraint_name(&self, prefix: &str) -> String {
-        let taken: Vec<String> = self
-            .constraints_now()
-            .into_iter()
-            .map(|(_, c)| c.name.to_lowercase())
-            .collect();
-        (1..)
-            .map(|n| format!("{prefix}{n}"))
-            .find(|name| !taken.contains(&name.to_lowercase()))
+        self.free_constraint_names(prefix)
+            .next()
             .expect("a free name")
+    }
+
+    /// Every `prefix` and number no constraint is called, from the first:
+    /// as many as a part with many dimensions takes, each looked for once.
+    pub fn free_constraint_names(&self, prefix: &str) -> impl Iterator<Item = String> {
+        let index = self.constraint_index();
+        (1..)
+            .map(move |n| format!("{prefix}{n}"))
+            .filter(|name| index.named(name).next().is_none())
     }
 
     /// Holds every unknown of `id` when the transaction settles: a
@@ -797,7 +801,7 @@ impl TransactionBuilder<'_> {
         // changed or made, and constraints it added or gave a new value.
         let mut triggers: BTreeSet<EntityId> = BTreeSet::new();
         let mut moved: BTreeSet<EntityId> = BTreeSet::new();
-        for &id in &self.touched {
+        for &id in self.touched.keys() {
             let before = self.drawing.entities.record(id);
             let after = self.record_now(id);
             match (before, after) {
@@ -867,7 +871,7 @@ impl TransactionBuilder<'_> {
                 || !now
                     .references
                     .iter()
-                    .any(|r| self.touched.contains(&r.entity))
+                    .any(|r| self.touched.contains_key(&r.entity))
             {
                 continue;
             }
@@ -896,20 +900,12 @@ impl TransactionBuilder<'_> {
     /// Puts `entity` as `id`'s geometry: into this transaction's change of
     /// it, or as a new replacement.
     fn settle_entity(&mut self, id: EntityId, entity: Entity) {
-        if self.touched.contains(&id) {
-            for change in self.changes.iter_mut().rev() {
-                match change {
-                    Change::Entity(EntityChange::Insert { id: at, record })
-                    | Change::Entity(EntityChange::Replace {
-                        id: at,
-                        after: record,
-                        ..
-                    }) if *at == id => {
-                        *record = record.with_entity(entity);
-                        return;
-                    }
-                    _ => {}
-                }
+        if let Some(&last) = self.touched.get(&id) {
+            if let Change::Entity(
+                EntityChange::Insert { record, .. } | EntityChange::Replace { after: record, .. },
+            ) = &mut self.changes[last]
+            {
+                *record = record.with_entity(entity);
             }
         } else if let Some(before) = self.drawing.entities.record(id).cloned() {
             let after = before.with_entity(entity);
