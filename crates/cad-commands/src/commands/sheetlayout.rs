@@ -12,7 +12,7 @@ use cad_core::{Point2, Vec2};
 use cad_document::{Entity, Layer, Layout, Properties, ViewportEntity};
 use cad_input::{ExpectedInput, InputKind};
 
-use crate::compose::sheet_of;
+use crate::compose::{sheet_of, sheet_scale};
 use crate::settings::Paper;
 use crate::{Command, CommandContext, CommandInput, Prompt, Step};
 
@@ -51,13 +51,8 @@ fn make(ctx: &mut CommandContext<'_>) -> Result<String, String> {
     let per_mm = sheet.frame.units_per_mm;
     // The N of the title block's 1:N, real to paper, which is what is said
     // of the sheet. `per_mm` is that in drawing units: the same number only
-    // in a drawing in millimetres (#603). It is the record's own, for a
-    // sheet drawn before its unit was recorded knows no other.
-    let real = record["scale"]
-        .as_str()
-        .and_then(|said| said.strip_prefix("1:")?.parse::<f64>().ok())
-        .filter(|n| *n > 0.0)
-        .unwrap_or_else(|| sheet.frame.scale());
+    // in a drawing in millimetres (#603).
+    let real = sheet_scale(ctx.drawing, &sheet);
     let (w, h) = crate::titleblock::sheet(paper, landscape);
     // Named after the drawing's number, or which sheet it is.
     let number = record["number"].as_str().unwrap_or("").trim().to_owned();

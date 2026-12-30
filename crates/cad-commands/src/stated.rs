@@ -422,6 +422,25 @@ fn close(a: f64, b: f64) -> bool {
     (a / b - 1.0).abs() < 1e-9
 }
 
+/// The ratio `text` is, paper to real, when it is meant to be nothing else:
+/// `1:48`, `2:1`, any at all, and not a common one alone as in prose (#606).
+/// A scale among other words, `scale 1:50`, is read as [`stated`] reads it.
+pub fn ratio(text: &str) -> Option<f64> {
+    let number = |text: &str| {
+        let digits: Vec<char> = text.trim().chars().collect();
+        let written = digits.first().is_some_and(char::is_ascii_digit)
+            && digits
+                .iter()
+                .all(|c| c.is_ascii_digit() || SEPARATORS.contains(c));
+        written.then(|| numeral(&digits)).flatten()
+    };
+    let whole = text.split_once(':').and_then(|(paper, real)| {
+        let ratio = number(paper)? / number(real)?;
+        (ratio.is_finite() && ratio > 0.0).then_some(ratio)
+    });
+    whole.or_else(|| stated(text).scales.first().copied())
+}
+
 /// A ratio as a drafter writes it.
 fn written(ratio: f64) -> String {
     crate::compose::ratio_text(ratio)
@@ -743,5 +762,34 @@ mod tests {
                     .to_owned()
             ]
         );
+    }
+
+    /// #606: a ratio on its own is read whatever it is.
+    #[test]
+    fn a_ratio_on_its_own_is_read_whatever_it_is() {
+        for (text, wanted) in [
+            ("1:48", Some(1.0 / 48.0)),
+            (" 1 : 12 ", Some(1.0 / 12.0)),
+            ("3:1", Some(3.0)),
+            ("1:2.500", Some(1.0 / 2500.0)),
+            ("1:2,5", Some(1.0 / 2.5)),
+            ("scale 1:50", Some(1.0 / 50.0)),
+            ("0:5", None),
+            ("1:0", None),
+            ("1:-5", None),
+            ("1:inf", None),
+            (":", None),
+            ("48", None),
+        ] {
+            assert_eq!(ratio(text), wanted, "{text}");
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn any_ratio_is_read_without_a_panic(text in "[ :0-9.,a-]{0,12}") {
+            let read = ratio(&text);
+            assert!(read.is_none_or(|r| r.is_finite() && r > 0.0), "{read:?}");
+        }
     }
 }

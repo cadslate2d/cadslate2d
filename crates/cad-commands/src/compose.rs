@@ -173,6 +173,31 @@ pub fn sheet_of(drawing: &Drawing) -> Option<Sheet> {
         })
 }
 
+/// The N of the 1:N `sheet` is drawn at, real to paper, whatever it is: 48
+/// for an architect's quarter inch to the foot. As its title block's record
+/// says it, for a sheet drawn before its unit was recorded knows no other
+/// (#603); the frame's own when the record has none, or has the same one
+/// rounded: a sheet at 3:1 is written `1:0.3333`.
+pub fn sheet_scale(drawing: &Drawing, sheet: &Sheet) -> f64 {
+    drawing
+        .groups()
+        .iter()
+        .find(|(_, group)| group.name == sheet.group)
+        .and_then(|(_, group)| serde_json::from_str::<serde_json::Value>(&group.description).ok())
+        .and_then(|record| {
+            let said = record["scale"].as_str()?.strip_prefix("1:")?;
+            said.parse::<f64>().ok()
+        })
+        .filter(|n| *n > 0.0 && (n - sheet.frame.scale()).abs() > 1e-4)
+        .unwrap_or_else(|| sheet.frame.scale())
+}
+
+/// Whether two scales are one, to a thousandth: a scale is a number someone
+/// wrote, 0.3333 for 3:1, and 1:48 is 4 % from 1:50.
+pub fn same_scale(a: f64, b: f64) -> bool {
+    (a / b - 1.0).abs() < 1e-3
+}
+
 /// How a view was placed, as its group's description keeps it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ViewRecord {
