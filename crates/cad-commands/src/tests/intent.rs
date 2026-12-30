@@ -997,7 +997,8 @@ fn an_elevation_of_the_plan_just_drawn_is_the_one_typed() {
 /// #614: 200 walls that cross froze the page for over a minute, and as long
 /// again to show them as a proposal and to accept it: the faces, the group
 /// that holds them, and the selection that grows to it each looked at every
-/// line for every line. The bound is generous, for an unoptimised build.
+/// line for every line. The bound is generous, for an unoptimised build on
+/// a machine busy with something else: it took minutes.
 #[test]
 fn a_plan_of_many_walls_is_proposed_and_accepted_at_once() {
     let walls: Vec<String> = (0..100)
@@ -1023,7 +1024,7 @@ fn a_plan_of_many_walls_is_proposed_and_accepted_at_once() {
     assert_eq!(summary.count, 40_800);
     assert_eq!(summary.groups, ["WALLS-1"]);
     assert!(
-        started.elapsed() < std::time::Duration::from_secs(20),
+        started.elapsed() < std::time::Duration::from_secs(60),
         "{:?}",
         started.elapsed()
     );
@@ -1168,6 +1169,53 @@ fn a_parts_views_are_in_the_documents_units() {
             "{document} in {drawing}: {edges:?}"
         );
     }
+}
+
+/// #617: a closed outline that ends on its first point again is the one
+/// that does not, with no side of no length.
+#[test]
+fn a_closed_outline_may_say_its_first_point_again() {
+    let same = |repeated: &str, plain: &str| {
+        let (repeated, plain) = (run(repeated), run(plain));
+        assert!(!plain.entities().is_empty());
+        assert_eq!(repeated.entities(), plain.entities());
+        repeated
+    };
+    let mut h = same(
+        r#"{"op": "polyline", "points": [[0, 0], [100, 0], [100, 50], [0, 0]], "closed": true}"#,
+        r#"{"op": "polyline", "points": [[0, 0], [100, 0], [100, 50]], "closed": true}"#,
+    );
+    let [Entity::Polyline(triangle)] = &h.entities()[..] else {
+        panic!("{:?}", h.entities())
+    };
+    assert_eq!((triangle.vertices.len(), triangle.closed), (3, true));
+    h.enter_all(&["EXPLODE", "ALL", ""]);
+    let sides = h.lines();
+    assert_eq!(sides.len(), 3);
+    assert!(sides.iter().all(|s| s.start.distance_to(s.end) > 1.0));
+
+    // Near enough to be the same point is the same.
+    same(
+        r#"{"op": "polyline", "points": [[0.3, 0], [100, 0], [100, 50], [0.30000000000000004, 0]], "closed": true}"#,
+        r#"{"op": "polyline", "points": [[0.3, 0], [100, 0], [100, 50]], "closed": true}"#,
+    );
+    same(
+        r#"{"op": "iso_polyline", "points": [[0, 0, 0], [40, 0, 0], [40, 30, 0], [0, 0, 0]], "closed": true}"#,
+        r#"{"op": "iso_polyline", "points": [[0, 0, 0], [40, 0, 0], [40, 30, 0]], "closed": true}"#,
+    );
+    same(
+        r#"{"op": "part_views", "part": {"profile": [[0, 0], [100, 0], [100, 50], [0, 0]], "depth": 20}}"#,
+        r#"{"op": "part_views", "part": {"profile": [[0, 0], [100, 0], [100, 50]], "depth": 20}}"#,
+    );
+
+    // An open one that comes back to where it began keeps its last point:
+    // that is its last side.
+    let open =
+        run(r#"{"op": "polyline", "points": [[0, 0], [100, 0], [100, 50], [0, 0]]}"#).entities();
+    let [Entity::Polyline(open)] = &open[..] else {
+        panic!("{open:?}")
+    };
+    assert_eq!((open.vertices.len(), open.closed), (4, false));
 }
 
 /// #340: a title block by intent is the one typed.

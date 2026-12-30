@@ -317,6 +317,31 @@ fn what_is_refused_says_where_and_why() {
         ))
         .is_ok()
     );
+    // A closed outline is counted by its corners: its first point again at
+    // the end is not another (#617).
+    for (operation, field) in [
+        (
+            r#"{"op": "polyline", "points": [[0, 0], [5, 5], [0, 0]], "closed": true}"#,
+            "points",
+        ),
+        (
+            r#"{"op": "iso_polyline", "points": [[0, 0, 0], [5, 0, 0], [0, 0, 0]], "closed": true}"#,
+            "points",
+        ),
+        (
+            r#"{"op": "part_views", "part": {"profile": [[0, 0], [5, 5], [0, 0]], "depth": 5}}"#,
+            "part.profile",
+        ),
+    ] {
+        invalid(
+            operation,
+            field,
+            Reason::Told(
+                "ends on its first point again, which leaves 2 corners: a closed outline needs at least 3"
+                    .into(),
+            ),
+        );
+    }
     // In a view: where among the view's own operations.
     match refused(
         r#"{"op": "view", "id": "front", "placed": "principal", "operations": [

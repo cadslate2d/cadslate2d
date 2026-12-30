@@ -117,8 +117,13 @@ pub fn parse(text: &str) -> Result<Part, String> {
         .and_then(Value::as_array)
         .ok_or("A part is a prism, with a profile and a depth, or turned, with steps.")?
         .iter()
-        .map(|q| pair(q, "profile").map(|[x, z]| Point2::new(x, z)))
+        .map(|q| pair(q, "profile"))
         .collect::<Result<Vec<_>, _>>()?;
+    // It is closed whether or not it ends on its first corner again (#617).
+    let profile = cad_intent::corners(&profile)
+        .iter()
+        .map(|&[x, z]| Point2::new(x, z))
+        .collect();
     let depth = number(value.get("depth").unwrap_or(&Value::Null), "depth")?;
     let holes = match value.get("holes") {
         None => Vec::new(),

@@ -18,6 +18,19 @@ pub(crate) fn same_point(a: Point, b: Point) -> bool {
     LinearTolerance::DEFAULT.around(&[a, b]).coincident(a, b)
 }
 
+/// The corners of a closed outline: `points` without a last one that is the
+/// first again, as an outline is often written. It is closed anyway, and
+/// the point said twice would make a side of no length (#617).
+pub fn corners(points: &[Point]) -> &[Point] {
+    let mut corners = points;
+    while let [first, .., last] = corners
+        && same_point(*first, *last)
+    {
+        corners = &corners[..corners.len() - 1];
+    }
+    corners
+}
+
 /// The bounds a document is held to.
 pub mod limits {
     /// Operations per document.
@@ -459,6 +472,22 @@ impl Check {
         Ok(())
     }
 
+    /// The points of a closed outline, which may end on its first again
+    /// ([`corners`]): three corners at least, that one not counted.
+    fn outline(&self, field: &'static str, points: &[Point]) -> Result<(), IntentError> {
+        self.points(field, points, 3)?;
+        let corners = corners(points).len();
+        if corners < 3 {
+            return Err(self.refuse(
+                field,
+                Reason::Told(format!(
+                    "ends on its first point again, which leaves {corners} corners: a closed outline needs at least 3"
+                )),
+            ));
+        }
+        Ok(())
+    }
+
     /// Points on the isometric axes: each coordinate a number, and two in
     /// a row never on the same place of the page.
     fn iso_points(
@@ -598,14 +627,25 @@ impl Check {
             }
             Operation::IsoLine { points } => self.iso_points("points", points, 2),
             Operation::IsoPolyline { points, closed } => {
-                self.iso_points("points", points, if *closed { 3 } else { 2 })
+                if *closed {
+                    self.iso_points("points", points, 3)?;
+                    // Closed on the page, where it is drawn.
+                    let mapped: Vec<Point> = points.iter().map(|p| crate::iso_point(*p)).collect();
+                    self.outline("points", &mapped)
+                } else {
+                    self.iso_points("points", points, 2)
+                }
             }
             Operation::IsoCircle { center, radius, .. } => {
                 self.iso_points("center", &[*center], 1)?;
                 self.positive("radius", *radius)
             }
             Operation::Polyline { points, closed } => {
-                self.points("points", points, if *closed { 3 } else { 2 })
+                if *closed {
+                    self.outline("points", points)
+                } else {
+                    self.points("points", points, 2)
+                }
             }
             Operation::Spline { points } => self.points("points", points, 2),
             Operation::BillOfMaterials { parts, title } => {
@@ -1364,7 +1404,7 @@ impl Check {
             Operation::PartViews { part, at, .. } => {
                 match (&part.profile, &part.steps) {
                     (Some(profile), None) => {
-                        self.points("part.profile", profile, 3)?;
+                        self.outline("part.profile", profile)?;
                         self.positive("part.depth", part.depth.unwrap_or(0.0))?;
                         if part.bore.is_some() {
                             return Err(self.refuse("part.bore", Reason::Unwanted));
