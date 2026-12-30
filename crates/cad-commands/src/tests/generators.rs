@@ -107,6 +107,52 @@ fn slot_hole_pattern_and_bolt_circle_take_their_defaults() {
     );
 }
 
+/// #622: a pattern as large as the command allows, made, moved, and erased:
+/// what each hole and each constraint costs does not grow with how many
+/// there are. The limit is far above what it takes, for a busy computer.
+#[test]
+fn a_pattern_of_a_thousand_holes_is_made_moved_and_erased_at_once() {
+    let started = std::time::Instant::now();
+    for (rows, columns) in [("40", "25"), ("1", "1000")] {
+        let mut h = Harness::new();
+        h.enter_all(&["HOLEPATTERN", "0,0", "6", rows, columns, "15"]);
+        if rows != "1" {
+            h.enter("15");
+        }
+        made(&h);
+        assert_eq!(h.entities().len(), 1000);
+        let all = constraints(&h);
+        assert_eq!(all.len(), 2998);
+        // Each dimension has the next number of its own prefix.
+        let names: Vec<&str> = all
+            .iter()
+            .map(|c| c.name.as_str())
+            .filter(|name| !name.is_empty())
+            .collect();
+        let expected: Vec<String> = (1..1000)
+            .map(|n| format!("d{n}"))
+            .chain(["dia1".to_owned()])
+            .collect();
+        assert_eq!(names, expected);
+
+        let before = h.entities();
+        h.enter_all(&["MOVE", "ALL", "", "0,0", "7,1"]);
+        made(&h);
+        assert_ne!(h.entities(), before);
+        h.undo();
+        h.enter_all(&["ERASE", "ALL", ""]);
+        assert!(h.entities().is_empty() && constraints(&h).is_empty());
+        h.undo();
+        assert_eq!(h.entities(), before);
+        assert_eq!(constraints(&h), all);
+    }
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(60),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
 #[test]
 fn flanges_round_and_rectangular() {
     let mut h = Harness::new();

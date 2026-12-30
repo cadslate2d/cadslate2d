@@ -3892,8 +3892,8 @@ fn constraints_round_trip_through_their_xrecords() {
             vec![at(a, Part::Edge), at(e, Part::Segment(1))],
         ),
     ];
-    for constraint in constraints {
-        drawing.import_constraint(constraint).unwrap();
+    for added in drawing.import_constraints(constraints) {
+        added.unwrap();
     }
 
     let text = export(&drawing);
@@ -3935,6 +3935,85 @@ fn constraints_round_trip_through_their_xrecords() {
     assert_eq!(other.drawing.len(), drawing.len());
 }
 
+/// #622: a pattern of a thousand holes is opened at once, with every
+/// constraint: that takes twice as long as the holes alone do, where
+/// one by one it took forty times as long. The quickest of three of
+/// each, one after the other, so that a busy computer slows both.
+#[test]
+fn a_pattern_of_a_thousand_holes_is_opened_at_once() {
+    use cad_document::generate::Spec;
+    let mut drawing = Drawing::new();
+    let mut tx = drawing.transaction();
+    let pattern = Spec::HolePattern {
+        first: Point2::ORIGIN,
+        diameter: 6.0,
+        rows: 40,
+        columns: 25,
+        row_spacing: 15.0,
+        column_spacing: 15.0,
+    };
+    pattern.place(&mut tx).unwrap();
+    tx.commit();
+    let text = export(&drawing);
+    let back = import(text.as_bytes()).unwrap();
+    assert_eq!(back.report.constraints, 2998);
+    assert_eq!(back.report.unsupported.get("(constraint)"), None);
+    assert!(
+        back.drawing
+            .constraints()
+            .iter()
+            .eq(drawing.constraints().iter())
+    );
+    assert_eq!(export(&back.drawing), text);
+
+    let holes = text.replacen("CADSLATE_CONSTRAINTS", "SOMEONE_ELSES", 1);
+    let took = |text: &str| {
+        let started = std::time::Instant::now();
+        import(text.as_bytes()).unwrap();
+        started.elapsed()
+    };
+    let runs = [(); 3].map(|()| (took(&holes), took(&text)));
+    let alone = runs.iter().map(|run| run.0).min().unwrap();
+    let constrained = runs.iter().map(|run| run.1).min().unwrap();
+    assert!(constrained < 10 * alone, "{constrained:?}, {alone:?} alone");
+}
+
+/// #622: a file's constraints are added together and checked one by one: a
+/// name taken by the one before it, in any case, refuses the second and no
+/// other, and what it refuses takes no ID.
+#[test]
+fn constraints_of_a_file_are_each_checked_against_those_before() {
+    use cad_document::{Axis, Constraint, Kind, Part, Reference};
+    let mut drawing = Drawing::new();
+    let mut tx = drawing.transaction();
+    let line = LineEntity::new(Point2::ORIGIN, Point2::new(100.0, 0.0));
+    let a = tx.insert(line).unwrap();
+    tx.commit();
+    let named = |name: &str, axis, value| {
+        Constraint::dimensional(
+            name,
+            Kind::Distance { axis, value },
+            vec![Reference::new(a, Part::Start), Reference::new(a, Part::End)],
+        )
+    };
+    let revision = drawing.revision();
+    let added = drawing.import_constraints([
+        named("d1", Axis::Horizontal, 100.0),
+        named("D1", Axis::Vertical, 0.0),
+        named("d2", Axis::Vertical, 0.0),
+    ]);
+    let ids: Vec<Option<u32>> = added
+        .iter()
+        .map(|added| added.as_ref().ok().map(|id| id.raw()))
+        .collect();
+    assert_eq!(ids, [Some(1), None, Some(2)]);
+    assert_eq!(drawing.constraints().len(), 2);
+    assert_eq!(drawing.revision(), revision);
+    // One more finds those already there.
+    let again = drawing.import_constraints([named("d2", Axis::Vertical, 0.0)]);
+    assert!(again[0].is_err());
+}
+
 /// #271: a constraint naming an entity the file does not hold is reported,
 /// and the rest are read.
 #[test]
@@ -3949,12 +4028,8 @@ fn a_constraint_naming_an_entity_that_is_not_there_is_reported() {
         ))
         .unwrap();
     tx.commit();
-    drawing
-        .import_constraint(Constraint::geometric(
-            Kind::Horizontal,
-            vec![Reference::new(a, Part::Edge)],
-        ))
-        .unwrap();
+    let level = Constraint::geometric(Kind::Horizontal, vec![Reference::new(a, Part::Edge)]);
+    assert!(drawing.import_constraints([level])[0].is_ok());
     let text = export(&drawing);
     // The line's handle, in the constraint's record, made one no entity has.
     let record = text

@@ -10,6 +10,7 @@
 //! names them, and the rest geometric, so the part stays itself when one
 //! value changes.
 
+use std::collections::BTreeMap;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use cad_core::{EntityId, Point2, Vec2};
@@ -802,6 +803,18 @@ impl Spec {
         for entity in shapes.entities {
             ids.push(transaction.insert(entity).map_err(PlaceError::Drawing)?);
         }
+        // The first names free, as many of each prefix as the part takes.
+        let mut wanted: BTreeMap<&str, usize> = BTreeMap::new();
+        for prefix in shapes.templates.iter().filter_map(|t| t.prefix) {
+            *wanted.entry(prefix).or_default() += 1;
+        }
+        let mut names: BTreeMap<&str, std::vec::IntoIter<String>> = wanted
+            .into_iter()
+            .map(|(prefix, count)| {
+                let free = transaction.free_constraint_names(prefix).take(count);
+                (prefix, free.collect::<Vec<_>>().into_iter())
+            })
+            .collect();
         for template in shapes.templates {
             let references = template
                 .references
@@ -810,7 +823,10 @@ impl Spec {
                 .collect();
             let mut constraint = match template.prefix {
                 Some(prefix) => Constraint::dimensional(
-                    transaction.free_constraint_name(prefix),
+                    names
+                        .get_mut(prefix)
+                        .and_then(Iterator::next)
+                        .expect("one was counted for it"),
                     template.kind,
                     references,
                 ),
