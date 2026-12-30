@@ -1294,6 +1294,7 @@ impl<'a> Reader<'a> {
             // lines than one and 72 is unknown: neither is the text's
             // mirroring or justification, which come before it.
             let mut attribute = false;
+            let attributes = matches!(record.value, "ATTDEF" | "ATTRIB");
             while let Some(group) = next()? {
                 groups += 1;
                 if groups > self.limits.max_record_groups {
@@ -1329,6 +1330,12 @@ impl<'a> Reader<'a> {
                     body.embedded.push((group.code, value.to_owned()));
                 } else if record.value == "MTEXT" && group.code == 90 {
                     body.background = group.value.parse().unwrap_or(0);
+                } else if attributes && matches!(group.code, 73 | 74) {
+                    // Its vertical justification is 74, for 73, which is a
+                    // TEXT's, is the length of its field (#635).
+                    if group.code == 74 {
+                        body.valign = group.value.parse().ok();
+                    }
                 } else if !own && !of_the_attribute {
                     body.absorb(group)?;
                 }
@@ -3813,7 +3820,8 @@ struct RecordBody {
     widths: Vec<Widths>,
     /// Group 66: vertices follow a POLYLINE, attributes an INSERT.
     follow: bool,
-    /// Groups 71, 72, 73: attachment, and horizontal and vertical justification.
+    /// Groups 71, 72, 73: attachment, and horizontal and vertical
+    /// justification, which is an attribute's 74 (#635).
     attachment: Option<i64>,
     halign: Option<i64>,
     valign: Option<i64>,

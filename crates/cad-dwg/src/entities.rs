@@ -301,6 +301,7 @@ pub fn decode(
                 streams.strings.as_mut(),
                 version,
                 limits,
+                valign_code(kind),
             )?;
             if kind != "TEXT" {
                 let tag = text_field(d, streams.strings.as_mut(), limits)?;
@@ -462,13 +463,21 @@ fn text_field(
     }
 }
 
-/// A TEXT's own fields (§20.4.3, R2000 and later).
+/// The group a text's vertical justification goes in: 73 of a TEXT, and 74
+/// of an ATTRIB or an ATTDEF, whose 73 is the length of its field (#635).
+pub(crate) fn valign_code(kind: &str) -> i32 {
+    if kind == "TEXT" { 73 } else { 74 }
+}
+
+/// A TEXT's own fields (§20.4.3, R2000 and later), its vertical
+/// justification in group `valign_code`.
 fn text(
     groups: &mut Groups,
     d: &mut BitReader<'_>,
     strings: Option<&mut BitReader<'_>>,
     _version: Version,
     limits: &crate::ImportLimits,
+    valign_code: i32,
 ) -> Result<(), DwgError> {
     let flags = d.rc()?;
     let elevation = if flags & 1 == 0 { d.rd()? } else { 0.0 };
@@ -510,7 +519,7 @@ fn text(
         groups.int(72, halign);
     }
     if valign != 0 {
-        groups.int(73, valign);
+        groups.int(valign_code, valign);
     }
     if thickness != 0.0 {
         groups.real(39, thickness);

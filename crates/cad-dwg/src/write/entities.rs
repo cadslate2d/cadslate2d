@@ -10,6 +10,7 @@
 
 use cad_core::Point2;
 
+use crate::entities::valign_code;
 use crate::objects::types;
 use crate::write::fields::{Fields, lineweight_index};
 use crate::write::objects::{EntityCommon, EntityLinks, ObjectBytes, ObjectWriter};
@@ -137,10 +138,10 @@ pub fn entity(
         }
         "LWPOLYLINE" => lwpolyline(&mut w, &f),
         "TEXT" | "ATTRIB" | "ATTDEF" => {
-            text(&mut w, &f);
+            text(&mut w, &f, valign_code(kind));
             if kind != "TEXT" {
                 w.text(f.text(2).unwrap_or(""));
-                w.data.bs(0); // field length
+                w.data.bs(f.int(73).unwrap_or(0) as i16); // field length
                 w.data.rc(f.int(70).unwrap_or(0) as u8);
                 if w.r2007() {
                     w.data.bit(0); // the position is not locked
@@ -214,8 +215,9 @@ fn line(w: &mut ObjectWriter, f: &Fields<'_>) {
     thickness_and_extrusion(w, f);
 }
 
-/// A TEXT's own fields (§20.4.3): the data flags say what is left out.
-fn text(w: &mut ObjectWriter, f: &Fields<'_>) {
+/// A TEXT's own fields (§20.4.3), its vertical justification from group
+/// `valign_code`: the data flags say what is left out.
+fn text(w: &mut ObjectWriter, f: &Fields<'_>, valign_code: i32) {
     let elevation = f.z(10);
     let insertion = f.point(10).unwrap_or(Point2::ORIGIN);
     let alignment = f.point(11);
@@ -225,7 +227,7 @@ fn text(w: &mut ObjectWriter, f: &Fields<'_>) {
     let width = f.real(41).unwrap_or(1.0);
     let generation = f.int(71).unwrap_or(0) as i16;
     let halign = f.int(72).unwrap_or(0) as i16;
-    let valign = f.int(73).unwrap_or(0) as i16;
+    let valign = f.int(valign_code).unwrap_or(0) as i16;
     let mut flags = 0u8;
     if elevation == 0.0 {
         flags |= 1;
