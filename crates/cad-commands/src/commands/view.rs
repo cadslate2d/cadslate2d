@@ -10,6 +10,7 @@
 use cad_document::{NamedView, TransactionError};
 use cad_input::{ExpectedInput, InputKind, Keyword};
 
+use crate::log::refusal;
 use crate::{Command, CommandContext, CommandInput, Prompt, SpaceRequest, Step};
 
 const LIST: Keyword = Keyword::new("?");
@@ -40,7 +41,7 @@ impl ViewCommand {
 fn explain(error: TransactionError) -> String {
     match error {
         TransactionError::BadViewName(error) => error.explain("view"),
-        other => other.to_string(),
+        other => refusal(other),
     }
 }
 

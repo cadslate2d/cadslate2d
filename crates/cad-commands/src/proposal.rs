@@ -12,7 +12,7 @@ use cad_intent::{Intent, Operation};
 
 use crate::difference::{Difference, Tally};
 use crate::intent::{Ran, RunError};
-use crate::log::sentence;
+use crate::log::refusal;
 use crate::{Dirty, OverlayItem, Session};
 
 /// What an intent would do to the drawing, held by the session until the
@@ -323,7 +323,7 @@ impl Session {
         let error = RunError::NotValid {
             reason: reason.into(),
         };
-        let said = sentence(&error.to_string());
+        let said = refusal(&error);
         self.set_proposal(Some(Proposal {
             intent: Intent {
                 version: cad_intent::VERSION,

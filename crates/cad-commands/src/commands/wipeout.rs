@@ -58,7 +58,7 @@ impl WipeoutCommand {
                 true
             }
             Err(error) => {
-                ctx.message(format!("No wipeout: {error}."));
+                ctx.refuse(format_args!("No wipeout: {error}"));
                 false
             }
         }

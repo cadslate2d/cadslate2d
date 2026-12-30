@@ -15,6 +15,7 @@ use cad_document::{Group, GroupId, TransactionError};
 use cad_input::{ExpectedInput, InputKind, Keyword};
 
 use super::modify::{NOTHING_SELECTED, SELECT_OBJECTS, selection_expected};
+use crate::log::refusal;
 use crate::{Command, CommandContext, CommandInput, Prompt, Step};
 
 const LIST: Keyword = Keyword::new("?");
@@ -65,7 +66,7 @@ fn explain(ctx: &CommandContext<'_>, error: TransactionError) -> String {
                 .map_or_else(|| id.to_string(), |group| group.name.clone())
         ),
         TransactionError::EmptyGroup => "A group needs at least one object.".to_owned(),
-        other => other.to_string(),
+        other => refusal(other),
     }
 }
 

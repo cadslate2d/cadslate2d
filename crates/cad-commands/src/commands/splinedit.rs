@@ -66,7 +66,7 @@ impl SplineEditCommand {
                     .expect("the spline picked, replaced once");
                 transaction.commit();
             }
-            Err(error) => ctx.message(error.to_string()),
+            Err(error) => ctx.refuse(error),
         }
     }
 }
@@ -137,7 +137,7 @@ impl Command for SplineEditCommand {
             }
             (State::Option(id), CommandInput::Keyword(_)) => match Self::spline(ctx, id) {
                 Some(spline) if spline.fit.is_empty() => {
-                    ctx.message(SplineEditError::NoFitData.to_string());
+                    ctx.refuse(SplineEditError::NoFitData);
                     State::Option(id)
                 }
                 _ => State::Fit(id),

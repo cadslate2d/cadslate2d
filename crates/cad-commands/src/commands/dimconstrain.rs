@@ -21,7 +21,7 @@ use cad_input::{ExpectedInput, InputKind, Keyword};
 
 use super::constrain::{edge_at, point_near};
 use super::dimlinear::auto_rotation;
-use crate::log::sentence;
+use crate::log::refusal;
 use crate::{Command, CommandContext, CommandInput, Prompt, Step};
 
 const LINEAR: Keyword = Keyword::new("LInear");
@@ -230,8 +230,8 @@ impl DimConstraintCommand {
                     said
                 }
             }
-            Err(TransactionError::BadConstraint(why)) => sentence(&why.to_string()),
-            Err(other) => sentence(&other.to_string()),
+            Err(TransactionError::BadConstraint(why)) => refusal(why),
+            Err(other) => refusal(other),
         }
     }
 }
@@ -558,7 +558,7 @@ impl Command for ParametersCommand {
                             ctx.message(said);
                         }
                     }
-                    Err(error) => ctx.message(sentence(&error.to_string())),
+                    Err(error) => ctx.refuse(error),
                 }
                 Step::Finished
             }
@@ -581,7 +581,7 @@ impl Command for ParametersCommand {
                     Err(TransactionError::DuplicateConstraintName(_)) => {
                         ctx.message(format!("A parameter is already called \"{name}\"."));
                     }
-                    Err(error) => ctx.message(sentence(&error.to_string())),
+                    Err(error) => ctx.refuse(error),
                 }
                 Step::Finished
             }

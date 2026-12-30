@@ -10,6 +10,7 @@ use cad_document::{
 };
 use cad_input::{ExpectedInput, InputKind, Keyword};
 
+use crate::log::refusal;
 use crate::{Command, CommandContext, CommandInput, Prompt, Step};
 
 const LIST: Keyword = Keyword::new("?");
@@ -79,7 +80,7 @@ fn explain(ctx: &CommandContext<'_>, error: TransactionError) -> String {
             .map_or_else(|| id.to_string(), |def| def.name.clone())
     };
     match error {
-        TransactionError::BadLinetype(error) => error.to_string(),
+        TransactionError::BadLinetype(error) => refusal(error),
         TransactionError::DuplicateLinetypeName(id) => {
             format!("Linetype \"{}\" is already loaded.", name(id))
         }
@@ -90,7 +91,7 @@ fn explain(ctx: &CommandContext<'_>, error: TransactionError) -> String {
             "Linetype \"{}\" is in use: by an object, a layer, or as the linetype for new objects.",
             name(id)
         ),
-        other => other.to_string(),
+        other => refusal(other),
     }
 }
 

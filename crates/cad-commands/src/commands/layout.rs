@@ -119,7 +119,7 @@ impl Command for LayoutCommand {
                         ctx.request_space(SpaceRequest::Go(id));
                         return Step::Finished;
                     }
-                    Err(error) => ctx.message(format!("Cannot make the layout: {error}.")),
+                    Err(error) => ctx.refuse(format_args!("Cannot make the layout: {error}")),
                 }
             }
             (State::RenameWhich, CommandInput::Text(name)) => match Self::find(ctx, &name) {
@@ -143,7 +143,7 @@ impl Command for LayoutCommand {
                         ctx.message(format!("Layout renamed to \"{}\".", name.trim()));
                         return Step::Finished;
                     }
-                    Err(error) => ctx.message(format!("Cannot rename the layout: {error}.")),
+                    Err(error) => ctx.refuse(format_args!("Cannot rename the layout: {error}")),
                 }
             }
             (State::DeleteWhich, CommandInput::Text(name)) => {
@@ -208,7 +208,7 @@ impl LayoutCommand {
                 Step::Finished
             }
             Err(error) => {
-                ctx.message(format!("Cannot delete the layout: {error}."));
+                ctx.refuse(format_args!("Cannot delete the layout: {error}"));
                 Step::Continue
             }
         }

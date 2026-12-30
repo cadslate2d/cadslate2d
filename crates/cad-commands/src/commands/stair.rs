@@ -102,7 +102,7 @@ impl StairCommand {
                 let space = ctx.space;
                 match draw(ctx.drawing, space, made) {
                     Ok(_) => ctx.message(describe(&sizing)),
-                    Err(error) => ctx.message(error.to_string()),
+                    Err(error) => ctx.refuse(error),
                 }
             }
             Err(error) => ctx.message(explain(error)),

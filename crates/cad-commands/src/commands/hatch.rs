@@ -142,7 +142,7 @@ impl HatchCommand {
             }
             Err(error) => {
                 drop(transaction);
-                ctx.message(error.to_string());
+                ctx.refuse(error);
                 Step::Continue
             }
         }

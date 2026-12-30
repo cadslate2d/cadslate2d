@@ -44,7 +44,7 @@ impl MviewCommand {
                 let scale = crate::summary::viewport_scale(&viewport, ctx.space, ctx.drawing);
                 ctx.message(format!("Viewport at {scale} of the model."));
             }
-            Err(error) => ctx.message(format!("Cannot make the viewport: {error}.")),
+            Err(error) => ctx.refuse(format_args!("Cannot make the viewport: {error}")),
         }
         Step::Finished
     }

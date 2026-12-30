@@ -16,6 +16,7 @@ use cad_input::{ExpectedInput, InputKind, Keyword};
 
 use super::layer::names;
 use super::ltscale::display;
+use crate::log::refusal;
 use crate::{Command, CommandContext, CommandInput, Prompt, Step};
 
 const LIST: Keyword = Keyword::new("?");
@@ -184,7 +185,7 @@ fn explain(ctx: &CommandContext<'_>, error: TransactionError) -> String {
         TransactionError::DimStyleInUse(id) => {
             format!("Dimension style \"{}\" is used by a dimension.", name(id))
         }
-        other => other.to_string(),
+        other => refusal(other),
     }
 }
 

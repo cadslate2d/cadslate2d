@@ -338,7 +338,7 @@ impl PtypeCommand {
         let mut tx = ctx.transaction();
         if let Err(error) = tx.set_point_style(self.style) {
             drop(tx);
-            ctx.message(format!("{error}."));
+            ctx.refuse(error);
             return Step::Continue;
         }
         tx.commit();

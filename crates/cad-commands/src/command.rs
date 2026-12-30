@@ -202,6 +202,16 @@ impl CommandContext<'_> {
         self.log.push(text.into());
     }
 
+    /// Writes why something was refused, as a sentence: a capital first, a
+    /// period last, whatever the error's own words begin and end with. An
+    /// intent run finds its reason by that (#369, #623), so an error goes
+    /// to the log here and never through [`Self::message`]. What was being
+    /// done goes before it with `format_args!("Cannot …: {error}")`, with
+    /// no period of its own.
+    pub fn refuse(&mut self, error: impl std::fmt::Display) {
+        self.log.push(crate::log::refusal(error));
+    }
+
     /// Asks the host to do something a command cannot: show a file picker,
     /// offer a download. The host picks the request up after this step.
     pub fn request_host(&mut self, request: HostRequest) {

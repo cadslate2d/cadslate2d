@@ -14,6 +14,7 @@ use cad_core::Point2;
 use cad_document::generate::{CornerHoles, Corners, Spec};
 use cad_input::{ExpectedInput, InputKind, Keyword};
 
+use crate::log::refusal;
 use crate::{Command, CommandContext, CommandInput, OverlayItem, Prompt, Step};
 
 /// What a field asks for.
@@ -403,7 +404,7 @@ impl GeneratorCommand {
                     ids.len()
                 )
             }
-            Err(error) => error.to_string(),
+            Err(error) => refusal(error),
         }
     }
 }

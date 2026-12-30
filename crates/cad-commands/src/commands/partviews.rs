@@ -14,7 +14,6 @@ use cad_input::{ExpectedInput, InputKind, Keyword};
 
 use super::ltscale::display;
 use super::modify::selection_expected;
-use crate::log::sentence;
 use crate::partviews::{
     GROUP, LAYERS, Projection, description, entities, ltscale_for, parse_in, size,
 };
@@ -167,7 +166,7 @@ impl PartViewsCommand {
                     self.projection.name()
                 ));
             }
-            Err(error) => ctx.message(sentence(&error.to_string())),
+            Err(error) => ctx.refuse(error),
         }
         Step::Finished
     }

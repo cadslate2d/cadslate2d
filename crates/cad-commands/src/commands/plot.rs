@@ -105,7 +105,7 @@ impl PlotCommand {
                 if size != *sheet {
                     let mut tx = ctx.transaction();
                     if let Err(error) = tx.set_layout_sheet(*id, size) {
-                        ctx.message(format!("The sheet cannot be set: {error}."));
+                        ctx.refuse(format_args!("The sheet cannot be set: {error}"));
                         return;
                     }
                     tx.commit();
@@ -218,7 +218,7 @@ impl PlotCommand {
             let mut tx = ctx.transaction();
             if let Err(error) = tx.set_layout_plot(id, self.plot) {
                 drop(tx);
-                ctx.message(format!("The plot settings cannot be kept: {error}."));
+                ctx.refuse(format_args!("The plot settings cannot be kept: {error}"));
                 return Step::Finished;
             }
             tx.commit();
