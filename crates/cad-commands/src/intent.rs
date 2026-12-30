@@ -366,13 +366,8 @@ impl Session {
             )
         });
         let result = self.run_steps(compiled, scale, views, place);
-        // The command's own words for what it refused: the last line it
-        // wrote that is a sentence, not the echo of a prompt and answer.
-        let reason = self
-            .log_since(log_from)
-            .into_iter()
-            .rev()
-            .find(|line| line.ends_with('.') && !line.starts_with("Command:"));
+        // The command's own words for what it refused.
+        let reason = self.said_since(log_from);
         let changed = self.drawing().revision() != revision;
         if self.command_active() {
             let prompt = self.prompt();
@@ -426,6 +421,11 @@ impl Session {
         })
     }
 
+    /// Runs the steps up to the first the command does not take, and
+    /// reports what it said of that one (#597). What follows answers the
+    /// prompts after it: typed at the one the command stayed at, or went
+    /// back to, it would be refused in its turn, for a reason that has
+    /// nothing to do with the request, or taken for something else.
     fn run_steps(
         &mut self,
         compiled: &Compiled,
@@ -480,6 +480,7 @@ impl Session {
                 Vec::new()
             }
         };
+        let log_from = self.log_total();
         self.invoke_from_ui(command);
         // A command that chooses its objects from nothing — TRIM's and
         // EXTEND's edges — clears what was selected as it starts: it is
@@ -487,7 +488,17 @@ impl Session {
         if !selected.is_empty() && self.command_active() && self.selection().is_empty() {
             self.select_only(&selected);
         }
-        for step in steps {
+        // The prompts the command has been at, and what it said of a step it
+        // may not have taken: the next one tells.
+        let mut asked: Vec<String> = Vec::new();
+        let mut doubted: Option<String> = None;
+        // What it said of the selection it began with, as MEMBERS does of
+        // one with no lines: why its first answer is not taken, if so.
+        let mut began = self.said_since(log_from);
+        while let Some(step) = steps.next() {
+            let asked_now = self.asked();
+            asked.extend(asked_now.clone());
+            let (log_from, commits) = (self.log_total(), self.drawing().commits());
             if !self.command_active() {
                 // The command ended before its answers did: what is left is
                 // not asked for, as a text style that fixes the height.
@@ -606,8 +617,74 @@ impl Session {
                     self.pointer_up(screen, PointerButton::Primary, Modifiers::NONE);
                 }
             }
+            if matches!(
+                step,
+                Step::Select(_) | Step::SelectView(_) | Step::SelectMade
+            ) {
+                // Only chosen: the answer after it hands them over.
+                continue;
+            }
+            // Not taken: the command said why, did nothing, and asks for
+            // what it has asked for already. One that did something and
+            // comes back for more, as LAYER does, took it.
+            let asks = self.asked();
+            let again = asks.as_ref().is_some_and(|now| asked.contains(now));
+            let said = (again && self.drawing().commits() == commits)
+                .then(|| self.said_since(log_from))
+                .flatten();
+            let Some(reason) = said else {
+                began = None;
+                if matches!(step, Step::Answer { .. }) {
+                    doubted = None;
+                }
+                continue;
+            };
+            let typed = matches!(step, Step::Answer { .. });
+            let reason = doubted
+                .take()
+                .or(began.take().filter(|_| typed))
+                .unwrap_or(reason);
+            let may_go_on = match step {
+                // A command that goes through objects one by one, as TRIM
+                // does, may take the next.
+                Step::Pick(_) => matches!(
+                    steps.peek(),
+                    None | Some(
+                        Step::Pick(_)
+                            | Step::Answer {
+                                answer: Answer::Enter,
+                                ..
+                            }
+                    )
+                ),
+                // An option may be answered with a sentence, as the Next of
+                // FLOORPLAN's plans is.
+                Step::Answer {
+                    answer: Answer::Keyword(_),
+                    ..
+                } => true,
+                // Back at an earlier prompt: to ask for it again, as STAIR
+                // does for a height no stair climbs, or for the next of
+                // several, as MEMBERS does, having said what it left out.
+                _ => asks != asked_now,
+            };
+            if !may_go_on {
+                return Err(RunError::Refused {
+                    operation,
+                    command,
+                    reason,
+                });
+            }
+            doubted = Some(reason);
         }
-        Ok(())
+        match doubted {
+            Some(reason) if self.command_active() => Err(RunError::Refused {
+                operation,
+                command,
+                reason,
+            }),
+            _ => Ok(()),
+        }
     }
 
     /// Hands the command the object an intent names. What a click would not
