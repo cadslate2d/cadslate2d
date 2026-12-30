@@ -400,19 +400,20 @@ pub fn walls(walls: &[Wall], openings: &[Opening]) -> Result<Walled, WallsError>
         // From face to face and no further: a wall beside this one is not
         // cut, and one that meets it only where it is in it (#621).
         let mut depth = [[t / 2.0; 2]; 2];
-        // But a wall there that lies along this one, in it but for the
-        // rounding of its coordinates, is cut to its own faces: what was
-        // left of it would close the opening.
+        // But a wall there that lies along this one, its centreline in it
+        // and its faces out of it by no more than a rounding, is cut to its
+        // own faces: what was left of it would close the opening.
         for o in rings.iter().map(|o| o.member) {
             let (start, along) = along(o.centre, wall);
-            let far = |s: f64, side: f64| {
-                let across = (at(s, 0.0) - start).dot(Vec2::new(-along.y, along.x));
-                o.width / 2.0 - side * across
-            };
-            let its = [-1.0, 1.0].map(|side| [far(s0, side), far(s1, side)]);
+            let across = |s: f64| (at(s, 0.0) - start).dot(Vec2::new(-along.y, along.x));
+            let off = [across(s0), across(s1)];
+            let its = [-1.0, 1.0].map(|side| off.map(|off| o.width / 2.0 - side * off));
             let ends = [o.centre.start, o.centre.end].map(|q| (q - from).dot(u));
             let there = ends[0].min(ends[1]) < s1 && ends[0].max(ends[1]) > s0;
-            if there && its.iter().flatten().all(|d| *d <= t * (0.5 + ROUNDING)) {
+            if there
+                && off.iter().all(|off| off.abs() <= t / 2.0)
+                && its.iter().flatten().all(|d| *d <= t * (0.5 + ROUNDING))
+            {
                 for (depth, its) in depth.iter_mut().flatten().zip(its.iter().flatten()) {
                     *depth = depth.max(*its);
                 }
@@ -599,7 +600,7 @@ mod tests {
         // from 1550 to 2450. Each other wall, and the stretches of it that
         // are out of the wall, each drawn whole.
         type Line = ((f64, f64), (f64, f64));
-        let beside: [(Line, f64, Vec<Line>); 8] = [
+        let beside: [(Line, f64, Vec<Line>); 10] = [
             // A lining 20 clear of the wall, on either side.
             (
                 ((0.0, 200.0), (4000.0, 200.0)),
@@ -610,6 +611,17 @@ mod tests {
                 ((4000.0, -200.0), (0.0, -200.0)),
                 60.0,
                 vec![((4000.0, -200.0), (0.0, -200.0))],
+            ),
+            // One hardly thicker than a line, 1 clear of the wall.
+            (
+                ((0.0, 151.5), (4000.0, 151.5)),
+                1.0,
+                vec![((0.0, 151.5), (4000.0, 151.5))],
+            ),
+            (
+                ((4000.0, -152.0), (0.0, -152.0)),
+                2.0,
+                vec![((4000.0, -152.0), (0.0, -152.0))],
             ),
             // One that ends near the opening, one that ends on the wall's
             // face, and one that ends on its centreline.
@@ -686,6 +698,44 @@ mod tests {
                         left.swap_remove(k);
                     }
                     assert!(left.is_empty(), "{other:?} at {degrees}, more: {left:?}");
+                }
+            }
+        }
+    }
+
+    /// #621: a lining on the wall's face, however thin, is not cut with it:
+    /// it closes the opening on its side, and its far face is whole.
+    #[test]
+    fn a_lining_on_the_face_is_whole_at_the_opening() {
+        let opening = Opening {
+            wall: 0,
+            at: 2000.0,
+            width: 900.0,
+            kind: Kind::Opening,
+            left: true,
+            hinge_at_start: true,
+        };
+        for thickness in [0.5, 1.0, 2.0, 3.0, 4.0, 60.0] {
+            for side in [-1.0, 1.0] {
+                for degrees in (0..360).map(f64::from) {
+                    let (sin, cos) = degrees.to_radians().sin_cos();
+                    let turned = |y: f64, t: f64| {
+                        let at = |x: f64| (x * cos - y * sin, x * sin + y * cos);
+                        wall(at(0.0), at(4000.0), t)
+                    };
+                    let lining = turned(side * (150.0 + thickness / 2.0), thickness);
+                    let faces = walls(&[turned(0.0, 300.0), lining], &[opening])
+                        .unwrap()
+                        .faces;
+                    // The two together are one ring; the opening takes 900
+                    // of the far face, and shows two jambs and the lining.
+                    let ring = 2.0 * (4000.0 + 300.0 + thickness);
+                    let expected = ring - 900.0 + 2.0 * 300.0 + 900.0;
+                    let length = total(&faces);
+                    assert!(
+                        (length - expected).abs() < 1e-3,
+                        "{thickness} on {side} at {degrees}: {length}, not {expected}"
+                    );
                 }
             }
         }
