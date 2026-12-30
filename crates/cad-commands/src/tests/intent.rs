@@ -1019,6 +1019,50 @@ fn a_building_section_is_the_one_typed() {
     assert_eq!(by_intent.entities(), by_hand.entities());
 }
 
+/// #610: views of one document with no `at` each take a place of their own,
+/// the ones Enter takes; they lay on each other.
+#[test]
+fn views_without_a_place_do_not_lie_on_each_other() {
+    let brief = r#"{"terrain": {"width": 15, "depth": 20}, "rooms": [{"name": "living", "area": 24, "entrance": true}, {"name": "kitchen", "area": 10}], "windows": 1.2}"#;
+    let metres = || {
+        let mut h = Harness::new();
+        h.enter_all(&["UNITS", "m"]);
+        h
+    };
+    let intent = document(&format!(
+        r#"{{"op": "floor_plan", "brief": {brief}}}, {{"op": "elevation", "plan": "PLAN-1", "side": "front"}}, {{"op": "elevation", "plan": "PLAN-1", "side": "left"}}, {{"op": "building_section", "plan": "PLAN-1", "from": [0, 2], "to": [15, 2]}}"#
+    ));
+    let mut by_intent = metres();
+    by_intent.session.run_intent(&intent).unwrap();
+    let mut by_hand = metres();
+    by_hand.enter_all(&["FLOORPLAN", "B", brief, "", ""]);
+    by_hand.enter_all(&["ELEVATION", "N", "PLAN-1", "F", "", ""]);
+    by_hand.enter_all(&["ELEVATION", "N", "PLAN-1", "L", "", ""]);
+    by_hand.enter_all(&["BSECTION", "N", "PLAN-1", "0,2", "15,2", ""]);
+    assert_eq!(by_intent.entities(), by_hand.entities());
+    let drawing = by_intent.session.drawing();
+    let mark = drawing.layers().find("SECT-MARK");
+    let boxes = ["ELEV-1", "ELEV-2", "SECT-1"].map(|name| {
+        let (_, group) = drawing
+            .groups()
+            .iter()
+            .find(|(_, g)| g.name == name)
+            .unwrap();
+        group
+            .members
+            .iter()
+            .filter(|id| drawing.properties(**id).map(|p| p.layer) != mark)
+            .map(|id| drawing.entity(*id).unwrap().bounds(drawing.tables()))
+            .reduce(|a, b| a.union(&b))
+            .unwrap()
+    });
+    for (i, a) in boxes.iter().enumerate() {
+        for b in &boxes[i + 1..] {
+            assert!(!a.intersects(b), "{a:?} {b:?}");
+        }
+    }
+}
+
 /// #339: a part's views by intent are the ones typed.
 #[test]
 fn part_views_are_the_ones_typed() {
