@@ -9,7 +9,7 @@
 use std::fmt;
 
 use cad_core::{EntityId, LengthUnit, Point2, Vec2};
-use cad_document::{ImageDef, Part};
+use cad_document::{ImageDef, LayoutId, Part};
 use cad_geometry::Transform;
 use cad_intent::{Answer, Compiled, Intent, Pick, Step, Targets};
 
@@ -225,10 +225,10 @@ impl Session {
             })
             .fold(1.0_f64, f64::max);
         let step = STAGING.max(SHEET_REACH * largest_sheet * scale);
-        let past = self
-            .drawing()
-            .extents()
-            .map_or(0.0, |extents| extents.max().x.max(0.0));
+        // What the space being drawn in holds: the model's objects are not
+        // on a layout (#600).
+        let held = self.drawing().extents_in(self.space());
+        let past = held.map_or(0.0, |extents| extents.max().x.max(0.0));
         let mut staging: Vec<(String, Vec2)> = Vec::new();
         for compiled in &compiled_all {
             if let Some(view) = &compiled.view
@@ -241,7 +241,9 @@ impl Session {
         // A sheet is drawn beside what the drawing holds, never on it: a
         // second sheet — the upper floor of a house whose ground floor is
         // drawn — names its corner as the first did, at the origin (#358).
-        let held = self.drawing().extents();
+        // In the model, that is: a layout is one sheet of paper, and beside
+        // what it holds is off it (#600).
+        let held = held.filter(|_| self.space() == LayoutId::MODEL);
         let unit_per_mm = self
             .drawing()
             .unit_in(self.space())
