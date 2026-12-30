@@ -2067,16 +2067,17 @@ impl Session {
         if !self.settings.group_selection || self.drawing.groups().is_empty() {
             return all;
         }
-        let mut seen: HashSet<EntityId> = ids.iter().copied().collect();
-        for id in ids {
-            for (_, group) in self.drawing.groups_of(*id) {
-                if !group.selectable {
-                    continue;
-                }
-                for member in &group.members {
-                    if self.drawing.is_shown_in(*member, self.space) && seen.insert(*member) {
-                        all.push(*member);
-                    }
+        // Each group once, however many of its members are picked: a
+        // group of many is most often picked whole (#614).
+        let picked: HashSet<EntityId> = ids.iter().copied().collect();
+        let mut seen = picked.clone();
+        for (_, group) in self.drawing.groups().iter() {
+            if !group.selectable || !group.members.iter().any(|m| picked.contains(m)) {
+                continue;
+            }
+            for member in &group.members {
+                if self.drawing.is_shown_in(*member, self.space) && seen.insert(*member) {
+                    all.push(*member);
                 }
             }
         }
