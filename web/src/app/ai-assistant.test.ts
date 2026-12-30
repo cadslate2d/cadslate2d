@@ -310,6 +310,97 @@ describe("the AI assistant (#260)", () => {
     });
   });
 
+  // #592: coming back to the window reads the account in the background.
+  test("an account that cannot be read while a request is out leaves the panel busy", async () => {
+    for (const comes of ["answer", "error"] as const) {
+      const { assistant, client } = await signedIn();
+      const good = client.answer as AiAnswer;
+      let settle!: (answer: AiAnswer) => void;
+      let fail!: (error: AiError) => void;
+      client.interpret = (session, request) => {
+        client.asked.push({ session, request });
+        return new Promise<AiAnswer>((resolve, reject) => {
+          settle = resolve;
+          fail = reject;
+        });
+      };
+      const account = client.account.bind(client);
+      client.account = () => Promise.reject(new AiError("offline", "The service is not reached."));
+      const asking = assistant.ask("a circle");
+      await assistant.refresh();
+      expect(assistant.getSnapshot()).toMatchObject({ busy: true, error: undefined });
+      // A second request is not sent, which would count against the plan.
+      await assistant.ask("a circle");
+      expect(client.asked).toHaveLength(1);
+      // Nor does an account that is read free the panel.
+      client.account = account;
+      await assistant.refresh();
+      expect(assistant.getSnapshot().busy).toBe(true);
+
+      if (comes === "answer") settle(good);
+      else fail(new AiError("unavailable", "The AI is not available right now."));
+      await asking;
+      expect(assistant.getSnapshot().busy).toBe(false);
+      if (comes === "answer") expect(assistant.getSnapshot().proposal).toBeDefined();
+      else expect(assistant.getSnapshot().error?.kind).toBe("unavailable");
+    }
+  });
+
+  test("with no request out, an account that cannot be read says why", async () => {
+    const { assistant, client } = await signedIn();
+    client.account = () => Promise.reject(new AiError("offline", "The service is not reached."));
+    await assistant.refresh();
+    expect(assistant.getSnapshot()).toMatchObject({
+      status: "signed-in",
+      busy: false,
+      error: { kind: "offline" },
+    });
+  });
+
+  test("a session found over while a request is out ends it, and its answer is dropped", async () => {
+    const { assistant, client, host, store } = await signedIn();
+    const good = client.answer as AiAnswer;
+    let settle!: (answer: AiAnswer) => void;
+    client.interpret = () => new Promise<AiAnswer>((resolve) => (settle = resolve));
+    client.account = () => Promise.reject(new AiError("signed-out", "Sign in to use the AI."));
+    const asking = assistant.ask("a circle");
+    await assistant.refresh();
+    expect(assistant.getSnapshot()).toMatchObject({
+      status: "signed-out",
+      busy: false,
+      error: { kind: "signed-out" },
+    });
+    expect(store.value).toBeUndefined();
+    settle(good);
+    await asking;
+    expect(host.proposed).toEqual([]);
+    expect(assistant.getSnapshot().busy).toBe(false);
+  });
+
+  test("every call that makes the panel busy frees it when it fails", async () => {
+    const { assistant, client } = await signedIn();
+    const failure = () => Promise.reject(new AiError("unavailable", "Not right now."));
+    client.checkout = failure;
+    client.portal = failure;
+    client.deleteAccount = failure;
+    client.requestLink = failure;
+    const calls = [
+      () => assistant.upgrade("month"),
+      () => assistant.manage(),
+      () => assistant.deleteAccount(),
+      () => assistant.requestLink("me@example.com"),
+    ];
+    for (const call of calls) {
+      const calling = call();
+      expect(assistant.getSnapshot().busy, String(call)).toBe(true);
+      await calling;
+      expect(assistant.getSnapshot(), String(call)).toMatchObject({
+        busy: false,
+        error: { kind: "unavailable" },
+      });
+    }
+  });
+
   // #409: what is left of the fragment is a fragment, wherever the token was.
   test("the sign-in token is taken out of the fragment, and the rest kept as one", async () => {
     expect(withoutSignIn("#ai-sign-in=t&tab=ai")).toBe("#tab=ai");
