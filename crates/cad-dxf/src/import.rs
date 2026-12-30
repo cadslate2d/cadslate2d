@@ -3881,7 +3881,12 @@ impl RecordBody {
             lost.push(VIEWPORT_FROZEN_LAYERS);
         }
         // In a VIEWPORT, group 340 is the clipping boundary and nothing else.
-        if self.annotation.is_some() {
+        // A handle of 0 refers to nothing: no clipping, no frozen layer.
+        let clipped = self
+            .annotation
+            .as_deref()
+            .is_some_and(|handle| handle != "0");
+        if clipped {
             lost.push(VIEWPORT_CLIPPED);
         }
         lost
@@ -3980,7 +3985,7 @@ impl RecordBody {
             45 => self.view_height = Some(real(group)?),
             17 => self.view_target_x = Some(real(group)?),
             27 => self.view_target_y = Some(real(group)?),
-            331 => self.frozen_layers = true,
+            331 => self.frozen_layers |= group.value.trim() != "0",
             68 => self.status = group.value.trim().parse().ok(),
             // DIMTFILL in a DIMSTYLE, a VIEWPORT's number in one.
             69 => {
