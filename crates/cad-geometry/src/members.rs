@@ -11,7 +11,9 @@
 //! - **Butted.** A member that ends on another's side is cut by that
 //!   member's face: a web stops at the chord. Where two such members end
 //!   at the same point, they are also cut where they meet each other, so
-//!   they do not overlap.
+//!   they do not overlap. One that is barely out of the face, one edge out
+//!   and the other not yet at its far end, is the corner that is out,
+//!   unless it is mitred there.
 //! - **Mitred.** Members that end at one point and none through it are cut
 //!   along the lines where each one's face meets its neighbour's around
 //!   the point, and every outline there runs through the point itself, so
@@ -29,6 +31,7 @@ use cad_core::tolerance::LinearTolerance;
 use cad_core::{Point2, Vec2};
 
 use crate::Segment;
+use crate::intersect::segment_segment;
 
 /// How far a mitre may run from its joint, in the wider member's widths.
 pub const MITRE_LIMIT: f64 = 4.0;
@@ -163,12 +166,50 @@ fn end_to_end(a: &Joined, b: &Joined, tolerance: LinearTolerance) -> Option<Join
 }
 
 /// How one end of a member is cut: the two corners, on its right and its
-/// left looking out of the member, and whether the joint's point is a
-/// vertex between them.
+/// left looking out of the member, whether the joint's point is a vertex
+/// between them, and whether other members end there too.
 struct End {
     right: Point2,
     left: Point2,
     through_point: bool,
+    mitred: bool,
+}
+
+/// The ring round `member`, cut at its ends, in either direction. Where one
+/// edge has nothing left between its two cuts — a member barely out of the
+/// face it is cut at — the ends cross, and it is the corner on the side
+/// where they have not yet. A mitred end is left as it is: what is past it
+/// may be in none of the members it meets.
+fn ring(member: &Joined, start: &End, end: &End) -> Vec<Point2> {
+    let u = member.direction();
+    let runs = |from: Point2, to: Point2| (to - from).dot(u) >= 0.0;
+    // Looking out of the start, right is what is left at the end.
+    let left_runs = runs(start.right, end.left);
+    let right_runs = runs(start.left, end.right);
+    if left_runs != right_runs
+        && !(start.mitred || end.mitred)
+        && let Some(crossing) = segment_segment(
+            &Segment::new(end.right, end.left),
+            &Segment::new(start.right, start.left),
+        )
+    {
+        return if right_runs {
+            vec![end.right, crossing, start.left]
+        } else {
+            vec![end.left, start.right, crossing]
+        };
+    }
+    let mut ring = vec![end.right];
+    if end.through_point {
+        ring.push(member.end);
+    }
+    ring.push(end.left);
+    ring.push(start.right);
+    if start.through_point {
+        ring.push(member.start);
+    }
+    ring.push(start.left);
+    ring
 }
 
 /// The outlines of `members`, in the order of the joined members.
@@ -191,16 +232,7 @@ pub fn outlines(
         // Each end, looking out of the member.
         let start = cut(&joined, index, member.start, -u, tolerance);
         let end = cut(&joined, index, member.end, u, tolerance);
-        let mut ring = vec![end.right];
-        if end.through_point {
-            ring.push(member.end);
-        }
-        ring.push(end.left);
-        ring.push(start.right);
-        if start.through_point {
-            ring.push(member.start);
-        }
-        ring.push(start.left);
+        let mut ring = ring(member, &start, &end);
         // Counter-clockwise.
         if crate::signed_area(&ring) < 0.0 {
             ring.reverse();
@@ -230,6 +262,7 @@ fn cut(
         right: right_edge,
         left: left_edge,
         through_point: false,
+        mitred: false,
     };
     // How far along `out` each edge must stop: the most a cut asks for,
     // measured from `point` (negative is back into the member).
@@ -345,6 +378,7 @@ fn cut(
         right: right_edge + out * right_stop,
         // Members mitred round a point all run through it.
         through_point: !through && !ending.is_empty(),
+        mitred: !ending.is_empty(),
     }
 }
 
@@ -560,6 +594,93 @@ mod tests {
                 assert!(!overlap(&out[0], &out[1]), "{case}");
             }
         }
+    }
+
+    /// `ring` cut to what is past the horizontal line at `y`, on `side`.
+    fn past(ring: &[Point2], y: f64, side: f64) -> Vec<Point2> {
+        let mut out = Vec::new();
+        for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+            let (da, db) = ((a.y - y) * side, (b.y - y) * side);
+            if da >= 0.0 {
+                out.push(*a);
+            }
+            if (da > 0.0 && db < 0.0) || (da < 0.0 && db > 0.0) {
+                out.push(*a + (*b - *a) * (da / (da - db)));
+            }
+        }
+        out
+    }
+
+    /// A member that comes out of another's face with one edge and not yet
+    /// with the other at its far end is what is past the face, a corner of
+    /// it: its outline ran on to where the other edge would come out, past
+    /// that end, and crossed itself.
+    #[test]
+    fn a_member_with_one_edge_out_of_anothers_face_is_cut_there() {
+        let beam = m(p(0.0, 0.0), p(8000.0, 0.0), 200.0);
+        let splay = 200.0 * std::f64::consts::FRAC_1_SQRT_2;
+        let mut corners = 0;
+        let mut check = |end: Point2, width: f64| {
+            let start = p(1000.0, 0.0);
+            let side = end.y.signum();
+            for web in [m(start, end, width), m(end, start, width)] {
+                let out = outlines(&[beam, web], T).unwrap();
+                let case = format!("{web:?}: {:?}", out[1].ring);
+                // The member, long enough at the beam for both its edges to
+                // reach the face, and what of it is past the face.
+                let u = (end - start) * (1.0 / start.distance_to(end));
+                let longer = outlines(&[m(start - u * 1e5, end, width)], T).unwrap();
+                let expected = past(&longer[0].ring, 100.0 * side, side);
+                let expected = crate::signed_area(&expected);
+                assert!((area(&out[1]) - expected).abs() < 1e-3, "{case}");
+                for q in &out[1].ring {
+                    assert!(q.y * side > 100.0 - 1e-6, "{case}");
+                    assert!((*q - end).dot(u) < 1e-6, "past its end, {case}");
+                }
+                assert!(!overlap(&out[0], &out[1]), "{case}");
+                corners += usize::from(out[1].ring.len() == 3);
+            }
+        };
+        // As the review of #747 has them, and more on both sides.
+        check(p(6000.0, 110.0), 200.0);
+        check(p(1000.0 + splay, splay), 200.0);
+        for width in [50.0, 200.0, 350.0] {
+            for degrees in [2.0, 10.0, 45.0, 80.0, 100.0, 170.0] {
+                for out_by in [1.0, 20.0, 60.0, 400.0] {
+                    for side in [1.0, -1.0] {
+                        let (sin, cos) = f64::to_radians(degrees).sin_cos();
+                        let length = (100.0 + out_by) / sin;
+                        check(p(1000.0 + length * cos, side * length * sin), width);
+                    }
+                }
+            }
+        }
+        assert!(corners > 50, "{corners}");
+    }
+
+    /// A web wider than the gap it crosses: neither edge is past the face
+    /// of the one chord before the other chord's centreline, and it is cut
+    /// at both faces all the same.
+    #[test]
+    fn a_wide_member_between_two_near_ones_is_cut_at_both_faces() {
+        let (sin, cos) = f64::to_radians(30.0).sin_cos();
+        let length = 170.0 / sin;
+        let out = outlines(
+            &[
+                m(p(0.0, 0.0), p(5000.0, 0.0), 100.0),
+                m(p(0.0, 170.0), p(5000.0, 170.0), 100.0),
+                m(p(2000.0, 0.0), p(2000.0 + length * cos, 170.0), 300.0),
+            ],
+            T,
+        )
+        .unwrap();
+        let ring = &out[2].ring;
+        assert_eq!(ring.len(), 4);
+        for q in ring {
+            assert!((q.y - 50.0).abs().min((q.y - 120.0).abs()) < 1e-6, "{q:?}");
+        }
+        assert!((area(&out[2]) - 300.0 * 70.0 / sin).abs() < 1e-6);
+        assert!(!overlap(&out[0], &out[2]) && !overlap(&out[1], &out[2]));
     }
 
     /// A stub no longer than half the width of what it stands on never comes
