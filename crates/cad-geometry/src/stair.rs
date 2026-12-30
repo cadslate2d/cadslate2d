@@ -273,10 +273,12 @@ fn label(sizing: &Sizing, at: Point2) -> Piece {
     }
 }
 
-/// Which tread a plan at [`CUT_HEIGHT`] cuts: the first whose riser tops
-/// it, counted from the foot.
-fn cut_tread(sizing: &Sizing) -> usize {
-    ((CUT_HEIGHT / sizing.riser).floor() as usize).clamp(1, sizing.treads().max(1))
+/// Which tread of a flight of `treads` from the foot a plan at
+/// [`CUT_HEIGHT`] cuts: the first whose riser tops it, counted from the
+/// foot. None when the plan passes above them all.
+fn cut_tread(sizing: &Sizing, treads: usize) -> Option<usize> {
+    let cut = (CUT_HEIGHT / sizing.riser).floor() as usize;
+    (cut < treads).then_some(cut)
 }
 
 /// A cut line across a flight: a zigzag break from `a` to `b`.
@@ -359,7 +361,7 @@ impl Stair {
         let (w, g) = (self.width, sizing.tread);
         let half = w / 2.0;
         let mut out = Drawing::default();
-        let cut = cut_tread(&sizing);
+        let cut = cut_tread(&sizing, self.flights(&sizing).0);
         match self.kind {
             Kind::Straight => {
                 let length = sizing.going();
@@ -380,9 +382,11 @@ impl Stair {
                     .push(Piece::Line(p(0.0, g / 2.0), p(0.0, length)));
                 out.walking
                     .push(arrow(p(0.0, length), Vec2::new(0.0, 1.0), 0.15));
-                let y = g * cut as f64 + g / 2.0;
-                out.cut
-                    .push(break_line(p(-half, y - g / 2.0), p(half, y + g / 2.0)));
+                if let Some(cut) = cut {
+                    let y = g * cut as f64 + g / 2.0;
+                    out.cut
+                        .push(break_line(p(-half, y - g / 2.0), p(half, y + g / 2.0)));
+                }
                 out.label.push(label(&sizing, p(half + 0.1, 0.0)));
             }
             Kind::L | Kind::U => {
@@ -455,7 +459,7 @@ impl Stair {
                     closed: false,
                 });
                 out.walking.push(arrow(walk_end, arrow_dir, 0.15));
-                if cut < first {
+                if let Some(cut) = cut {
                     let y = g * cut as f64 + g / 2.0;
                     out.cut
                         .push(break_line(p(-half, y - g / 2.0), p(half, y + g / 2.0)));
@@ -503,8 +507,10 @@ impl Stair {
                 let end = start + sweep;
                 out.walking
                     .push(arrow(at(rw, end), Vec2::new(-end.sin(), end.cos()), 0.15));
-                let angle = start + step * cut as f64 + step / 2.0;
-                out.cut.push(break_line(at(r0, angle), at(r1, angle)));
+                if let Some(cut) = cut {
+                    let angle = start + step * cut as f64 + step / 2.0;
+                    out.cut.push(break_line(at(r0, angle), at(r1, angle)));
+                }
                 out.label.push(label(&sizing, at(r1 + 0.1, start)));
             }
         }
@@ -981,6 +987,51 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    /// A plan at 1.2 m passes above a low stair, whose cut line was drawn a
+    /// tread past its end. A cut line is there when a tread of the flight it
+    /// is drawn on is above the plan, and lies on that flight.
+    #[test]
+    fn a_cut_line_lies_on_the_stair_and_a_stair_below_the_plan_has_none() {
+        let mut wrong = std::collections::BTreeMap::new();
+        for kind in [Kind::Straight, Kind::L, Kind::U, Kind::Helical] {
+            for width in [0.6, 0.9, 1.2] {
+                for centimetres in 1..=600 {
+                    let s = Stair {
+                        height: f64::from(centimetres) / 100.0,
+                        width,
+                        ..stair(kind)
+                    };
+                    // A tight helix is refused for its headroom.
+                    let Ok(sizing) = s.sizing() else { continue };
+                    let (first, _) = s.flights(&sizing);
+                    let climbs_past = sizing.riser * first as f64 > CUT_HEIGHT;
+                    let on_the_flight = |q: Point2| {
+                        if kind == Kind::Helical {
+                            let walking = s.newel + (width - s.newel) * 2.0 / 3.0;
+                            let from = q - p(-(s.newel + width) / 2.0, 0.0);
+                            let turned = from.y.atan2(from.x).rem_euclid(std::f64::consts::TAU);
+                            (s.newel - 1e-9..=width + 1e-9).contains(&from.length())
+                                && turned <= sizing.going() / walking + 1e-9
+                        } else {
+                            let end = sizing.tread * first as f64;
+                            q.x.abs() <= width / 2.0 + 1e-9 && (-1e-9..=end + 1e-9).contains(&q.y)
+                        }
+                    };
+                    let cut = s.plan().unwrap().cut;
+                    if cut.len() != usize::from(climbs_past)
+                        || !cut.iter().flat_map(points).all(on_the_flight)
+                    {
+                        wrong
+                            .entry(format!("{kind:?} {width} wide"))
+                            .or_insert_with(Vec::new)
+                            .push(centimetres);
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "heights in cm: {wrong:?}");
     }
 
     #[test]
