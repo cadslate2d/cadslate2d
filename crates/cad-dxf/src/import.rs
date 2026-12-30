@@ -2211,6 +2211,9 @@ impl<'a> Reader<'a> {
         for key in read.dropped {
             self.report.count_unsupported(key);
         }
+        if read.formatting_dropped {
+            self.report.formatting_dropped += 1;
+        }
         let mut pending = body.pending();
         pending.mleader_style = read.style;
         pending.mleader_sizes = read.sizes;
