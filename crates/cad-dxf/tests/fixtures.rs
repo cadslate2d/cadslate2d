@@ -4080,6 +4080,31 @@ fn an_image_and_its_copied_picture_come_back_from_our_own_dxf() {
     assert_eq!(export(&again.drawing), text);
 }
 
+/// Two pictures whose names differ only by case, accented letters included,
+/// have one name in the drawing: the second takes the next free one, and
+/// the file opens.
+#[test]
+fn pictures_named_alike_but_for_case_are_told_apart() {
+    let mut drawing = Drawing::new();
+    let mut tx = drawing.transaction();
+    for name in ["PLANTÃ", "XLANTÃ"] {
+        tx.add_image_def(cad_document::ImageDef::missing(name, 64, 48).unwrap())
+            .unwrap();
+    }
+    tx.commit();
+    let text = export(&drawing);
+    let alike = text.replace("XLANT\\U+00C3", "plant\\U+00E3");
+    assert_ne!(alike, text, "the second name is in the file, escaped");
+    let read = import(alike.as_bytes()).unwrap();
+    let names: Vec<&str> = read
+        .drawing
+        .image_defs()
+        .iter()
+        .map(|(_, def)| def.name.as_str())
+        .collect();
+    assert_eq!(names, ["PLANTÃ", "plantã (2)"]);
+}
+
 /// ADR-0042: IMAGEFRAME is the drawing's, kept in the raster variables;
 /// hidden, it is written and read back hidden, images or none.
 #[test]
