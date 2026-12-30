@@ -10,7 +10,9 @@ use cad_core::Point2;
 use cad_input::{ExpectedInput, Keyword};
 use cad_layout::{Cut, CutError, section};
 
-use crate::bsection::{GROUP, LAYERS, description, entities, mark, meets_a_stair_elsewhere};
+use crate::bsection::{
+    GROUP, LAYERS, description, entities, free_letter, mark, meets_a_stair_elsewhere,
+};
 use crate::floorplan::{DrawnPlan, PLAN_GROUP, drawn_plan, plan_holding};
 use crate::log::sentence;
 use crate::views::{draw_group, place_under};
@@ -92,31 +94,20 @@ impl BuildingSectionCommand {
         })
     }
 
-    /// The next letter free: A for the first section, B for the second.
-    fn letter(ctx: &CommandContext<'_>) -> char {
-        let taken = ctx
-            .drawing
-            .groups()
-            .iter()
-            .filter(|(_, g)| g.name.starts_with(GROUP))
-            .count();
-        char::from(b'A' + (taken % 26) as u8)
-    }
-
     /// Where the section goes by default: under the plan, clear of what is
     /// drawn there.
     fn default_place(plan: &DrawnPlan, cut: Cut, ctx: &CommandContext<'_>) -> Point2 {
         let Ok(cutting) = section(&plan.spec, &plan.resolved, cut) else {
             return plan.origin;
         };
-        let letter = Self::letter(ctx);
+        let letter = free_letter(ctx.drawing);
         place_under(ctx.drawing, ctx.space, plan.origin, plan.scale, |at| {
             entities(
                 &plan.spec,
                 &plan.stairs,
                 cut,
                 &cutting,
-                letter,
+                &letter,
                 at,
                 plan.scale,
             )
@@ -130,20 +121,20 @@ impl BuildingSectionCommand {
         let Ok(cutting) = section(&plan.spec, &plan.resolved, cut) else {
             return Step::Finished;
         };
-        let letter = Self::letter(ctx);
+        let letter = free_letter(ctx.drawing);
         let mut made = entities(
             &plan.spec,
             &plan.stairs,
             cut,
             &cutting,
-            letter,
+            &letter,
             at,
             plan.scale,
         );
         made.extend(mark(
             &plan.resolved.layout,
             cut,
-            letter,
+            &letter,
             plan.origin,
             plan.scale,
         ));
@@ -154,7 +145,7 @@ impl BuildingSectionCommand {
             &LAYERS,
             made,
             GROUP,
-            description(&plan.name, cut, letter, at, plan.scale),
+            description(&plan.name, cut, &letter, at, plan.scale),
         ) {
             Ok((_, name)) => ctx.message(format!(
                 "Section {letter}-{letter} of {} drawn as {name}: {:.2} m long, {:.2} m high.",
@@ -211,7 +202,7 @@ impl Command for BuildingSectionCommand {
                         &plan.stairs,
                         cut,
                         &cutting,
-                        '?',
+                        "?",
                         cursor,
                         plan.scale,
                     ) {
