@@ -157,6 +157,7 @@ Nothing is rotated: orientation is the (u, v) mapping of §1, applied by the mod
 What is sized by paper, not by k, and set when the operations are resolved, before measuring:
 - **Text, dimension text and arrows, balloons, and labels** are given in paper millimetres. They are multiplied by N, so they print the same size in every view, whatever its ratio.
 - **Dimensions.** A view's dimensions use a dimension style made for it: overall scale N and **linear factor 1/k** (DIMLFAC, DXF group 144). Their numbers read true size: in a 2:1 detail of a 1:3 sheet, k = 6, and a 10 mm feature drawn 60 units long reads 10.
+- **Dimensional constraints.** A view drawn at k other than 1 is a picture of the part, no longer its true size. So a length, a radius, or a diameter its geometry was held to is taken out when the view is scaled: a generated part brings them, and kept, they refused the scaling (#596). Its angles and its geometric constraints hold at any scale and stay. A view at k = 1 keeps them all.
 - **Hatch** spacing is set for paper: a view's hatch scale is multiplied by N, not k.
 - **Linetypes.**
   - **On a drawing with nothing else in it**, the composer sets LTSCALE to N, so dashes print alike in every view.

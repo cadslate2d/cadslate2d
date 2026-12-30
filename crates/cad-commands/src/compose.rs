@@ -10,10 +10,11 @@
 //! group `VIEW-id` whose description records how it was placed; views
 //! already on the sheet are read from those groups and never moved.
 
+use cad_core::tolerance::LinearTolerance;
 use cad_core::{Aabb, EntityId, Point2};
 use cad_document::{
-    DimStyle, DimStyleId, Drawing, Entity, Group, HatchStyle, Layer, LayoutId, Properties,
-    TextEntity,
+    ConstraintId, DimStyle, DimStyleId, Drawing, Entity, Group, HatchStyle, Kind, Layer, LayoutId,
+    Properties, TextEntity,
 };
 use cad_geometry::Transform;
 use cad_geometry::composition::{self, Angle, Looking, Placed, Role, ViewBox};
@@ -410,6 +411,33 @@ fn at_ratio(entity: &Entity, k: f64, origin: Point2) -> Entity {
         _ => {}
     }
     scaled
+}
+
+/// The dimensional constraints among `ids` that say what is no longer so
+/// once those are drawn `k` times as large: a length, a radius, a diameter.
+/// They are the part's true size, and a view at a scale of its own is a
+/// picture of it (ADR-0041 §4, #596). An angle is kept by any scale, as is
+/// a distance of nothing.
+fn untrue_at(drawing: &Drawing, ids: &[EntityId], k: f64) -> Vec<ConstraintId> {
+    let kept = |value: f64| LinearTolerance::DEFAULT.is_zero(value * k - value);
+    drawing
+        .constraints()
+        .iter()
+        .filter(|(_, constraint)| {
+            let scales = match constraint.kind {
+                Kind::Distance { value, .. }
+                | Kind::Radius { value }
+                | Kind::Diameter { value } => !kept(value),
+                _ => false,
+            };
+            scales
+                && constraint
+                    .references
+                    .iter()
+                    .all(|r| ids.contains(&r.entity))
+        })
+        .map(|(id, _)| id)
+        .collect()
 }
 
 fn shifted(b: &Aabb, origin: Point2) -> Aabb {
@@ -871,6 +899,16 @@ pub fn compose(
             )
         })
         .collect();
+    // What each view at a scale of its own did to its objects, and the
+    // constraints that are not so at that scale.
+    let scaled: Vec<Option<(Transform, Vec<ConstraintId>)>> = views
+        .iter()
+        .map(|view| {
+            let k = sheet.frame.magnification(view.ratio?);
+            let scaling = Transform::scaling(view.origin, k)?;
+            Some((scaling, untrue_at(drawing, &view.entities, k)))
+        })
+        .collect();
     let title_layer = drawing.layers().find(TITLE_LAYER);
     let section_layer = drawing.layers().find(SECTION_LAYER);
     let center = drawing.linetypes().find("CENTER");
@@ -961,6 +999,19 @@ pub fn compose(
                 .replace_whole(id, entity)
                 .map_err(|e| e.to_string())?;
             members.push(id);
+        }
+        if let Some((scaling, untrue)) = &scaled[i] {
+            for id in untrue {
+                transaction
+                    .remove_constraint(*id)
+                    .map_err(|e| e.to_string())?;
+            }
+            // The rest hold as they did, an angle's place going with it.
+            transaction.restate_constraints(&view.entities, scaling);
+            transaction.restate_constraints(
+                &view.entities,
+                &Transform::translation(placed.origin - view.origin),
+            );
         }
         for entity in &fresh[i] {
             let layer = fresh_layer_ids

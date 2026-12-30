@@ -1460,6 +1460,163 @@ fn a_detail_view_by_intent_is_drawn_at_its_ratio() {
     assert!(shown.unwrap().starts_with("10.00"));
 }
 
+/// A sheet at 1:1 with a view of `operations` placed as `how` says.
+fn sheet_with_a_part(how: &str, operations: &str) -> Harness {
+    let mut h = Harness::new();
+    h.enter_all(&["UNITS", "mm"]);
+    h.session
+        .run_intent(&document(&format!(
+            r#"
+        {{"op": "title_block", "paper": "A2", "scale": 1, "title": "PART", "at": [0, 0]}},
+        {{"op": "view", "id": "part", {how}, "operations": [{operations}]}}
+    "#
+        )))
+        .unwrap_or_else(|e| panic!("{operations}: {e:?}: {:?}", h.log()));
+    h
+}
+
+/// The drawing's constraints: how many are geometric, and the names and
+/// values of the dimensional ones.
+fn constraints_of(h: &Harness) -> (usize, Vec<(String, f64)>) {
+    let rows = h.session.drawing().constraints();
+    let dimensional: Vec<(String, f64)> = rows
+        .iter()
+        .filter_map(|(_, c)| Some((c.name.clone(), c.kind.value()?)))
+        .collect();
+    (rows.iter().count() - dimensional.len(), dimensional)
+}
+
+/// The box of what the view draws but its text and dimensions, its size.
+fn drawn_size(h: &Harness) -> Vec2 {
+    let drawing = h.session.drawing();
+    let (_, group) = drawing
+        .groups()
+        .iter()
+        .find(|(_, g)| g.name == "VIEW-part")
+        .unwrap();
+    let b = group
+        .members
+        .iter()
+        .filter_map(|id| drawing.entity(*id))
+        .filter(|e| !matches!(e, Entity::Text(_) | Entity::Dimension(_)))
+        .map(|e| e.bounds(drawing.tables()))
+        .reduce(|a, b| a.union(&b))
+        .unwrap();
+    b.max() - b.min()
+}
+
+/// #596: a view at its own scale holds any part the generators make. It is
+/// a picture of the part, so its lengths and radii are no longer held to
+/// the true ones, which refused it; what shapes the part still holds.
+#[test]
+fn a_view_at_its_own_scale_holds_every_generated_part() {
+    let free = r#""placed": "free""#;
+    for part in [
+        r#"{"op": "plate", "corner": [0, 0], "width": 40, "height": 30}"#,
+        r#"{"op": "plate", "corner": [0, 0], "width": 40, "height": 30, "fillet": 5, "hole_diameter": 4, "hole_offset": 6}"#,
+        r#"{"op": "plate", "corner": [0, 0], "width": 40, "height": 30, "chamfer": 3}"#,
+        r#"{"op": "slot", "center": [0, 0], "length": 30, "width": 10, "angle": 20}"#,
+        r#"{"op": "hole_pattern", "first": [0, 0], "diameter": 5, "rows": 2, "columns": 3, "row_spacing": 12, "column_spacing": 15}"#,
+        r#"{"op": "bolt_circle", "center": [0, 0], "pitch_diameter": 50, "count": 6, "hole_diameter": 6, "start_angle": 15}"#,
+        r#"{"op": "round_flange", "center": [0, 0], "outer_diameter": 80, "bore_diameter": 25, "pitch_diameter": 55, "count": 6, "hole_diameter": 8}"#,
+        r#"{"op": "rectangular_flange", "center": [0, 0], "width": 60, "height": 50, "bore_diameter": 20, "hole_diameter": 6, "hole_offset": 8}"#,
+    ] {
+        let at_sheet = sheet_with_a_part(free, part);
+        let (relations, sizes) = constraints_of(&at_sheet);
+        assert!(!sizes.is_empty(), "{part}");
+        for (scale, k) in [("2:1", 2.0), ("1:2", 0.5)] {
+            let scaled = sheet_with_a_part(&format!(r#"{free}, "scale": "{scale}""#), part);
+            let (kept, left) = constraints_of(&scaled);
+            assert_eq!(kept, relations, "{scale} {part}");
+            // A pattern's angle may stay: it is one at any scale.
+            assert!(
+                left.iter().all(|(name, _)| name.starts_with("ang")),
+                "{scale} {part}: {left:?}"
+            );
+            let (was, is) = (drawn_size(&at_sheet), drawn_size(&scaled));
+            assert!(
+                (is.x - k * was.x).abs() < 1e-6 && (is.y - k * was.y).abs() < 1e-6,
+                "{scale} {part}: {was:?} became {is:?}"
+            );
+        }
+    }
+}
+
+/// #596: only what the scale makes untrue is taken out — of the view that
+/// is scaled. An angle holds at any scale, and its dimension line goes with
+/// it; the lengths of a view at the sheet's scale stay, said or not.
+#[test]
+fn a_scaled_view_keeps_its_angles_and_other_views_their_lengths() {
+    let framed = |scale: &str| {
+        let mut h = run(r#"{"op": "line", "points": [[0, 0], [40, 0]]},
+            {"op": "line", "points": [[0, 0], [30, 30]]},
+            {"op": "constrain_dimension", "measure": "angular", "of": {"id": 1, "near": [35, 0]}, "and": {"id": 2, "near": [25, 25]}, "at": [20, 8]},
+            {"op": "constrain_dimension", "measure": "aligned", "of": {"id": 1}, "at": [20, -8]},
+            {"op": "dim_linear", "from": [0, 0], "to": [40, 0], "at": [20, -20]}"#);
+        let wedge = h.ids();
+        h.session
+            .run_intent(&document(
+                r#"{"op": "title_block", "paper": "A2", "scale": 1, "title": "PART", "at": [0, 0]}"#,
+            ))
+            .unwrap();
+        h.session.select_only(&wedge);
+        h.enter_all(&["VIEWFRAME", "0,0", "part", "", "Free", scale, "No"]);
+        assert!(
+            h.log().last().unwrap().starts_with("1 view placed"),
+            "{scale}: {:?}",
+            h.log()
+        );
+        h
+    };
+    for scale in ["", "1:1"] {
+        let (_, sizes) = constraints_of(&framed(scale));
+        let names: Vec<&str> = sizes.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["ang1", "d1"], "{scale:?}");
+    }
+    let mut h = framed("2:1");
+    // One undo brings the length back with the lines it is of.
+    h.undo();
+    assert_eq!(constraints_of(&h).1.len(), 2);
+    h.redo();
+    let (_, sizes) = constraints_of(&h);
+    assert_eq!(sizes.len(), 1, "{sizes:?}");
+    assert!(sizes[0].0 == "ang1" && (sizes[0].1 - 45f64.to_radians()).abs() < 1e-9);
+    let drawing = h.session.drawing();
+    let sheet = crate::compose::sheet_of(drawing).unwrap();
+    let origin = crate::compose::views_on(drawing, &sheet.group)[0].origin;
+    let (_, angle) = drawing.constraints().iter().next().unwrap();
+    let place = angle.place.unwrap();
+    assert!(
+        place.distance_to(origin + Vec2::new(40.0, 16.0)) < 1e-6,
+        "{place:?} from {origin:?}"
+    );
+    // The dimension drawn still reads the true length.
+    let shown = drawing.entities().find_map(|(_, e)| match e {
+        Entity::Dimension(d) => d
+            .layout(drawing.tables().dim_style(d.style))
+            .text
+            .map(|text| text.content),
+        _ => None,
+    });
+    assert!(shown.unwrap().starts_with("40.00"));
+    // A part beside it, at the sheet's scale, keeps its own.
+    h.session
+        .run_intent(&document(
+            r#"{"op": "view", "id": "whole", "placed": "free", "operations": [
+                {"op": "slot", "center": [0, 0], "length": 30, "width": 10}]}"#,
+        ))
+        .unwrap_or_else(|e| panic!("{e:?}: {:?}", h.log()));
+    let (_, sizes) = constraints_of(&h);
+    assert!(
+        sizes
+            .iter()
+            .filter(|(name, _)| !name.starts_with("ang"))
+            .count()
+            >= 2,
+        "{sizes:?}"
+    );
+}
+
 /// A detail at its own scale is that scale in any unit: a 2:1 detail on
 /// a 1:3 sheet is drawn six times true size in centimetres and inches as
 /// in millimetres. It was enlarged by the drawing units to the paper
