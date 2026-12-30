@@ -384,11 +384,12 @@ fn has_a_visible_gap(dashes: &[f64], width: f64) -> bool {
 
 /// The content stream: every shown entity of the space, in the drawing
 /// order (ADR-0032),
-/// each part with its look, inside the page's clip. On a
+/// each part with its look, inside a clip to the plotted area. On a
 /// layout, for each viewport that is on, the model's entities through it,
 /// inside a clip to its frame; then the paper's entities at the page's
 /// placement over them all, as the screen draws them (#413) — a viewport
-/// itself draws nothing. With it, the pictures the stream draws.
+/// itself draws nothing. With it, the pictures the stream draws. How far
+/// beyond the area the outer clip reaches, [`Page::clip`] says.
 fn content(
     drawing: &Drawing,
     space: LayoutId,
