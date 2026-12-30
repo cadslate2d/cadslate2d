@@ -808,6 +808,16 @@ fn control_spaced(value: &str) -> std::borrow::Cow<'_, str> {
     )
 }
 
+/// `value` as a DXF file holds it: a caret there begins the code of a
+/// control character, `^I` for a tab, and one of its own is `^` and a
+/// space (#637).
+fn careted(value: &str) -> std::borrow::Cow<'_, str> {
+    if !value.contains('^') {
+        return std::borrow::Cow::Borrowed(value);
+    }
+    std::borrow::Cow::Owned(value.replace('^', "^ "))
+}
+
 /// The name of the n-th dimension's anonymous block, counting from one.
 fn dimension_block_name(n: usize) -> String {
     format!("*D{n}")
@@ -916,8 +926,9 @@ impl Writer {
         // character a DWG's length-counted string may hold (#430) is a
         // space there, as the reader takes one in a text's words, so the
         // file saved again is the file read. The records a DWG is written
-        // from keep the character itself.
-        let line = control_spaced(&value);
+        // from keep the character itself, and a caret as it is.
+        let spaced = control_spaced(&value);
+        let line = careted(&spaced);
         debug_assert!(
             !line.contains(['\n', '\r']),
             "a group value is one line: {line:?}"
@@ -4467,6 +4478,48 @@ mod tests {
             ),
             original
         );
+    }
+
+    /// #637: a caret is written `^` and a space, since one before another
+    /// character is a control character's code, and comes back alone: in a
+    /// TEXT, in an MTEXT — at the end of a piece too — and in a name. A
+    /// DWG, written from the records, has no such codes.
+    #[test]
+    fn a_caret_is_written_as_its_code_and_survives() {
+        let long = format!("{}^I^ I", "x".repeat(MTEXT_PIECE - 1));
+        let words = ["x^2", "^I", "^ I", "^^ ^", "a\tb", &long];
+        for words in words {
+            let mut drawing = Drawing::new();
+            let mut tx = drawing.transaction();
+            tx.add_layer(Layer::named("P^I")).unwrap();
+            tx.insert(TextEntity::new(Point2::ORIGIN, 2.5, 0.0, words))
+                .unwrap();
+            let at = Point2::new(0.0, 10.0);
+            tx.insert(MTextEntity::new(at, 60.0, 2.5, 0.0, words.to_owned()))
+                .unwrap();
+            tx.commit();
+            let text = export(&drawing);
+            let written = words.replace('^', "^ ");
+            assert!(text.contains(&format!("\n  1\n{written}\n")), "{text}");
+            assert!(text.contains("\nP^ I\n"));
+            let back = crate::import(text.as_bytes()).unwrap();
+            assert!(back.drawing.layers().find("P^I").is_some());
+            assert_eq!(back.report.formatting_dropped, 0, "{words:?}");
+            let contents: Vec<&str> = back
+                .drawing
+                .entities()
+                .map(|(_, entity)| match entity {
+                    Entity::Text(text) => text.content.as_str(),
+                    Entity::MText(text) => text.content.as_str(),
+                    other => panic!("{other:?}"),
+                })
+                .collect();
+            assert_eq!(contents, [words, words]);
+            assert_eq!(export(&back.drawing), text);
+            let records = export_records(&drawing);
+            let text = records.iter().find(|r| r.kind == "TEXT").unwrap();
+            assert!(text.groups.contains(&(1, words.to_owned())), "{text:?}");
+        }
     }
 
     /// Words that read like an escape — `\U+0041` in a note about escapes

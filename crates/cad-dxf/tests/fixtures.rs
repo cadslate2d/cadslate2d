@@ -2295,6 +2295,36 @@ fn paragraphs(drawing: &Drawing) -> Vec<MTextEntity> {
         .collect()
 }
 
+/// #637: a file has a control character of its words as a caret and a
+/// letter, and a caret as one and a space: the tab after a list's number, a
+/// line break, a power, a stacked fit, a dimension's own text, a layer's
+/// name. A caret another program left bare is one.
+#[test]
+fn caret_codes_from_another_writer() {
+    let import = load("valid", "ezdxf-r2010-caret-codes.dxf").unwrap();
+    let drawing = &import.drawing;
+    let words: Vec<String> = paragraphs(drawing).into_iter().map(|p| p.content).collect();
+    assert_eq!(words, ["1.\tFirst x^2", "one\ntwo", "H7/g6 and A^B"]);
+    let mut lines = Vec::new();
+    let mut over = Vec::new();
+    for (_, entity) in drawing.entities() {
+        match entity {
+            Entity::Text(text) => lines.push(text.content.as_str()),
+            Entity::Dimension(dimension) => over.push(dimension.text_override.as_deref()),
+            _ => {}
+        }
+    }
+    assert_eq!(lines, ["x^2", "a\tb", "^ I", "ends ^", "A^B x^2"]);
+    assert_eq!(over, [Some("k^2")]);
+    assert!(drawing.layers().find("P^Q").is_some());
+    // The stack alone is formatting the drawing does not hold.
+    assert_eq!(import.report.formatting_dropped, 1);
+    let text = export(drawing);
+    let back = import_back(&text);
+    assert_eq!(paragraphs(&back)[0].content, "1.\tFirst x^2");
+    assert_eq!(export(&back), text, "export → import → export");
+}
+
 /// An R12 file from another writer with TEXT in every justification and
 /// a STYLE table imports as written; what the drawing cannot hold — fit
 /// text — is reported.

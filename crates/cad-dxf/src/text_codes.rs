@@ -10,6 +10,8 @@
 //! a stacked fraction becomes `a/b`, and every other code is dropped — and
 //! the report says so.
 
+use crate::import::LINE_FEED_IN_A_LINE;
+
 /// A single-line text's words — a TEXT's, an attribute's — with its codes
 /// resolved; whether anything was dropped. It is one line: a line break or
 /// another control character but a tab, which a DWG's length-counted
@@ -72,7 +74,8 @@ pub(crate) fn plain_text(text: &str) -> (String, bool) {
 
 /// An MTEXT's words with the formatting taken out: paragraph breaks become
 /// line breaks; whether any formatting was dropped. An ASCII control
-/// character but a tab or a break is a space, and dropped, as the writer
+/// character but a tab or a break — a line feed, or what stands for one
+/// where a file has `^J` (#637) — is a space, and dropped, as the writer
 /// puts one in the file (#430): words that held a NUL would otherwise lay
 /// out otherwise when read again. A C1 control is a character the writer
 /// escapes, and is kept.
@@ -123,6 +126,7 @@ pub(crate) fn plain_mtext(text: &str) -> (String, bool) {
                 Some(_) => dropped = true,
                 None => dropped = true,
             },
+            LINE_FEED_IN_A_LINE => out.push('\n'),
             c if c.is_ascii_control() && c != '\t' && c != '\n' => {
                 out.push(' ');
                 dropped = true;

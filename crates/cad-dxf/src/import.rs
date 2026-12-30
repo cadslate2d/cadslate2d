@@ -304,11 +304,16 @@ pub fn import_with_limits(bytes: &[u8], limits: &ImportLimits) -> Result<Import,
 /// its code page — Windows-1252 in practice — with every other character
 /// written `\U+XXXX` (#358). Bytes that are not UTF-8 are read as
 /// Windows-1252, and each escape as the character it stands for, as
-/// [`read_as_character`] says.
+/// [`read_as_character`] says, after the caret codes, which are written
+/// last (#637).
 fn decoded(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
     let text = match std::str::from_utf8(bytes) {
         Ok(text) => std::borrow::Cow::Borrowed(text),
         Err(_) => std::borrow::Cow::Owned(bytes.iter().map(|&b| windows_1252(b)).collect()),
+    };
+    let text = match text {
+        std::borrow::Cow::Borrowed(text) => uncareted(text),
+        std::borrow::Cow::Owned(text) => std::borrow::Cow::Owned(uncareted(&text).into_owned()),
     };
     match text {
         std::borrow::Cow::Borrowed(text) => unescaped(text, read_as_character),
@@ -316,6 +321,39 @@ fn decoded(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
             std::borrow::Cow::Owned(unescaped(&text, read_as_character).into_owned())
         }
     }
+}
+
+/// What stands in the text for the line feed a `^J` is, which would split
+/// the line it is on: a vertical tab, which breaks a paragraph as well
+/// ([`plain_mtext`]) and is a space in a line, as a line feed is.
+pub(crate) const LINE_FEED_IN_A_LINE: char = '\u{B}';
+
+/// `text` with the caret codes of a DXF file read (#637): `^` and a space
+/// is a caret, `^I` a tab, `^J` a line feed, and `^M` a carriage return.
+/// A caret before anything else is left as it is: the other control
+/// characters say nothing in words, while a file of a program that writes
+/// a caret bare, as ours to 0.4.0 did, means `A^B` by `A^B`. A DWG's
+/// strings have no such codes, and never come here.
+fn uncareted(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('^') {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let code = match (c, chars.peek()) {
+            ('^', Some(' ')) => Some('^'),
+            ('^', Some('I')) => Some('\t'),
+            ('^', Some('J')) => Some(LINE_FEED_IN_A_LINE),
+            ('^', Some('M')) => Some('\r'),
+            _ => None,
+        };
+        if code.is_some() {
+            chars.next();
+        }
+        out.push(code.unwrap_or(c));
+    }
+    std::borrow::Cow::Owned(out)
 }
 
 /// Whether a `\U+XXXX` escape of `c` is read as `c`: all but an ASCII
@@ -6666,6 +6704,21 @@ mod tests {
         // the words after it (#394).
         assert_eq!(decoded(b"\\U+005CU+0041"), "\\U+0041");
         assert_eq!(decoded(b"\\\\U+005CU+0041"), "\\\\U+0041");
+    }
+
+    /// #637: a control character is a caret and a letter in a DXF file, and
+    /// a caret is one and a space. A line feed does not split its line. A
+    /// caret before anything else was written bare.
+    #[test]
+    fn caret_codes_read_as_their_characters() {
+        assert_eq!(decoded(b"1.^IFirst x^ 2"), "1.\tFirst x^2");
+        assert_eq!(decoded(b"^ I ^  I ^ ^ "), "^I ^ I ^^");
+        assert_eq!(decoded(b"a^Jb^Mc"), "a\u{B}b\rc");
+        assert_eq!(decoded(b"A^B x^2 a^^b ^i ^"), "A^B x^2 a^^b ^i ^");
+        assert_eq!(decoded(b"x^\n1\n"), "x^\n1\n");
+        // A caret by its escape is one already, and the bytes of the code
+        // page are read as they are beside a code.
+        assert_eq!(decoded(b"\\U+005EI caf\xe9^ "), "^I café^");
     }
 
     /// A character beyond the first 65,536 — an emoji, a mathematical
