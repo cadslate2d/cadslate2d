@@ -18,6 +18,7 @@ use cad_input::{ExpectedInput, InputKind, Keyword};
 
 use super::modify::{NOTHING_SELECTED, SELECT_OBJECTS, counted, selection_expected};
 use crate::command::angle_degrees;
+use crate::log::refusal;
 use crate::{Command, CommandContext, CommandInput, OverlayItem, Prompt, Step};
 
 const YES: Keyword = Keyword::new("Yes");
@@ -48,7 +49,7 @@ fn explain(ctx: &CommandContext<'_>, name: &str, error: TransactionError) -> Str
         TransactionError::PermanentBlock => {
             format!("\"{}\" is the drawing itself.", Block::MODEL_SPACE)
         }
-        other => other.to_string(),
+        other => refusal(other),
     }
 }
 
@@ -369,7 +370,7 @@ impl InsertCommand {
             }
             Err(error) => {
                 drop(transaction);
-                ctx.message(format!("{} cannot be inserted: {error}.", file.name));
+                ctx.refuse(format_args!("Cannot insert {}: {error}", file.name));
                 None
             }
         }
@@ -384,7 +385,7 @@ impl InsertCommand {
             // Refused, said, never a panic (#383).
             Err(error) => {
                 drop(transaction);
-                ctx.message(format!("The block cannot be placed: {error}."));
+                ctx.refuse(format_args!("The block cannot be placed: {error}"));
             }
         }
         Step::Finished

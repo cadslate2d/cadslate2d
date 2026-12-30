@@ -9,6 +9,7 @@ use cad_document::{Entity, Properties, PurgeScope, Purged, TransactionError};
 use cad_input::{ExpectedInput, InputKind, Keyword};
 
 use super::modify::selection_expected;
+use crate::log::refusal;
 use crate::{Command, CommandContext, CommandInput, Prompt, Step};
 
 // ── MATCHPROP ──
@@ -491,7 +492,7 @@ impl TableKind {
             | E::BadDimStyleName(error)
             | E::BadBlockName(error)
             | E::BadLayoutName(error) => error.explain(self.noun()),
-            other => format!("{other}."),
+            other => refusal(other),
         }
     }
 }

@@ -127,7 +127,7 @@ impl ImageAttachCommand {
             }
             Err(error) => {
                 drop(transaction);
-                ctx.message(crate::log::sentence(&format!("No image: {error}")));
+                ctx.refuse(format_args!("No image: {error}"));
             }
         }
     }
@@ -366,7 +366,7 @@ impl Command for ImageCommand {
                     }
                     Err(error) => {
                         drop(transaction);
-                        ctx.message(crate::log::sentence(&error.to_string()));
+                        ctx.refuse(error);
                     }
                 }
                 return Step::Finished;
@@ -398,7 +398,7 @@ impl Command for ImageCommand {
                     }
                     Err(error) => {
                         drop(transaction);
-                        ctx.message(crate::log::sentence(&error.to_string()));
+                        ctx.refuse(error);
                     }
                 }
                 return Step::Finished;

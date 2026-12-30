@@ -103,7 +103,7 @@ fn ptype_sets_the_style_by_keyword_or_number_as_one_undoable_change_that_redraws
     h.enter("66");
     assert_eq!(h.prompt(), "Enter point size <1>:");
     h.enter("0");
-    assert_eq!(last(&h), "the point size must be a positive number.");
+    assert_eq!(last(&h), "The point size must be a positive number.");
     h.enter("4");
     assert_eq!(last(&h), "Point style: cross in a square (66), size 4.");
     // Enter keeps what there is.

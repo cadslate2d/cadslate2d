@@ -109,7 +109,7 @@ impl CopyClipCommand {
             Ok(brought) => brought,
             Err(error) => {
                 drop(transaction);
-                ctx.message(format!("The objects cannot be copied: {error}."));
+                ctx.refuse(format_args!("The objects cannot be copied: {error}"));
                 return Step::Finished;
             }
         };
@@ -216,7 +216,7 @@ impl PasteClipCommand {
             }
             Err(error) => {
                 drop(transaction);
-                ctx.message(format!("The clipboard cannot be pasted: {error}."));
+                ctx.refuse(format_args!("The clipboard cannot be pasted: {error}"));
             }
         }
         *ctx.clipboard = Some(clipboard);

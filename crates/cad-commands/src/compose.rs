@@ -20,6 +20,7 @@ use cad_geometry::Transform;
 use cad_geometry::composition::{self, Angle, Looking, Placed, Role, ViewBox};
 use serde_json::json;
 
+use crate::log::refusal;
 use crate::titleblock::{self, SheetFrame};
 
 /// The prefix of a view's group: `VIEW-front`.
@@ -102,18 +103,14 @@ pub fn centre(drawing: &mut Drawing, space: LayoutId) -> Result<Option<usize>, S
         .collect();
     let mut transaction = drawing.transaction().in_space(space);
     for (id, entity) in moved {
-        transaction
-            .replace_whole(id, entity)
-            .map_err(|e| e.to_string())?;
+        transaction.replace_whole(id, entity).map_err(refusal)?;
     }
     for (id, mut group) in views.iter().cloned() {
         if let Some(mut record) = ViewRecord::read(&group.description) {
             record.origin = record.origin + by;
             record.title_at = record.title_at.map(|p| p + by);
             group.description = record.to_json();
-            transaction
-                .replace_group(id, group)
-                .map_err(|e| e.to_string())?;
+            transaction.replace_group(id, group).map_err(refusal)?;
         }
     }
     transaction.commit();
@@ -789,13 +786,7 @@ pub fn compose(
                 ),
             }
         }
-        other => {
-            let mut said = other.to_string();
-            if let Some(first) = said.get_mut(0..1) {
-                first.make_ascii_uppercase();
-            }
-            format!("{said}.")
-        }
+        other => refusal(other),
     })?;
 
     // Moved where they go, with their titles, as one transaction.
@@ -945,7 +936,7 @@ pub fn compose(
         Some(id) => id,
         None => transaction
             .add_layer(sheet_layer(TITLE_LAYER))
-            .map_err(|e| e.to_string())?,
+            .map_err(refusal)?,
     };
     let marks = match (placed_markers.is_empty(), section_layer) {
         (true, _) => None,
@@ -957,11 +948,11 @@ pub fn compose(
                     .add_linetype(
                         cad_document::LinetypeDef::built_in_named("CENTER").expect("built in"),
                     )
-                    .map_err(|e| e.to_string())?,
+                    .map_err(refusal)?,
             };
             let mut layer = sheet_layer(SECTION_LAYER);
             layer.linetype = cad_document::Linetype::Named(linetype);
-            Some(transaction.add_layer(layer).map_err(|e| e.to_string())?)
+            Some(transaction.add_layer(layer).map_err(refusal)?)
         }
     };
     for (i, entities) in placed_markers {
@@ -977,7 +968,7 @@ pub fn compose(
                             ..Properties::default()
                         },
                     )
-                    .map_err(|e| e.to_string())?,
+                    .map_err(refusal)?,
             );
         }
         let mut group = Group::named(section_group(&sheet.group, letter), members);
@@ -989,7 +980,7 @@ pub fn compose(
         })
         .to_string();
         group.selectable = false;
-        transaction.add_group(group).map_err(|e| e.to_string())?;
+        transaction.add_group(group).map_err(refusal)?;
     }
     let mut fresh_layer_ids: Vec<(&'static str, cad_document::LayerId)> = Vec::new();
     for (name, found) in fresh_layers {
@@ -998,17 +989,13 @@ pub fn compose(
         }
         let id = match found {
             Some(id) => id,
-            None => transaction
-                .add_layer(sheet_layer(name))
-                .map_err(|e| e.to_string())?,
+            None => transaction.add_layer(sheet_layer(name)).map_err(refusal)?,
         };
         fresh_layer_ids.push((name, id));
     }
     let mut styles: Vec<(usize, DimStyleId, DimStyleId)> = Vec::new();
     for (view, from, style) in derived {
-        let made = transaction
-            .add_dim_style(style)
-            .map_err(|e| e.to_string())?;
+        let made = transaction.add_dim_style(style).map_err(refusal)?;
         styles.push((view, from, made));
     }
     for (i, entities) in moved {
@@ -1023,16 +1010,12 @@ pub fn compose(
             {
                 d.style = *to;
             }
-            transaction
-                .replace_whole(id, entity)
-                .map_err(|e| e.to_string())?;
+            transaction.replace_whole(id, entity).map_err(refusal)?;
             members.push(id);
         }
         if let Some((scaling, untrue)) = &scaled[i] {
             for id in untrue {
-                transaction
-                    .remove_constraint(*id)
-                    .map_err(|e| e.to_string())?;
+                transaction.remove_constraint(*id).map_err(refusal)?;
             }
             // The rest hold as they did, an angle's place going with it.
             transaction.restate_constraints(&view.entities, scaling);
@@ -1056,7 +1039,7 @@ pub fn compose(
                             ..Properties::default()
                         },
                     )
-                    .map_err(|e| e.to_string())?,
+                    .map_err(refusal)?,
             );
         }
         let title = titles[i].transformed(&Transform::translation(placed.origin - Point2::ORIGIN));
@@ -1069,7 +1052,7 @@ pub fn compose(
                     ..Properties::default()
                 },
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(refusal)?;
         members.push(title);
         let mut group = Group::named(view_group(&sheet.group, &view.id), members);
         group.description = ViewRecord {
@@ -1086,7 +1069,7 @@ pub fn compose(
         }
         .to_json();
         group.selectable = false;
-        transaction.add_group(group).map_err(|e| e.to_string())?;
+        transaction.add_group(group).map_err(refusal)?;
     }
     transaction.commit();
     Ok(views.iter().map(|v| v.id.clone()).collect())

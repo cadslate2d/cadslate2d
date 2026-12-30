@@ -15,6 +15,7 @@ use cad_input::{ExpectedInput, InputKind, Keyword};
 use super::color::NOT_A_COLOR;
 use super::linetype::unknown_linetype;
 use super::lweight::NOT_A_LINEWEIGHT;
+use crate::log::refusal;
 use crate::{Command, CommandContext, CommandInput, Prompt, Step};
 
 const LIST: Keyword = Keyword::new("?");
@@ -166,7 +167,7 @@ pub(super) fn explain(ctx: &CommandContext<'_>, error: TransactionError) -> Stri
             "Layer \"{}\" is frozen: thaw it before making it current.",
             name(id)
         ),
-        other => other.to_string(),
+        other => refusal(other),
     }
 }
 
@@ -490,7 +491,7 @@ impl Command for LayerCommand {
                                     transaction.commit();
                                     self.state = State::LtypeLayers(Linetype::Named(id));
                                 }
-                                Err(error) => ctx.message(error.to_string()),
+                                Err(error) => ctx.refuse(error),
                             }
                         }
                         None => ctx.message(unknown_linetype(text.trim())),

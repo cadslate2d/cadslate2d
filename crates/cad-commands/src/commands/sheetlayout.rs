@@ -13,6 +13,7 @@ use cad_document::{Entity, Layer, Layout, Properties, ViewportEntity};
 use cad_input::{ExpectedInput, InputKind};
 
 use crate::compose::{sheet_of, sheet_scale};
+use crate::log::refusal;
 use crate::settings::Paper;
 use crate::{Command, CommandContext, CommandInput, Prompt, Step};
 
@@ -72,15 +73,15 @@ fn make(ctx: &mut CommandContext<'_>) -> Result<String, String> {
     let mut transaction = ctx.drawing.transaction();
     let layout = transaction
         .add_layout(Layout::named(name.clone()))
-        .map_err(|e| e.to_string())?;
+        .map_err(refusal)?;
     transaction
         .set_layout_sheet(layout, Vec2::new(w, h))
-        .map_err(|e| e.to_string())?;
+        .map_err(refusal)?;
     let layer = match found {
         Some(id) => id,
         None => transaction
             .add_layer(Layer::named(VIEWPORTS))
-            .map_err(|e| e.to_string())?,
+            .map_err(refusal)?,
     };
     // The whole paper, showing the sheet's middle at a paper millimetre
     // to every `per_mm` drawing units: 1:N.
@@ -100,7 +101,7 @@ fn make(ctx: &mut CommandContext<'_>) -> Result<String, String> {
                 ..Properties::default()
             },
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(refusal)?;
     transaction.commit();
     Ok(format!(
         "Layout {name}: {} {}, the sheet through one viewport at {}.",

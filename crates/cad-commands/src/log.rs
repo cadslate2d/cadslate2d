@@ -76,11 +76,18 @@ impl CommandLog {
     }
 }
 
+/// Why something was refused, as the log says it: the error's words as a
+/// sentence. For the error a command hands on as text; one it logs at once
+/// goes through `CommandContext::refuse`, which says it the same way (#623).
+pub(crate) fn refusal(error: impl std::fmt::Display) -> String {
+    sentence(&error.to_string())
+}
+
 /// `text` as a sentence of the log: a capital first, a period last. A
 /// command's refusal must be one, for that is how the intent run tells its
 /// reason from the rest of what it says (#369); a
 /// `TransactionError`'s `Display` begins small and ends bare.
-pub(crate) fn sentence(text: &str) -> String {
+fn sentence(text: &str) -> String {
     let text = text.trim_end();
     let mut chars = text.chars();
     let mut out: String = chars

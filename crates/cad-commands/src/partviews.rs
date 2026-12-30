@@ -88,7 +88,7 @@ pub fn parse_in(text: &str, drawing: LengthUnit) -> Result<Part, String> {
 /// A part from its JSON; why not, said.
 pub fn parse(text: &str) -> Result<Part, String> {
     let value: Value =
-        serde_json::from_str(text).map_err(|e| format!("The part cannot be read: {e}"))?;
+        serde_json::from_str(text).map_err(|e| format!("The part cannot be read: {e}."))?;
     let number = |v: &Value, what: &str| {
         v.as_f64()
             .ok_or_else(|| format!("The part's {what} must be a number."))

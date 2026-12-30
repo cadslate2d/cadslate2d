@@ -124,7 +124,7 @@ pub(super) fn commit(dimension: DimensionEntity, ctx: &mut CommandContext<'_>) -
         }
         Err(error) => {
             drop(transaction);
-            ctx.message(error.to_string());
+            ctx.refuse(error);
             Step::Continue
         }
     }

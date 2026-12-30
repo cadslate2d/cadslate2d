@@ -13,6 +13,7 @@ use cad_input::{ExpectedInput, InputKind, Keyword};
 
 use super::layer::names;
 use super::ltscale::display;
+use crate::log::refusal;
 use crate::{Command, CommandContext, CommandInput, Prompt, Step};
 
 const LIST: Keyword = Keyword::new("?");
@@ -100,7 +101,7 @@ fn explain(ctx: &CommandContext<'_>, error: TransactionError) -> String {
         TransactionError::TextStyleInUse(id) => {
             format!("Text style \"{}\" is used by a text.", name(id))
         }
-        other => other.to_string(),
+        other => refusal(other),
     }
 }
 

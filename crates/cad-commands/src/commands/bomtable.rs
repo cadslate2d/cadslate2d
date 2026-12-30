@@ -16,6 +16,7 @@ use crate::bom::{
     BALLOON, BALLOON_GROUP, BALLOON_LAYER, Part, TABLE_LAYER, balloon, balloon_circles, table,
 };
 use crate::compose::{NewView, compose, parts_on, sheet_of, views_on};
+use crate::log::refusal;
 use crate::{Command, CommandContext, CommandInput, Prompt, Step};
 
 /// The layer `name`, made in `transaction` when the drawing has none.
@@ -28,7 +29,7 @@ fn layer(
         Some(id) => Ok(id),
         None => transaction
             .add_layer(crate::compose::sheet_layer(name))
-            .map_err(|e| e.to_string()),
+            .map_err(refusal),
     }
 }
 
@@ -231,7 +232,7 @@ impl BalloonCommand {
                                 ..Properties::default()
                             },
                         )
-                        .map_err(|e| e.to_string())
+                        .map_err(refusal)
                 })
                 .collect()
         })();

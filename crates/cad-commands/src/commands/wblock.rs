@@ -65,7 +65,7 @@ impl WBlockCommand {
             .and_then(|brought| transaction.insert_brought(brought));
         if let Err(error) = written {
             drop(transaction);
-            ctx.message(format!("The objects cannot be written: {error}."));
+            ctx.refuse(format_args!("The objects cannot be written: {error}"));
             return Step::Finished;
         }
         transaction.draw_as(&DrawingSettings {

@@ -18,6 +18,7 @@ use cad_geometry::constraint::Verdict;
 use cad_input::{ExpectedInput, InputKind, Keyword};
 
 use super::modify::{NOTHING_SELECTED, SELECT_OBJECTS, selection_expected};
+use crate::log::refusal;
 use crate::{Command, CommandContext, CommandInput, Prompt, Step};
 
 const HORIZONTAL: Keyword = Keyword::new("Horizontal");
@@ -288,14 +289,8 @@ impl GeomConstraintCommand {
         }
         if let Err(error) = transaction.add_constraint(constraint) {
             return Some(match error {
-                cad_document::TransactionError::BadConstraint(why) => {
-                    let why = why.to_string();
-                    let mut text = why[..1].to_uppercase();
-                    text.push_str(&why[1..]);
-                    text.push('.');
-                    text
-                }
-                other => other.to_string(),
+                cad_document::TransactionError::BadConstraint(why) => refusal(why),
+                other => refusal(other),
             });
         }
         // Between two objects the first stays and the second comes to it;

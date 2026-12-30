@@ -10,6 +10,7 @@
 use cad_document::{LayerStateId, TransactionError};
 use cad_input::{ExpectedInput, InputKind, Keyword};
 
+use crate::log::refusal;
 use crate::{Command, CommandContext, CommandInput, Prompt, Step};
 
 const LIST: Keyword = Keyword::new("?");
@@ -55,7 +56,7 @@ fn explain(error: TransactionError) -> String {
         TransactionError::DuplicateLayerStateName(_) => {
             "There is already a layer state of that name.".to_owned()
         }
-        other => other.to_string(),
+        other => refusal(other),
     }
 }
 
