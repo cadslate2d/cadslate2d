@@ -328,32 +328,58 @@ fn decoded(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
 /// ([`plain_mtext`]) and is a space in a line, as a line feed is.
 pub(crate) const LINE_FEED_IN_A_LINE: char = '\u{B}';
 
-/// `text` with the caret codes of a DXF file read (#637): `^` and a space
-/// is a caret, `^I` a tab, `^J` a line feed, and `^M` a carriage return.
-/// A caret before anything else is left as it is: the other control
-/// characters say nothing in words, while a file of a program that writes
-/// a caret bare, as ours to 0.4.0 did, means `A^B` by `A^B`. A DWG's
+/// A DXF file's `text`, two lines to a group, with its caret codes read
+/// (#637): `^` and a space is a caret, and in words `^I` is a tab, `^J` a
+/// line feed, and `^M` a carriage return. A caret before anything else is
+/// left as it is: the other control characters say nothing in words, while
+/// a file of a program that writes a caret bare, as ours to 0.4.0 did,
+/// means `A^B` by `A^B`. So does a name by `REV^Main`, which can hold no
+/// control character, and would be lost with what is under it. A DWG's
 /// strings have no such codes, and never come here.
 fn uncareted(text: &str) -> std::borrow::Cow<'_, str> {
     if !text.contains('^') {
         return std::borrow::Cow::Borrowed(text);
     }
     let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        let code = match (c, chars.peek()) {
-            ('^', Some(' ')) => Some('^'),
-            ('^', Some('I')) => Some('\t'),
-            ('^', Some('J')) => Some(LINE_FEED_IN_A_LINE),
-            ('^', Some('M')) => Some('\r'),
-            _ => None,
-        };
-        if code.is_some() {
-            chars.next();
+    let mut lines = text.split_inclusive('\n');
+    let mut kind = "";
+    while let Some(code_line) = lines.next() {
+        out.push_str(code_line);
+        let value = lines.next().unwrap_or("");
+        let code = code_line.trim().parse::<i32>().ok();
+        if code == Some(0) {
+            kind = trimmed(value);
         }
-        out.push(code.unwrap_or(c));
+        let words = code.is_some_and(|code| holds_words(kind, code));
+        let mut chars = value.chars().peekable();
+        while let Some(c) = chars.next() {
+            let code = match (c, chars.peek()) {
+                ('^', Some(' ')) => Some('^'),
+                ('^', Some('I')) if words => Some('\t'),
+                ('^', Some('J')) if words => Some(LINE_FEED_IN_A_LINE),
+                ('^', Some('M')) if words => Some('\r'),
+                _ => None,
+            };
+            if code.is_some() {
+                chars.next();
+            }
+            out.push(code.unwrap_or(c));
+        }
     }
     std::borrow::Cow::Owned(out)
+}
+
+/// Whether group `code` of a record of `kind` is words a drawing shows, not
+/// a name: a text's, a paragraph's with its pieces — an attribute's is in an
+/// embedded object, under the same codes — and an attribute's prompt, a
+/// dimension's own text, a multileader's.
+fn holds_words(kind: &str, code: i32) -> bool {
+    match kind {
+        "TEXT" | "DIMENSION" => code == 1,
+        "MTEXT" | "ATTRIB" | "ATTDEF" => matches!(code, 1 | 3),
+        "MULTILEADER" => code == 304,
+        _ => false,
+    }
 }
 
 /// Whether a `\U+XXXX` escape of `c` is read as `c`: all but an ASCII
@@ -6706,19 +6732,88 @@ mod tests {
         assert_eq!(decoded(b"\\\\U+005CU+0041"), "\\\\U+0041");
     }
 
-    /// #637: a control character is a caret and a letter in a DXF file, and
-    /// a caret is one and a space. A line feed does not split its line. A
-    /// caret before anything else was written bare.
+    /// #637: a control character is a caret and a letter in the words of a
+    /// DXF file, and a caret is one and a space. A line feed does not split
+    /// its line. A caret before anything else was written bare.
     #[test]
     fn caret_codes_read_as_their_characters() {
-        assert_eq!(decoded(b"1.^IFirst x^ 2"), "1.\tFirst x^2");
-        assert_eq!(decoded(b"^ I ^  I ^ ^ "), "^I ^ I ^^");
-        assert_eq!(decoded(b"a^Jb^Mc"), "a\u{B}b\rc");
-        assert_eq!(decoded(b"A^B x^2 a^^b ^i ^"), "A^B x^2 a^^b ^i ^");
-        assert_eq!(decoded(b"x^\n1\n"), "x^\n1\n");
+        let group = |kind: &str, code: i32, value: &[u8]| -> String {
+            let mut file = format!("  0\n{kind}\n{code:>3}\n").into_bytes();
+            let before = file.len();
+            file.extend_from_slice(value);
+            decoded(&file)[before..].to_owned()
+        };
+        let words = |value: &[u8]| group("TEXT", 1, value);
+        assert_eq!(words(b"1.^IFirst x^ 2"), "1.\tFirst x^2");
+        assert_eq!(words(b"^ I ^  I ^ ^ "), "^I ^ I ^^");
+        assert_eq!(words(b"a^Jb^Mc"), "a\u{B}b\rc");
+        assert_eq!(words(b"A^B x^2 a^^b ^i ^"), "A^B x^2 a^^b ^i ^");
+        assert_eq!(words(b"x^\n  8\nI^I\n"), "x^\n  8\nI^I\n");
         // A caret by its escape is one already, and the bytes of the code
         // page are read as they are beside a code.
-        assert_eq!(decoded(b"\\U+005EI caf\xe9^ "), "^I café^");
+        assert_eq!(words(b"\\U+005EI caf\xe9^ "), "^I café^");
+        for (kind, code) in [
+            ("MTEXT", 1),
+            ("MTEXT", 3),
+            ("ATTRIB", 1),
+            ("ATTDEF", 1),
+            ("ATTDEF", 3),
+            ("DIMENSION", 1),
+            ("MULTILEADER", 304),
+        ] {
+            assert_eq!(group(kind, code, b"a^Ib"), "a\tb", "{kind} {code}");
+        }
+        // Elsewhere a caret and a space is one, and the rest a name's own.
+        for (kind, code) in [("LAYER", 2), ("DIMENSION", 3), ("LAYOUT", 1), ("TEXT", 8)] {
+            assert_eq!(group(kind, code, b"a^Ib^ I"), "a^Ib^I", "{kind} {code}");
+        }
+    }
+
+    /// #637: our files to 0.4.0 have a caret in a name bare. A name holds no
+    /// control character, so `^M` in one is a caret and an M, and the block
+    /// opens with its reference, the layers are two, and the sheet is there.
+    #[test]
+    fn a_bare_caret_in_a_name_is_a_caret() {
+        let mut groups = layer_rows(&["Type", "Type^I"]);
+        groups.extend([(0, "SECTION"), (2, "BLOCKS")]);
+        groups.extend([(0, "BLOCK"), (8, "0"), (2, "REV^Main"), (70, "0")]);
+        groups.extend([(10, "0"), (20, "0"), (0, "LINE"), (8, "Type^I")]);
+        groups.extend([(10, "0"), (20, "0"), (11, "1"), (21, "0")]);
+        groups.extend([(0, "ENDBLK"), (0, "ENDSEC")]);
+        groups.extend([(0, "SECTION"), (2, "ENTITIES")]);
+        groups.extend([(0, "INSERT"), (8, "Type^I"), (2, "REV^Main")]);
+        groups.extend([(10, "5"), (20, "5"), (0, "ENDSEC"), (0, "EOF")]);
+        let import = import(dxf(&groups).as_bytes()).unwrap();
+        assert!(!import.report.has_unsupported_content(), "{import:?}");
+        let check = |drawing: &Drawing| {
+            assert!(drawing.layers().find("Type").is_some());
+            let layer = drawing.layers().find("Type^I").expect("its own layer");
+            let block = drawing.blocks().find("REV^Main").expect("the block");
+            let [record] = drawing.records().collect::<Vec<_>>()[..] else {
+                panic!("one reference");
+            };
+            assert_eq!(record.1.properties.layer, layer);
+            let Entity::BlockRef(reference) = &*record.1.entity else {
+                panic!("{:?}", record.1);
+            };
+            assert_eq!(reference.block, block);
+        };
+        check(&import.drawing);
+        // Written, the carets are codes, and the names are the same.
+        let text = crate::export(&import.drawing);
+        assert!(text.contains("\nREV^ Main\n") && text.contains("\nType^ I\n"));
+        check(&super::import(text.as_bytes()).unwrap().drawing);
+        // A layout's name, which is a group 1 as a text's words are.
+        let mut drawing = import.drawing;
+        let mut tx = drawing.transaction();
+        tx.add_layout(cad_document::Layout::named("A^Main"))
+            .unwrap();
+        tx.commit();
+        let bare = crate::export(&drawing).replace("^ ", "^");
+        assert!(bare.contains("\nA^Main\n"));
+        let back = super::import(bare.as_bytes()).unwrap().drawing;
+        check(&back);
+        assert!(back.layouts().iter().any(|(_, l)| l.name == "A^Main"));
     }
 
     /// A character beyond the first 65,536 — an emoji, a mathematical
