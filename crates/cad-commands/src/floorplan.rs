@@ -15,7 +15,7 @@
 use cad_core::{Aabb, EntityId, Point2, Vec2};
 use cad_document::{
     ArcEntity, Drawing, Entity, Group, Justification, Layer, LayoutId, LineEntity, PolylineEntity,
-    Properties, TextEntity, TransactionError,
+    Properties, TextEntity, TransactionError, same_name,
 };
 use cad_geometry::stair::{self, Kind, Placement, Rule, Stair};
 use cad_layout::{Layout, Resolved, Spec, doors, labels, walls, windows};
@@ -405,7 +405,7 @@ pub fn drawn_plan(drawing: &Drawing, name: &str) -> Result<DrawnPlan, String> {
         .groups()
         .iter()
         .map(|(_, group)| group)
-        .find(|group| group.name.eq_ignore_ascii_case(name.trim()))
+        .find(|group| same_name(&group.name, name.trim()))
         .ok_or_else(|| format!("No group is called {}.", name.trim()))?;
     let not_a_plan = || format!("{} is not a floor plan drawn by FLOORPLAN.", group.name);
     let value: serde_json::Value =
@@ -746,6 +746,36 @@ mod tests {
         assert_eq!(
             drawn_plan(&group_with(brief_only), "PLAN-1").unwrap_err(),
             "PLAN-1 does not keep the plan it was drawn as: draw it again with FLOORPLAN."
+        );
+    }
+
+    /// A plan's group renamed is found in any case, accented letters
+    /// included, as the drawing's names are; another accent is another name.
+    #[test]
+    fn a_drawn_plan_is_found_by_an_accented_name_in_another_case() {
+        let spec = house();
+        let layout = solve(&spec).unwrap();
+        let mut drawing = Drawing::new();
+        draw(
+            &mut drawing,
+            LayoutId::MODEL,
+            &spec,
+            &layout,
+            Point2::ORIGIN,
+            1.0,
+            1,
+        )
+        .unwrap();
+        let (id, group) = drawing.groups().iter().next().unwrap();
+        let mut group = group.clone();
+        group.name = "PLANTÃ".to_owned();
+        let mut transaction = drawing.transaction();
+        transaction.replace_group(id, group).unwrap();
+        transaction.commit();
+        assert_eq!(drawn_plan(&drawing, " plantã ").unwrap().name, "PLANTÃ");
+        assert_eq!(
+            drawn_plan(&drawing, "planta").unwrap_err(),
+            "No group is called planta."
         );
     }
 

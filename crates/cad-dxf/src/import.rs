@@ -2992,7 +2992,7 @@ impl<'a> Reader<'a> {
             // A name another picture has: the next free one.
             let mut name = base.clone();
             let mut n = 1;
-            while defs.iter().any(|d| d.name.eq_ignore_ascii_case(&name)) {
+            while defs.iter().any(|d| same_name(&d.name, &name)) {
                 n += 1;
                 name = format!("{base} ({n})");
             }

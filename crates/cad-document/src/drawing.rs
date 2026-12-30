@@ -4441,7 +4441,7 @@ impl TransactionBuilder<'_> {
             .map_err(TransactionError::BadConstraint)?;
         if constraint.kind.is_dimensional() {
             let taken = self.constraints_now().into_iter().find(|(id, other)| {
-                Some(*id) != except && other.name.eq_ignore_ascii_case(&constraint.name)
+                Some(*id) != except && same_name(&other.name, &constraint.name)
             });
             if let Some((id, _)) = taken {
                 return Err(TransactionError::DuplicateConstraintName(id));
@@ -6307,6 +6307,43 @@ mod tests {
         tx.commit();
         assert_eq!(drawing.constraints().get(joined), None);
         assert!(drawing.constraints().get(measured).is_some());
+    }
+
+    /// Dimensional constraints' names that differ only by case are one name,
+    /// accented letters included, when one is added and when one is renamed.
+    #[test]
+    fn a_constraints_name_is_taken_in_any_case_accents_and_all() {
+        use crate::constraint::{Axis, Kind, Part, Reference};
+        let mut drawing = Drawing::new();
+        let a = create(&mut drawing, line(0.0, 0.0, 100.0, 0.0));
+        let named = |name: &str, axis, value| {
+            Constraint::dimensional(
+                name,
+                Kind::Distance { axis, value },
+                vec![Reference::new(a, Part::Start), Reference::new(a, Part::End)],
+            )
+        };
+        let mut tx = drawing.transaction();
+        let width = tx
+            .add_constraint(named("VÃO", Axis::Horizontal, 100.0))
+            .unwrap();
+        assert_eq!(
+            tx.add_constraint(named("vão", Axis::Vertical, 0.0)),
+            Err(TransactionError::DuplicateConstraintName(width))
+        );
+        // Another accent is another name.
+        let height = tx
+            .add_constraint(named("vao", Axis::Vertical, 0.0))
+            .unwrap();
+        assert_eq!(
+            tx.replace_constraint(height, named("vão", Axis::Vertical, 0.0)),
+            Err(TransactionError::DuplicateConstraintName(width))
+        );
+        // Its own name in another case is free to it.
+        tx.replace_constraint(width, named("Vão", Axis::Horizontal, 100.0))
+            .unwrap();
+        tx.commit();
+        assert_eq!(drawing.constraints().find("VÃO"), Some(width));
     }
 
     #[test]
@@ -10093,7 +10130,7 @@ mod tests {
                         let one_space = drawing.record(a).map(|r| r.space) == drawing.record(b).map(|r| r.space)
                             || constraint.references.iter().all(|r| r.entity == a);
                         let named_twice = constraint.kind.is_dimensional()
-                            && drawing.constraints().iter().filter(|(_, c)| c.name.eq_ignore_ascii_case(&constraint.name)).count()
+                            && drawing.constraints().iter().filter(|(_, c)| same_name(&c.name, &constraint.name)).count()
                                 > usize::from(added.is_ok());
                         prop_assert_eq!(added.is_ok(), fits && one_space && !named_twice, "{:?} {:?}", constraint, added);
                     }
