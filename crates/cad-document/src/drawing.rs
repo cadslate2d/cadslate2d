@@ -1451,17 +1451,22 @@ impl Drawing {
         Ok(id)
     }
 
-    /// Adds a constraint without history and without settling: the import
-    /// path (#271), after the entities it refers to. It is checked as
-    /// [`TransactionBuilder::add_constraint`] checks it; a file's
-    /// constraints are kept as the file has them, held or not —
+    /// Adds constraints without history and without settling: the import
+    /// path (#271), after the entities they refer to. Each is checked as
+    /// [`TransactionBuilder::add_constraint`] checks it, against those
+    /// before it, and what came of each is returned in their order; a
+    /// file's constraints are kept as the file has them, held or not —
     /// [`unsatisfied_constraints`](Self::unsatisfied_constraints) says.
-    pub fn import_constraint(
+    /// All of a file's at once, so that they are indexed once (#622).
+    pub fn import_constraints(
         &mut self,
-        constraint: Constraint,
-    ) -> Result<ConstraintId, TransactionError> {
+        constraints: impl IntoIterator<Item = Constraint>,
+    ) -> Vec<Result<ConstraintId, TransactionError>> {
         let mut tx = self.transaction();
-        let id = tx.add_constraint(constraint)?;
+        let added = constraints
+            .into_iter()
+            .map(|constraint| tx.add_constraint(constraint))
+            .collect();
         let changes = std::mem::take(&mut tx.changes);
         drop(tx);
         for change in &changes {
@@ -1469,7 +1474,7 @@ impl Drawing {
                 self.constraints.apply(change);
             }
         }
-        Ok(id)
+        added
     }
 
     /// Puts entities in tiers of the drawing order without history (#226):

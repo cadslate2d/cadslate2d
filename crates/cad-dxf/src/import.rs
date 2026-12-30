@@ -3441,11 +3441,13 @@ impl<'a> Reader<'a> {
                 None => self.report.count_unsupported(EMPTY_GROUP),
             }
         }
-        for constraint in self.constraints(&ids_by_handle) {
-            match constraint.map(|c| drawing.import_constraint(c)) {
-                Some(Ok(_)) => self.report.constraints += 1,
-                _ => self.report.count_unsupported(BAD_CONSTRAINT),
-            }
+        let read = self.constraints(&ids_by_handle);
+        let written = read.len();
+        let added = drawing.import_constraints(read.into_iter().flatten());
+        let kept = added.iter().filter(|added| added.is_ok()).count();
+        self.report.constraints += kept;
+        for _ in kept..written {
+            self.report.count_unsupported(BAD_CONSTRAINT);
         }
         self.draw_order(&mut drawing, &ids_by_handle);
         // Named views (#235): the model's, or — flagged as paper (70, 1)
