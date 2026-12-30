@@ -3,7 +3,7 @@
 //! used — in one transaction, kept in a group named after the kind, the
 //! first number free, whose description holds what it was drawn from.
 
-use cad_core::EntityId;
+use cad_core::{Aabb, EntityId, Point2, Vec2};
 use cad_document::{
     Drawing, Entity, Group, Layer, LayoutId, Linetype, LinetypeDef, Properties, TransactionError,
 };
@@ -22,6 +22,58 @@ impl LayerSpec {
             name,
             linetype: None,
         }
+    }
+}
+
+/// How far under a plan's origin its views stand by default, and how far
+/// from anything else, metres.
+const BELOW: f64 = 12.0;
+const CLEAR: f64 = 1.0;
+
+/// Where a view of a floor plan goes by default (#610): under the plan's
+/// terrain, its origin at `origin`, or the first place to the right of that,
+/// by whole metres, where the view is clear of what `space` shows. `view`
+/// is what the view is drawn as at a point; `scale`, drawing units to the
+/// metre.
+pub fn place_under(
+    drawing: &Drawing,
+    space: LayoutId,
+    origin: Point2,
+    scale: f64,
+    view: impl Fn(Point2) -> Vec<(usize, Entity)>,
+) -> Point2 {
+    let tables = drawing.tables();
+    let under = Point2::new(origin.x, origin.y - BELOW * scale);
+    let Some(there) = view(under)
+        .iter()
+        .map(|(_, entity)| entity.bounds(tables))
+        .reduce(|a, b| a.union(&b))
+    else {
+        return under;
+    };
+    let clear = CLEAR * scale;
+    let mut metres = 0.0;
+    loop {
+        let by = Vec2::new(metres * scale, 0.0);
+        let room = Aabb::from_points(
+            there.min() + by - Vec2::new(clear, clear),
+            there.max() + by + Vec2::new(clear, clear),
+        );
+        // What crosses the room, not what goes round it, as a sheet's
+        // border does; and past the furthest right of it at once.
+        let past = drawing
+            .query_shown_in(space, &room)
+            .into_iter()
+            .filter_map(|id| drawing.entity(id))
+            .filter(|entity| !entity.is_unbounded() && entity.crosses(&room, tables))
+            .map(|entity| entity.bounds(tables).max().x)
+            .reduce(f64::max);
+        let Some(past) = past else {
+            return under + by;
+        };
+        metres = ((past + clear - there.min().x) / scale)
+            .ceil()
+            .max(metres + 1.0);
     }
 }
 

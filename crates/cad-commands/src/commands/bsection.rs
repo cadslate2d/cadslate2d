@@ -13,7 +13,7 @@ use cad_layout::{Cut, CutError, section};
 use crate::bsection::{GROUP, LAYERS, description, entities, mark, meets_a_stair_elsewhere};
 use crate::floorplan::{DrawnPlan, PLAN_GROUP, drawn_plan, plan_holding};
 use crate::log::sentence;
-use crate::views::draw_group;
+use crate::views::{draw_group, place_under};
 use crate::{Command, CommandContext, CommandInput, OverlayItem, Prompt, Step};
 
 const NAME: Keyword = Keyword::new("Name");
@@ -24,7 +24,8 @@ enum State {
     Name,
     First,
     Second(Point2),
-    Place(Cut),
+    /// The cut, and where its section goes by default.
+    Place(Cut, Point2),
 }
 
 /// Why a cut through `plan` is refused rather than drawn wrong.
@@ -102,9 +103,23 @@ impl BuildingSectionCommand {
         char::from(b'A' + (taken % 26) as u8)
     }
 
-    fn default_place(&self) -> Point2 {
-        self.plan.as_ref().map_or(Point2::ORIGIN, |plan| {
-            Point2::new(plan.origin.x, plan.origin.y - 12.0 * plan.scale)
+    /// Where the section goes by default: under the plan, clear of what is
+    /// drawn there.
+    fn default_place(plan: &DrawnPlan, cut: Cut, ctx: &CommandContext<'_>) -> Point2 {
+        let Ok(cutting) = section(&plan.spec, &plan.resolved, cut) else {
+            return plan.origin;
+        };
+        let letter = Self::letter(ctx);
+        place_under(ctx.drawing, ctx.space, plan.origin, plan.scale, |at| {
+            entities(
+                &plan.spec,
+                &plan.stairs,
+                cut,
+                &cutting,
+                letter,
+                at,
+                plan.scale,
+            )
         })
     }
 
@@ -158,8 +173,7 @@ impl Command for BuildingSectionCommand {
             State::Name => Prompt::new("Enter the floor plan's group name"),
             State::First => Prompt::new("Specify the cut's first point"),
             State::Second(_) => Prompt::new("Specify the cut's second point"),
-            State::Place(_) => Prompt::new("Specify the left end of the floor").with_default({
-                let p = self.default_place();
+            State::Place(_, p) => Prompt::new("Specify the left end of the floor").with_default({
                 format!(
                     "{},{}",
                     super::ltscale::display(p.x),
@@ -173,7 +187,7 @@ impl Command for BuildingSectionCommand {
         match self.state {
             State::Plan => ExpectedInput::object().with_keywords(&[NAME]),
             State::Name => ExpectedInput::text(),
-            State::First | State::Second(_) | State::Place(_) => ExpectedInput::point(),
+            State::First | State::Second(_) | State::Place(..) => ExpectedInput::point(),
         }
     }
 
@@ -190,7 +204,7 @@ impl Command for BuildingSectionCommand {
                 start: a,
                 end: cursor,
             }),
-            (State::Place(cut), Some(plan)) => {
+            (State::Place(cut, _), Some(plan)) => {
                 if let Ok(cutting) = section(&plan.spec, &plan.resolved, cut) {
                     for (_, entity) in entities(
                         &plan.spec,
@@ -252,18 +266,15 @@ impl Command for BuildingSectionCommand {
                                     ctx.message(why);
                                     State::First
                                 }
-                                None => State::Place(cut),
+                                None => State::Place(cut, Self::default_place(plan, cut, ctx)),
                             }
                         }
                         None => State::First,
                     }
                 }
             }
-            (State::Place(cut), CommandInput::Point(at)) => return self.finish(cut, at, ctx),
-            (State::Place(cut), CommandInput::Accept) => {
-                let at = self.default_place();
-                return self.finish(cut, at, ctx);
-            }
+            (State::Place(cut, _), CommandInput::Point(at)) => return self.finish(cut, at, ctx),
+            (State::Place(cut, at), CommandInput::Accept) => return self.finish(cut, at, ctx),
             _ => return Step::Continue,
         };
         Step::Continue

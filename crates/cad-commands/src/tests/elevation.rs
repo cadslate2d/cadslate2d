@@ -161,3 +161,118 @@ fn what_is_not_a_plan_is_refused_with_the_reason() {
     assert_eq!(h.log().last().unwrap(), "No group is called PLAN-9.");
     assert_eq!(h.prompt(), "Select an object of a floor plan or [Name]:");
 }
+
+/// The box of everything in the group `name`, its title too.
+fn group_box(h: &Harness, name: &str) -> cad_core::Aabb {
+    let drawing = h.session.drawing();
+    let (_, group) = drawing
+        .groups()
+        .iter()
+        .find(|(_, g)| g.name == name)
+        .unwrap();
+    let mark = drawing.layers().find(crate::bsection::MARK);
+    group
+        .members
+        .iter()
+        // A section's mark is on the plan, not in the section.
+        .filter(|id| drawing.properties(**id).map(|p| p.layer) != mark)
+        .map(|id| drawing.entity(*id).unwrap().bounds(drawing.tables()))
+        .reduce(|a, b| a.union(&b))
+        .unwrap()
+}
+
+/// #610: each view offered the first place under the plan that is clear:
+/// two elevations and two sections with Enter for each lay on each other.
+#[test]
+fn views_at_the_places_offered_stand_side_by_side() {
+    let mut h = planned();
+    h.enter_all(&["ELEVATION", "N", "PLAN-1", "Front", "Flat", ""]);
+    h.enter_all(&["ELEVATION", "N", "PLAN-1", "Left", "Gable", "40"]);
+    // The place offered is the place taken.
+    let offered = h.prompt();
+    h.enter("");
+    let drawing = h.session.drawing();
+    let (_, left) = drawing
+        .groups()
+        .iter()
+        .find(|(_, g)| g.name == "ELEV-2")
+        .unwrap();
+    let kept: serde_json::Value = serde_json::from_str(&left.description).unwrap();
+    assert_eq!(
+        offered,
+        format!(
+            "Specify the left end of the façade on the ground <{},-12000>:",
+            kept["at"][0].as_f64().unwrap()
+        )
+    );
+    let plan = drawn_plan(drawing, "PLAN-1").unwrap();
+    let fp = plan.resolved.layout.footprint;
+    let y = format!("{},{}", 0, (fp.y + 0.6) * 1000.0);
+    let to = format!("{},{}", 15000, (fp.y + 0.6) * 1000.0);
+    for _ in 0..2 {
+        h.enter_all(&["BSECTION", "N", "PLAN-1", &y, &to, ""]);
+    }
+    let names = ["ELEV-1", "ELEV-2", "SECT-1", "SECT-2"];
+    let boxes = names.map(|name| group_box(&h, name));
+    assert!(
+        boxes[0].min().x < 1.0,
+        "the first where it always was: {:?}",
+        boxes[0]
+    );
+    for (pair, name) in boxes.windows(2).zip(&names[1..]) {
+        let gap = pair[1].min().x - pair[0].max().x;
+        assert!(
+            (1000.0..=2000.0).contains(&gap),
+            "{name} is {gap} from the one before"
+        );
+    }
+    // One taken away leaves its place for the next.
+    h.enter_all(&["U", "U", "ELEVATION", "N", "PLAN-1", "Back", "Flat", ""]);
+    assert_eq!(
+        group_box(&h, "ELEV-3").min().y,
+        group_box(&h, "ELEV-1").min().y
+    );
+    let gap = group_box(&h, "ELEV-3").min().x - boxes[1].max().x;
+    assert!((1000.0..=2000.0).contains(&gap), "{gap}");
+}
+
+/// What goes round the place is not in it, as a sheet's border is not; what
+/// is on a layer that is off, or runs for ever, does not hold it.
+#[test]
+fn a_view_is_offered_a_place_inside_a_border_and_past_what_is_drawn() {
+    let place = |before: &[&str]| {
+        let mut h = planned();
+        h.enter_all(before);
+        h.enter_all(&["ELEVATION", "N", "PLAN-1", "Front", "Flat"]);
+        let prompt = h.prompt();
+        let (_, offered) = prompt.split_once('<').unwrap();
+        offered.trim_end_matches(">:").to_owned()
+    };
+    assert_eq!(place(&[]), "0,-12000");
+    assert_eq!(
+        place(&["RECTANG", "-30000,-30000", "60000,60000"]),
+        "0,-12000"
+    );
+    assert_eq!(place(&["XLINE", "H", "0,-11000", ""]), "0,-12000");
+    assert_ne!(place(&["CIRCLE", "3000,-11000", "500"]), "0,-12000");
+    assert_eq!(
+        place(&[
+            "LAYER",
+            "N",
+            "NOTES",
+            "S",
+            "NOTES",
+            "",
+            "CIRCLE",
+            "3000,-11000",
+            "500",
+            "LAYER",
+            "S",
+            "0",
+            "OFF",
+            "NOTES",
+            ""
+        ]),
+        "0,-12000"
+    );
+}

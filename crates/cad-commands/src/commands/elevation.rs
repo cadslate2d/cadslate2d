@@ -12,7 +12,7 @@ use cad_layout::{Roof, Side, elevation};
 use crate::elevation::{GROUP, LAYERS, description, entities};
 use crate::floorplan::{DrawnPlan, PLAN_GROUP, drawn_plan, plan_holding};
 use crate::log::sentence;
-use crate::views::draw_group;
+use crate::views::{draw_group, place_under};
 use crate::{Command, CommandContext, CommandInput, OverlayItem, Prompt, Step};
 
 const NAME: Keyword = Keyword::new("Name");
@@ -39,6 +39,8 @@ pub(crate) struct ElevationCommand {
     state: State,
     plan: Option<Box<DrawnPlan>>,
     side: Side,
+    /// Where the façade goes by default.
+    place: Point2,
 }
 
 impl ElevationCommand {
@@ -47,6 +49,7 @@ impl ElevationCommand {
             state: State::Plan,
             plan: None,
             side: Side::Front,
+            place: Point2::ORIGIN,
         }
     }
 
@@ -63,11 +66,16 @@ impl ElevationCommand {
         }
     }
 
-    /// Where the façade goes by default: under the plan's terrain.
-    fn default_place(&self) -> Point2 {
-        self.plan.as_ref().map_or(Point2::ORIGIN, |plan| {
-            Point2::new(plan.origin.x, plan.origin.y - 12.0 * plan.scale)
-        })
+    /// The state that asks for the place, and the place it offers: under
+    /// the plan, clear of what is drawn there.
+    fn ask_place(&mut self, ctx: &CommandContext<'_>) -> State {
+        if let Some(plan) = &self.plan {
+            let facade = elevation(&plan.spec, &plan.resolved, self.side);
+            self.place = place_under(ctx.drawing, ctx.space, plan.origin, plan.scale, |at| {
+                entities(&facade, self.side, at, plan.scale)
+            });
+        }
+        State::Place
     }
 
     fn finish(&self, at: Point2, ctx: &mut CommandContext<'_>) -> Step {
@@ -122,7 +130,7 @@ impl Command for ElevationCommand {
             }
             State::Place => Prompt::new("Specify the left end of the façade on the ground")
                 .with_default({
-                    let p = self.default_place();
+                    let p = self.place;
                     format!(
                         "{},{}",
                         super::ltscale::display(p.x),
@@ -206,7 +214,7 @@ impl Command for ElevationCommand {
                     plan.spec.building.roof = roof;
                 }
                 if roof == Roof::Flat {
-                    State::Place
+                    self.ask_place(ctx)
                 } else {
                     State::Pitch
                 }
@@ -216,24 +224,27 @@ impl Command for ElevationCommand {
                     .plan
                     .as_ref()
                     .is_none_or(|p| p.spec.building.roof == Roof::Flat);
-                if flat { State::Place } else { State::Pitch }
+                if flat {
+                    self.ask_place(ctx)
+                } else {
+                    State::Pitch
+                }
             }
             (State::Pitch, CommandInput::Angle(degrees)) => {
                 if degrees > 0.0 && degrees < 75.0 {
                     if let Some(plan) = &mut self.plan {
                         plan.spec.building.roof_pitch = degrees;
                     }
-                    State::Place
+                    self.ask_place(ctx)
                 } else {
                     ctx.message("A roof's pitch must be between 0 and 75 degrees.");
                     State::Pitch
                 }
             }
-            (State::Pitch, CommandInput::Accept) => State::Place,
+            (State::Pitch, CommandInput::Accept) => self.ask_place(ctx),
             (State::Place, CommandInput::Point(at)) => return self.finish(at, ctx),
             (State::Place, CommandInput::Accept) => {
-                let at = self.default_place();
-                return self.finish(at, ctx);
+                return self.finish(self.place, ctx);
             }
             (_, _) => return Step::Continue,
         };
