@@ -201,6 +201,37 @@ pub struct Drawing {
     pub beyond: Vec<Piece>,
 }
 
+impl Drawing {
+    /// The drawing without what has no length (#620): a point said twice in
+    /// a row — the underside of a flight that meets the floor at its foot —
+    /// and a flight of one riser, which has no tread and is only the edge
+    /// of the landing, drawn already.
+    fn tidied(mut self) -> Self {
+        for pieces in [
+            &mut self.treads,
+            &mut self.walking,
+            &mut self.cut,
+            &mut self.beyond,
+        ] {
+            pieces.retain_mut(|piece| match piece {
+                Piece::Line(a, b) => !LinearTolerance::DEFAULT.coincident(*a, *b),
+                Piece::Polyline { points, closed } => {
+                    points.dedup_by(|b, a| LinearTolerance::DEFAULT.coincident(*a, *b));
+                    while *closed
+                        && let [first, .., last] = points[..]
+                        && LinearTolerance::DEFAULT.coincident(first, last)
+                    {
+                        points.pop();
+                    }
+                    points.len() >= if *closed { 3 } else { 2 }
+                }
+                Piece::Arc { .. } | Piece::Text { .. } => true,
+            });
+        }
+        self
+    }
+}
+
 /// The height a plan cuts a stair at.
 pub const CUT_HEIGHT: f64 = 1.2;
 /// The waist: the stair's thickness under its nosings, in section.
@@ -401,7 +432,10 @@ impl Stair {
                 // The walking line up the first flight, round the landing,
                 // along the second.
                 let turn = p(0.0, a + half);
-                let mut walk = vec![p(0.0, g / 2.0), turn];
+                // From the middle of the first tread, or the foot when the
+                // first riser is already the landing's.
+                let from = if first == 0 { 0.0 } else { g / 2.0 };
+                let mut walk = vec![p(0.0, from), turn];
                 if self.kind == Kind::U {
                     walk.push(p(-half - w / 2.0, a + half));
                 }
@@ -464,7 +498,7 @@ impl Stair {
                 out.label.push(label(&sizing, at(r1 + 0.1, start)));
             }
         }
-        Ok(out)
+        Ok(out.tidied())
     }
 
     /// What a building section through the stair's first flight cuts
@@ -544,9 +578,10 @@ impl Stair {
         let mut cut = nosings.clone();
         // The underside back to the foot: flat under the landing, then a
         // waist below the nosings, square to the pitch.
-        cut.push(p(a + w, landing - WAIST));
-        cut.push(p(a, landing - WAIST));
-        // At the foot the underside meets the floor, never below it.
+        // Neither is below the floor, which a low landing stands on.
+        let under = (landing - WAIST).max(0.0);
+        cut.push(p(a + w, under));
+        cut.push(p(a, under));
         cut.push(p(0.0, (h - WAIST * pitch).max(0.0)));
         cut.push(p(0.0, 0.0));
         let mut out = Drawing::default();
@@ -592,7 +627,7 @@ impl Stair {
             closed: false,
         });
         out.label.push(label(&sizing, p(0.0, -SLAB - 0.25)));
-        Ok(out)
+        Ok(out.tidied())
     }
 
     /// A straight or U stair cut square to its flights `at` metres along
@@ -744,7 +779,7 @@ impl Stair {
             closed: false,
         });
         out.label.push(label(&sizing, p(0.0, -SLAB - 0.25)));
-        Ok(out)
+        Ok(out.tidied())
     }
 }
 
@@ -1048,6 +1083,116 @@ mod tests {
         for pair in back.windows(2) {
             let step = pair[1] - pair[0];
             assert!(close(step.x, 0.0) && close(step.y, sizing.riser) || close(step.y, 0.0));
+        }
+    }
+
+    /// The sides of a piece, each its two ends.
+    fn sides(piece: &Piece) -> Vec<(Point2, Point2)> {
+        match piece {
+            Piece::Line(a, b) => vec![(*a, *b)],
+            Piece::Polyline { points, closed } => {
+                let around = closed.then(|| (points[points.len() - 1], points[0]));
+                points
+                    .windows(2)
+                    .map(|q| (q[0], q[1]))
+                    .chain(around)
+                    .collect()
+            }
+            Piece::Arc { .. } | Piece::Text { .. } => Vec::new(),
+        }
+    }
+
+    /// Every view of `s` there is, named.
+    fn views(s: &Stair) -> Vec<(&'static str, Drawing)> {
+        let sizing = s.sizing().unwrap();
+        let mut all = vec![
+            ("plan", s.plan().unwrap()),
+            ("section", s.section().unwrap()),
+        ];
+        if matches!(s.kind, Kind::Straight | Kind::U) {
+            all.push(("across", s.across(sizing.tread / 2.0).unwrap()));
+        }
+        let profile = s.cut_profile().unwrap().map(|points| Piece::Polyline {
+            points,
+            closed: false,
+        });
+        all.push((
+            "cut profile",
+            Drawing {
+                treads: profile.to_vec(),
+                ..Drawing::default()
+            },
+        ));
+        all
+    }
+
+    /// #620: a flight with no tread, or an underside that meets the foot,
+    /// left sides of no length, which can be picked and not seen.
+    #[test]
+    fn no_side_of_a_stair_has_no_length() {
+        let mut found = std::collections::BTreeMap::new();
+        for kind in [Kind::Straight, Kind::L, Kind::U, Kind::Helical] {
+            for width in [0.6, 0.9, 1.2] {
+                for centimetres in 1..=600 {
+                    let s = Stair {
+                        height: f64::from(centimetres) / 100.0,
+                        width,
+                        ..stair(kind)
+                    };
+                    if s.sizing().is_err() {
+                        continue;
+                    }
+                    for (view, d) in views(&s) {
+                        let pieces = [&d.treads, &d.walking, &d.cut, &d.beyond];
+                        for (a, b) in pieces.into_iter().flatten().flat_map(sides) {
+                            if LinearTolerance::DEFAULT.coincident(a, b) {
+                                let heights: &mut Vec<i32> =
+                                    found.entry(format!("{kind:?} {view}")).or_default();
+                                if heights.last() != Some(&centimetres) {
+                                    heights.push(centimetres);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(found.is_empty(), "heights in cm: {found:?}");
+    }
+
+    /// #620: the step there is of a stair to a sunken room is its landing,
+    /// walked onto from the foot; the same as steps are given it.
+    #[test]
+    fn an_l_or_u_of_two_risers_is_its_landing() {
+        for (kind, corner) in [(Kind::L, -0.45), (Kind::U, -1.35)] {
+            let s = Stair {
+                height: 0.3,
+                ..stair(kind)
+            };
+            assert_eq!(s.sizing().unwrap().risers, 2);
+            let d = s.plan().unwrap();
+            assert_eq!(
+                d.treads,
+                [Piece::Polyline {
+                    points: vec![p(corner, 0.0), p(0.45, 0.0), p(0.45, 0.9), p(corner, 0.9)],
+                    closed: true,
+                }],
+                "{kind:?}"
+            );
+            assert_eq!(points(&d.walking[0])[0], p(0.0, 0.0), "{kind:?}");
+            // Three risers: a flight of one tread before it.
+            let s = Stair { height: 0.5, ..s };
+            assert_eq!(s.sizing().unwrap().risers, 3);
+            assert_eq!(s.plan().unwrap().treads.len(), 2, "{kind:?}");
+        }
+        // Cut along, a low landing stands on the floor, not in it.
+        for height in [0.1, 0.2, 0.3, 0.5, 2.8] {
+            let s = Stair {
+                height,
+                ..stair(Kind::U)
+            };
+            let d = s.section().unwrap();
+            assert!(points(&d.treads[0]).iter().all(|q| q.y >= 0.0), "{height}");
         }
     }
 

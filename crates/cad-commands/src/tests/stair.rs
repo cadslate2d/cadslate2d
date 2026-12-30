@@ -111,6 +111,30 @@ fn a_u_stair_in_section_in_centimetres_turned_climbs_its_height() {
     let _ = Point2::ORIGIN;
 }
 
+/// #620: a stair of two risers, to a sunken room, was drawn with sides of
+/// no length: objects that can be selected and not seen.
+#[test]
+fn a_stair_of_two_risers_has_no_side_of_no_length() {
+    for kind in ["S", "L", "U"] {
+        for view in ["P", "S"] {
+            let mut h = Harness::new();
+            h.enter_all(&["UNITS", "mm", "STAIR", "300", "900", kind, view, "0,0", ""]);
+            assert!(h.log().last().unwrap().starts_with("2 risers of 15.0 cm"));
+            let drawn = on_stair(&h);
+            assert!(!drawn.is_empty());
+            let tables = h.session.drawing().tables();
+            for entity in &drawn {
+                for primitive in entity.primitives(tables) {
+                    assert!(
+                        primitive.length() > 1.0,
+                        "{kind} {view}: {primitive:?} of {entity:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// A U cut across its flights (#358): each flight a block at its height
 /// where the cut meets it, side by side, the first to the right.
 #[test]
