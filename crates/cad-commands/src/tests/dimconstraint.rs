@@ -189,6 +189,36 @@ fn parameters_edits_renames_deletes_and_lists_by_name_as_one_undo() {
     assert_eq!(h.entities().len(), 1, "the geometry stays");
 }
 
+/// #650: `é` was taken for a new name beside `É`, and then Edit, which finds
+/// a name in any case, changed the wrong line.
+#[test]
+fn a_parameter_is_not_renamed_to_anothers_name_in_another_case() {
+    let mut h = Harness::with_entities(
+        [0.0, 50.0]
+            .map(|y| Entity::Line(LineEntity::new(Point2::new(0.0, y), Point2::new(100.0, y)))),
+    );
+    h.enter_all(&["DCALIGNED", "0,0", "100,0", "50,-15", "100"]);
+    h.enter_all(&["DCALIGNED", "0,50", "100,50", "50,65", "100"]);
+    h.enter_all(&["-PARAMETERS", "Rename", "d1", "É"]);
+    assert_eq!(h.log().last().map(String::as_str), Some("Renamed É."));
+    h.enter_all(&["-PARAMETERS", "Rename", "d2", "é"]);
+    assert_eq!(
+        h.log().last().map(String::as_str),
+        Some("A parameter is already called \"é\".")
+    );
+    // Each is still reached by its own name.
+    let length = |h: &Harness, n| {
+        let line = line(h, id(n));
+        line.start.distance_to(line.end)
+    };
+    h.enter_all(&["-PARAMETERS", "Edit", "d2", "77"]);
+    assert!((length(&h, 1) - 100.0).abs() < 1e-7);
+    assert!((length(&h, 2) - 77.0).abs() < 1e-7);
+    h.enter_all(&["-PARAMETERS", "Edit", "é", "60"]);
+    assert!((length(&h, 1) - 60.0).abs() < 1e-7);
+    assert!((length(&h, 2) - 77.0).abs() < 1e-7);
+}
+
 #[test]
 fn a_dimension_the_others_already_determine_is_refused() {
     let mut h = fixed_line();
