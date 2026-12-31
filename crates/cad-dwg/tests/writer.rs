@@ -6,9 +6,9 @@ use std::fs;
 use std::io::Cursor;
 use std::path::PathBuf;
 
-use cad_core::Point2;
+use cad_core::{Point2, Vec2};
 use cad_document::{
-    BlockReferenceEntity, Drawing, Entity, LineEntity, SplineEntity, WipeoutEntity,
+    BlockReferenceEntity, Drawing, Entity, LineEntity, SplineEntity, Transform, WipeoutEntity,
 };
 use cad_dwg::Version;
 
@@ -313,6 +313,48 @@ fn a_spline_through_points_keeps_them_and_one_with_control_data_of_its_own_is_re
                 assert!(spline.fit.is_empty(), "{version:?}");
                 assert_eq!(spline.control, own.control, "{version:?}");
             }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// #639: a spline through points that has been moved, turned, and scaled
+/// still holds its fit points. Its control points and fit points are each
+/// transformed on their own, so the spline through the fit points differs
+/// from the control points in the last digits; that is the same spline.
+#[test]
+fn a_moved_turned_and_scaled_spline_keeps_its_fit_points() {
+    let points = [
+        Point2::new(0.0, 0.0),
+        Point2::new(10.0, 5.0),
+        Point2::new(20.0, -3.0),
+        Point2::new(35.0, 8.0),
+    ];
+    let mut spline = Entity::Spline(SplineEntity::through(&points).unwrap());
+    let steps = [
+        Transform::translation(Vec2::new(13.0, 7.0)),
+        Transform::rotation(Point2::new(13.0, 7.0), 37.0),
+        Transform::scaling(Point2::new(13.0, 7.0), 2.5).unwrap(),
+    ];
+    for step in &steps {
+        spline = spline.transformed(step);
+    }
+    let Entity::Spline(moved) = &spline else {
+        unreachable!()
+    };
+    assert_eq!(moved.fit.len(), 4);
+    for version in VERSIONS {
+        let drawing = Drawing::from_entities([spline.clone()]);
+        assert_eq!(
+            cad_dwg::export_losses(&drawing, version),
+            Vec::<String>::new(),
+            "{version:?}"
+        );
+        let bytes = cad_dwg::export(&drawing, version).unwrap();
+        let back = cad_dwg::import(&bytes).unwrap().drawing;
+        let (_, entity) = back.entities().next().expect("the spline");
+        match entity {
+            Entity::Spline(spline) => assert_eq!(spline.fit.len(), 4, "{version:?}"),
             other => panic!("{other:?}"),
         }
     }
