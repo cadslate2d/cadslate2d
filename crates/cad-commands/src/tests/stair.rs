@@ -135,6 +135,28 @@ fn a_stair_of_two_risers_has_no_side_of_no_length() {
     }
 }
 
+/// #744: a plan cuts a stair 1.2 m above the floor. One a metre high ends
+/// below that, and had the zigzag of the cut drawn past its end.
+#[test]
+fn a_stair_the_plan_passes_above_is_drawn_without_a_cut_line() {
+    let zigzags = |height: &str, kind: &[&str]| {
+        let mut h = Harness::new();
+        h.enter_all(&["UNITS", "mm", "STAIR", height, "900"]);
+        h.enter_all(kind);
+        h.enter_all(&["Plan", "0,0", ""]);
+        assert_eq!(h.prompt(), "Command:");
+        assert!(h.log().last().unwrap().contains(" risers of "));
+        on_stair(&h)
+            .iter()
+            .filter(|e| matches!(e, Entity::Polyline(p) if !p.closed && p.vertices.len() == 4))
+            .count()
+    };
+    for kind in [&["Straight"][..], &["Helical", "100"]] {
+        assert_eq!(zigzags("1000", kind), 0, "{kind:?}");
+        assert_eq!(zigzags("2800", kind), 1, "{kind:?}");
+    }
+}
+
 /// A U cut across its flights (#358): each flight a block at its height
 /// where the cut meets it, side by side, the first to the right.
 #[test]
