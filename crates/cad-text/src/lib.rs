@@ -12,9 +12,10 @@
 //! classic drafting programs ship as their default; see
 //! `fonts/LICENSE.md`. Its glyphs cover printable ASCII; the accented
 //! letters of the Latin languages — `á`, `ç`, `ã`, `ü`, … — are composed
-//! from them, the letter and its mark. A character it does not have is
-//! drawn as a box the size of a digit, so a string is never silently
-//! shorter than it is.
+//! from them, the letter and its mark. The built-in font also includes
+//! drafting signs, fractions, and other marks. A character it does not
+//! have is drawn as a box the size of a digit, so a string is never
+//! silently shorter than it is.
 //!
 //! # What a layout engine may rely on (DESIGN §34)
 //!
@@ -63,9 +64,9 @@ pub struct Glyph {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Font {
     glyphs: Vec<Glyph>,
-    /// Glyphs beyond the file's run of characters, built from its own:
-    /// the degree sign and the diameter sign a dimension needs, and the
-    /// superscript two and three of an area or a volume.
+    /// Glyphs beyond the file's run of characters: accents, typographic
+    /// marks, and dimension signs. The built-in font also adds drafting
+    /// signs, fractions, and other marks, drawn or built from its glyphs.
     extras: Vec<(char, Glyph)>,
     /// How far above the baseline any glyph reaches, in cap heights:
     /// brackets and parentheses go above the capitals.
